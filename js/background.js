@@ -1,6 +1,7 @@
 // PERF: starfield/aurora are time-based (not per-frame-stepped), so cap them at ~30fps.
 // Halves the full-screen canvas raster + compositor commit cost that competes with the viewport render.
 let _bgLastT = 0;
+let animId = 0; // shared by _bgGate and the background IIFE so cancelAnimationFrame cancels the live loop
 function _bgGate(fn){
   return function g(t){
     if(t - _bgLastT < 32){ animId = requestAnimationFrame(g); return; }
@@ -134,7 +135,7 @@ function perlin2D(x, y){
 (function(){
   const c = document.getElementById('bg');
   const x = c.getContext('2d');
-  let particles, animId;
+  let particles;
 
   function init(){
     c.width = innerWidth; c.height = innerHeight;

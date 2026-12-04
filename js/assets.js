@@ -11,7 +11,9 @@ let   _decodeRunning = false;
 // Low-memory detection: deviceMemory ≤ 2 GB or unknown → conservative mode.
 // In conservative mode we yield after EVERY texture and add a small gap between
 // decodes so the GC has a chance to collect the previous data-URI string.
-const _lowMemDevice = (navigator.deviceMemory || 4) <= 2;
+// Chrome rounds deviceMemory down to a power of two, so a 4 GB tablet reports 4.
+// Treat <=4 GB (and touch-first devices) as constrained; the renderer budget on Android is far below total RAM.
+const _lowMemDevice = (navigator.deviceMemory || 4) <= 4;
 const _decodeYieldMs = _lowMemDevice ? 16 : 0; // one frame gap on low-end phones
 
 // While a bulk load is in progress, suppress per-texture redraws — fire once at end.
@@ -162,6 +164,11 @@ function ensureTextureDecoded(name){
 // setTimeout on browsers without requestIdleCallback (Safari).
 let _lazySweepActive = false;
 function startLazyTextureSweep(){
+  // On constrained devices every promoted texture becomes a live Image held in
+  // textureCache; decoding hundreds of unused library textures is what pushes the
+  // renderer over its memory limit ("Aw, Snap"). Textures a loaded system actually
+  // uses are still decoded on demand via ensureTextureDecoded().
+  if(_lowMemDevice) return;
   if(_lazySweepActive) return;
   _lazySweepActive = true;
   const step = (deadline) => {
@@ -274,7 +281,7 @@ function renderAssetThumb(entry){
   const div = document.createElement('div');
   div.className = 'asset-thumb'; div.id='asset-tex-'+safe;
   div.dataset.name = entry.name.replace(/\.[^.]+$/,'').toLowerCase();
-  div.innerHTML = `<img src="${entry.url}" alt="${entry.name}">
+  div.innerHTML = `<img src="${entry.url}" alt="${entry.name}" loading="lazy" decoding="async">
     <div class="asset-thumb-name">${entry.name}</div>
     <button class="adel" onclick="removeAsset('${safe}')">✕</button>`;
   grid.appendChild(div);

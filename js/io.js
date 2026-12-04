@@ -1388,11 +1388,16 @@ async function autoLoadRemoteAssets(){
   // instead of a frozen / unresponsive page while textures are being decoded.
   // Read every record in parallel — sequential awaits were serialising the
   // (large) structured-clone cost of each zip's data-URL payload.
-  const cacheRecords = await Promise.all(REMOTE_ASSETS_URLS.map(u => idbCacheRead(u.url)));
+  // Read ONE record at a time: each record is a full structured clone of a zip's
+  // base64 data-URLs, and cloning all ten at once spikes memory past what a 4 GB
+  // tablet's renderer allows. After a record is replayed, only its etag is kept.
+  const cacheRecords = new Array(REMOTE_ASSETS_URLS.length).fill(null);
+  const _hitIdx = new Set();
   let   anyCacheHit  = false;
   for(let i = 0; i < REMOTE_ASSETS_URLS.length; i++){
     const { url, name: fname } = REMOTE_ASSETS_URLS[i];
-    const cached = cacheRecords[i];
+    let cached = await idbCacheRead(url);
+    cacheRecords[i] = cached;
     // A valid cache record just needs to exist — it may have textures, presets,
     // heightmaps, or any combination. Don't gate on textures.length > 0.
     const isCacheHit = _isUsableCacheRecord(cached);
@@ -1403,6 +1408,9 @@ async function autoLoadRemoteAssets(){
       totalTextures += r.totalTextures;
       totalPresets  += r.totalPresets;
       console.log(`[SFS|IDB] Cache hit: "${fname}" (${r.totalTextures} tex, ${r.totalPresets} presets)`);
+      _hitIdx.add(i);
+      cacheRecords[i] = { etag: cached.etag, fresh: false }; // drop the payload, keep the etag for revalidation
+      cached = null;
     } else {
       anyMissing = true;
     }
@@ -1431,7 +1439,7 @@ async function autoLoadRemoteAssets(){
   const _isPlanetDataZip = n => /planet data/i.test(n);
   const missingIdx = [];
   for(let i = 0; i < REMOTE_ASSETS_URLS.length; i++){
-    if(!_isUsableCacheRecord(cacheRecords[i])) missingIdx.push(i);
+    if(!_hitIdx.has(i) && !_isUsableCacheRecord(cacheRecords[i])) missingIdx.push(i);
   }
   const phaseA = missingIdx.filter(i =>  _isPlanetDataZip(REMOTE_ASSETS_URLS[i].name));
   const phaseB = missingIdx.filter(i => !_isPlanetDataZip(REMOTE_ASSETS_URLS[i].name));
@@ -1608,7 +1616,9 @@ async function _bgLoadRemoteAssets(idxList, ctx){
       if(typeof startLazyTextureSweep === 'function') startLazyTextureSweep();
     }
   };
-  await Promise.all(Array.from({ length: Math.min(3, queue.length) }, worker));
+  // Each in-flight zip holds the raw buffer + decompressed entries + base64 strings at once.
+  const _conc = (navigator.deviceMemory || 4) <= 4 ? 1 : 3;
+  await Promise.all(Array.from({ length: Math.min(_conc, queue.length) }, worker));
   if(signal.aborted) cancelled = true;
 
   _remoteAbortCtrl = null;
