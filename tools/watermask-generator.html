@@ -1,0 +1,1007 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>Watermask Generator</title>
+<style>
+body{margin:0;background:radial-gradient(circle at top,#141414,#090909);color:#eee;font-family:system-ui,sans-serif;text-align:center;padding-bottom:calc(var(--ctlh,230px) + 12px)}
+h3{margin:10px 0 4px}
+#wrap{position:relative;display:block;width:fit-content;max-width:100%;margin:6px auto 0;overflow:hidden;background:#000;border-radius:10px;box-shadow:0 0 0 1px #222,0 10px 40px #000;touch-action:none}
+#zoomer{position:relative;transform-origin:0 0;will-change:transform}
+#canvas{display:block;max-width:100%;touch-action:none}
+#overlay{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none}
+#controls{z-index:10;position:fixed;bottom:0;width:100%;max-height:38vh;overflow:auto;box-sizing:border-box;background:linear-gradient(#141414,#0b0b0b);padding:10px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
+button,select{padding:10px 14px;border:none;border-radius:10px;background:#2b2b2b;color:#fff;font-size:inherit}
+button:disabled{opacity:.45}
+#controls.collapsed #adv{display:none}
+#controls{flex-direction:column;flex-wrap:nowrap;align-items:stretch;gap:6px}
+#bar{display:flex;gap:8px;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;flex:none;align-items:center;padding-bottom:2px}
+#bar>*{flex:none;white-space:nowrap}
+#adv{overflow-y:auto;flex:1 1 auto;min-height:0}
+#controls:not(.collapsed){max-height:42vh;overflow:hidden;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+#adv{width:100%;display:grid!important;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px 18px;padding:6px 4px 14px;text-align:left}
+#controls.collapsed #adv{display:none!important}
+#adv label{font-size:14px}
+#adv label:has(input[type=range]){display:grid;grid-template-columns:1fr auto;align-items:center;row-gap:2px}
+#adv label:has(input[type=range]) input{grid-row:2;grid-column:1/-1;width:100%;height:34px;margin:0}
+#adv label:has(input[type=range]) output{grid-row:1;grid-column:2;opacity:1;font-weight:600;color:#7fb5ff}
+#adv label:has(input[type=checkbox]){padding:8px 0}
+#adv input[type=checkbox]{width:22px;height:22px}
+input[type=range]{accent-color:#1f78ff;touch-action:pan-y}
+#controls.collapsed{flex-wrap:nowrap;justify-content:flex-start;overflow-x:auto;overflow-y:hidden;padding:6px 8px}
+#controls.collapsed>*{flex:none;white-space:nowrap}
+#controls.collapsed button{padding:8px 12px}
+#ctlToggle{order:-1}
+summary{cursor:pointer;padding:4px}
+button.active{background:#1f78ff}
+button.secondary{background:#444}
+label{display:flex;align-items:center;gap:6px;font-size:13px}
+input[type=range]{width:120px}
+output{min-width:28px;text-align:left;opacity:.7}
+#stats,#imgInfo{font-size:13px;opacity:.85}
+#genStatus{font-size:12px;opacity:0;transition:opacity .15s;height:16px}
+#prog{display:none;width:min(440px,90%);margin:6px auto}
+#progTrack{height:14px;background:#222;border-radius:8px;overflow:hidden}
+#progBar{height:100%;width:0;background:linear-gradient(90deg,#1f78ff,#00e0ff)}
+#progTxt{font-size:12px;opacity:.85;margin-top:3px}
+</style>
+</head>
+<body>
+
+<h3>Watermask Generator</h3>
+<details id="how" style="margin:4px 12px 6px;font-size:13px;opacity:.85"><summary>How to use</summary>Use only cropped-square planet images. White = land, black = deep ocean.<br>Drag to paint samples like a pen (brush size = Size slider): Water + Land are required, add <b>Shallow</b> and <b>Deep</b> for underwater topography. Pinch with two fingers to zoom and pan, or turn on <b>Pan</b> to drag with one finger without painting. <b>Undo</b> (or Ctrl+Z) removes the last stroke.<br>Game rule: water must be gray &le;126 and land &ge;128 at the shore, so the tool pins the coastline to exactly 126 / 128.</details>
+<input type="file" id="upload" accept="image/*">
+<label style="justify-content:center;margin:6px 0">Work size
+  <select id="workSize"><option value="2048">2048 px</option><option value="4096" selected>4096 px</option><option value="8192">8192 px</option><option value="0">Full (may crash)</option></select>
+</label>
+<label style="justify-content:center;margin:6px 0">Export size
+  <select id="expSize"><option value="orig" selected>Original size (full-res, low memory, slower)</option><option value="work">Same as work size</option></select>
+</label>
+<div id="imgInfo"></div>
+<div id="stats">Water: <span id="ls">0</span> | Land: <span id="gs">0</span> | Shallow: <span id="ss">0</span> | Deep: <span id="ds">0</span> colours<span id="topoNote"></span></div>
+<div id="prog"><div id="progTrack"><div id="progBar"></div></div><div id="progTxt"></div></div>
+<div id="genStatus">generating…</div>
+
+<div id="wrap"><div id="zoomer"><canvas id="canvas"></canvas><canvas id="overlay"></canvas></div></div>
+
+<div id="controls">
+<div id="bar">
+  <button id="ctlToggle" class="secondary">Sliders ▾</button>
+  <button id="liq" class="active">Water</button>
+  <button id="land">Land</button>
+  <button id="shal">Shallow</button>
+  <button id="deep">Deep</button>
+  <button id="undo" class="secondary" disabled>Undo</button>
+  <button id="clearS" class="secondary">Clear samples</button>
+  <button id="gen">Generate</button>
+  <button id="dl" class="secondary">Export image</button>
+  <button id="export" class="secondary">Export settings</button>
+  <button id="fit" class="secondary">Fit view</button>
+  <button id="pan" class="secondary">Pan</button>
+  <button id="pen">Pen</button>
+  <button id="erase" class="secondary">Erase</button>
+  <label>Opacity <input type="range" id="opacity" min="0" max="100" value="100"></label>
+  <label>Size <input type="range" id="psize" min="1" max="150" value="4"></label>
+  <button id="black" class="active">Black</button>
+  <button id="white">White</button>
+</div>
+<div id="adv">
+  <label>Shallow width <input type="range" id="shallowW" min="2" max="400" value="400"><output></output></label>
+  <label>Coast width <input type="range" id="coastW" min="0" max="200" value="6"><output></output></label>
+  <label>Spread <input type="range" id="spread" min="0.3" max="3" step="0.1" value="0.3"><output></output></label>
+  <label>Smooth <input type="range" id="smooth" min="0" max="30" value="0"><output></output></label>
+  <label>Water edge (max 126) <input type="range" id="waterEdge" min="5" max="126" value="126"><output></output></label>
+  <label>Land edge (min 128) <input type="range" id="landEdge" min="128" max="254" value="128"><output></output></label>
+  <label><input type="checkbox" id="terrainCircle" checked> Terrain Circle</label>
+  <label><input type="checkbox" id="topoOn" checked> Ocean topo</label>
+  <label><input type="checkbox" id="topoInv"> Invert depth</label>
+  <label>Topo mix <input type="range" id="topoMix" min="0" max="100" value="100"><output></output></label>
+  <label>Shallow level <input type="range" id="topoMax" min="0" max="254" value="73"><output></output></label>
+  <label>Deep level <input type="range" id="topoMin" min="0" max="200" value="36"><output></output></label>
+  <label>Depth contrast <input type="range" id="topoGamma" min="0.3" max="3" step="0.1" value="1.4"><output></output></label>
+  <label>Detail smooth <input type="range" id="topoSmooth" min="0" max="30" value="0"><output></output></label>
+  <label>Coast blend <input type="range" id="topoFade" min="1" max="300" value="1"><output></output></label>
+</div>
+</div>
+
+<script>
+//<core>
+// Exact Euclidean distance transform (Felzenszwalb). Pixels where mask===target are sources.
+// Writes squared distance into g (Float32, w*h). Async: yields to the UI every ~12 ms and reports progress 0..1.
+async function edtAsync(mask,target,w,h,g,yieldFn){
+  const INF=1e20,B=16,n=Math.max(w,h);
+  const f=new Float64Array(n),d=new Float64Array(n),z=new Float64Array(n+1),v=new Int32Array(n);
+  function pass(len){
+    let k=0;v[0]=0;z[0]=-INF;z[1]=INF;
+    for(let q=1;q<len;q++){
+      let s=((f[q]+q*q)-(f[v[k]]+v[k]*v[k]))/(2*q-2*v[k]);
+      while(s<=z[k]){k--;s=((f[q]+q*q)-(f[v[k]]+v[k]*v[k]))/(2*q-2*v[k]);}
+      k++;v[k]=q;z[k]=s;z[k+1]=INF;
+    }
+    k=0;
+    for(let q=0;q<len;q++){while(z[k+1]<q)k++;const dq=q-v[k];d[q]=dq*dq+f[v[k]];}
+  }
+  let t0=performance.now();
+  for(let y=0;y<h;y++){                      // pass 1: rows (contiguous memory)
+    const o=y*w;
+    for(let x=0;x<w;x++)f[x]=mask[o+x]===target?0:INF;
+    pass(w);
+    for(let x=0;x<w;x++)g[o+x]=d[x];
+    if(performance.now()-t0>12){await yieldFn((y+1)/h*0.5);t0=performance.now();}
+  }
+  const fb=new Float64Array(B*h);            // pass 2: columns in blocks of 16 (cache friendly)
+  for(let x0=0;x0<w;x0+=B){
+    const bw=Math.min(B,w-x0);
+    for(let y=0;y<h;y++){const o=y*w+x0;for(let b=0;b<bw;b++)fb[b*h+y]=g[o+b];}
+    for(let b=0;b<bw;b++){
+      for(let y=0;y<h;y++)f[y]=fb[b*h+y];
+      pass(h);
+      for(let y=0;y<h;y++)fb[b*h+y]=d[y];
+    }
+    for(let y=0;y<h;y++){const o=y*w+x0;for(let b=0;b<bw;b++)g[o+b]=fb[b*h+y];}
+    if(performance.now()-t0>12){await yieldFn(0.5+(x0+bw)/w*0.5);t0=performance.now();}
+  }
+}
+// mask: 1 water, 0 land, 2 neutral (ignored, outside planet circle). Returns signed distance: + water, - land.
+// One shared Float32 scratch buffer for both transforms keeps peak memory at ~8 bytes/pixel.
+async function signedDistanceAsync(mask,w,h,yieldFn){
+  const N=w*h,g=new Float32Array(N),s=new Float32Array(N);
+  await edtAsync(mask,0,w,h,g,f=>yieldFn(f*0.5));
+  for(let i=0;i<N;i++)if(mask[i]===1)s[i]=Math.min(Math.sqrt(g[i]),1e4)-0.5;
+  await edtAsync(mask,1,w,h,g,f=>yieldFn(0.5+f*0.5));
+  for(let i=0;i<N;i++)if(mask[i]===0)s[i]=-(Math.min(Math.sqrt(g[i]),1e4)-0.5);
+  return s;
+}
+function boxBlur(a,w,h,r){
+  if(r<1)return a;
+  const out=new Float32Array(a.length),tmp=new Float32Array(a.length),win=2*r+1;
+  for(let y=0;y<h;y++){let sum=0;const o=y*w;
+    for(let x=-r;x<=r;x++)sum+=a[o+Math.min(w-1,Math.max(0,x))];
+    for(let x=0;x<w;x++){tmp[o+x]=sum/win;sum+=a[o+Math.min(w-1,x+r+1)]-a[o+Math.max(0,x-r)];}}
+  for(let x=0;x<w;x++){let sum=0;
+    for(let y=-r;y<=r;y++)sum+=tmp[Math.min(h-1,Math.max(0,y))*w+x];
+    for(let y=0;y<h;y++){out[y*w+x]=sum/win;sum+=tmp[Math.min(h-1,y+r+1)*w+x]-tmp[Math.max(0,y-r)*w+x];}}
+  return out;
+}
+const sstep=t=>t*t*(3-2*t);
+// s: signed distance (px). Land side: landEdge -> 255 over coastW. Water side: waterEdge -> 0 over shallowW.
+function mapShade(s,p){
+  if(s<0){
+    if(p.coastW<=0)return 255;
+    const t=Math.min(1,-s/p.coastW);
+    return p.landEdge+(255-p.landEdge)*sstep(t);
+  }
+  const t=Math.pow(Math.min(1,s/p.shallowW),p.spread);
+  return p.waterEdge*(1-sstep(t));
+}
+// ---- colour helpers ----
+const LIN=new Float32Array(256);for(let i=0;i<256;i++){const c=i/255;LIN[i]=c>0.04045?Math.pow((c+0.055)/1.055,2.4):c/12.92;}
+function labFull(r,g,b){
+  const R=LIN[Math.min(255,Math.max(0,Math.round(r)))],G=LIN[Math.min(255,Math.max(0,Math.round(g)))],B=LIN[Math.min(255,Math.max(0,Math.round(b)))];
+  let x=(R*0.4124+G*0.3576+B*0.1805)/0.95047,y=R*0.2126+G*0.7152+B*0.0722,z=(R*0.0193+G*0.1192+B*0.9505)/1.08883;
+  x=x>0.008856?Math.cbrt(x):7.787*x+16/116;y=y>0.008856?Math.cbrt(y):7.787*y+16/116;z=z>0.008856?Math.cbrt(z):7.787*z+16/116;
+  return[116*y-16,500*(x-y),200*(y-z)];
+}
+// Table-driven f(t) for the per-pixel path (no cbrt per pixel).
+const FTN=4096,FT=new Float32Array(FTN+2);
+for(let i=0;i<FTN+2;i++){const t=i/FTN;FT[i]=t>0.008856?Math.cbrt(t):7.787*t+16/116;}
+function ft(t){if(t>=1)return 1;if(t<=0)return 16/116;const p=t*FTN,i=p|0;return FT[i]+(FT[i+1]-FT[i])*(p-i);}
+
+// Colour classification table. Colours are bucketed to 5 bits/channel (32768 cells); wCnt/lCnt hold how many
+// painted sample pixels fell in each cell. Every cell is labelled water(1)/land(0) by its nearest painted cell
+// in Lab (lightness included), so each class can be several clusters (forest + ice + desert).
+// Classifying an image is then one table lookup per pixel, no matter how many samples were painted.
+let CELLLAB=null;
+async function buildClassLUT(wCnt,lCnt,yieldFn){
+  const C=32768;
+  if(!CELLLAB){CELLLAB=new Float32Array(C*3);for(let k=0;k<C;k++){const l=labFull(((k>>10)&31)*8+4,((k>>5)&31)*8+4,(k&31)*8+4);CELLLAB[k*3]=l[0];CELLLAB[k*3+1]=l[1];CELLLAB[k*3+2]=l[2];}}
+  const idx=[];for(let k=0;k<C;k++)if(wCnt[k]||lCnt[k])idx.push(k);
+  const F=idx.length,fl=new Float32Array(F*3),lab8=new Uint8Array(F),lut=new Uint8Array(C);
+  for(let j=0;j<F;j++){const k=idx[j];fl[j*3]=CELLLAB[k*3];fl[j*3+1]=CELLLAB[k*3+1];fl[j*3+2]=CELLLAB[k*3+2];lab8[j]=wCnt[k]>lCnt[k]?1:0;}
+  let t0=performance.now();
+  for(let k=0;k<C;k++){
+    if(wCnt[k]||lCnt[k])lut[k]=wCnt[k]>lCnt[k]?1:0;
+    else{
+      const a=CELLLAB[k*3],b=CELLLAB[k*3+1],c=CELLLAB[k*3+2];let best=1e30,bj=0;
+      for(let j=0;j<F;j++){const d0=a-fl[j*3],d1=b-fl[j*3+1],d2=c-fl[j*3+2],d=d0*d0+d1*d1+d2*d2;if(d<best){best=d;bj=j;}}
+      lut[k]=lab8[bj];
+    }
+    if(performance.now()-t0>12){await yieldFn(k/C);t0=performance.now();}
+  }
+  return lut;
+}
+// Optional colour-based depth. S = shallow Lab, D = deep Lab ([L,a,b]). Each pixel is projected onto the S->D axis.
+// Returns Uint8Array: 255 = shallow ... 0 = deep (all pixels).
+async function buildDepthAxis(rgba,w,h,S,D,yieldFn){
+  const ax=[D[0]-S[0],D[1]-S[1],D[2]-S[2]],len2=ax[0]*ax[0]+ax[1]*ax[1]+ax[2]*ax[2];
+  if(len2<1e-6)return null;
+  const N=w*h,out=new Uint8Array(N);let t0=performance.now();
+  for(let i=0;i<N;i++){
+    const q=i*4,R=LIN[rgba[q]],G=LIN[rgba[q+1]],B=LIN[rgba[q+2]];
+    const fx=ft((R*0.4124+G*0.3576+B*0.1805)/0.95047),fy=ft(R*0.2126+G*0.7152+B*0.0722),fz=ft((R*0.0193+G*0.1192+B*0.9505)/1.08883);
+    const t=(((116*fy-16)-S[0])*ax[0]+(500*(fx-fy)-S[1])*ax[1]+(200*(fy-fz)-S[2])*ax[2])/len2;
+    out[i]=Math.round(255*(1-Math.min(1,Math.max(0,t))));
+    if((i&65535)===0&&performance.now()-t0>12){await yieldFn(i/N);t0=performance.now();}
+  }
+  return out;
+}
+// Fallback when no Shallow/Deep samples: luminance of water pixels, percentile-stretched. Uint8, 255 = bright.
+function buildTopo(rgba,mask,w,h){
+  const N=w*h,raw=new Uint8Array(N),hist=new Uint32Array(256);
+  const lum=i=>0.2126*rgba[i*4]+0.7152*rgba[i*4+1]+0.0722*rgba[i*4+2];
+  let cnt=0;
+  for(let i=0;i<N;i++)if(mask[i]===1){hist[Math.min(255,Math.round(lum(i)))]++;cnt++;}
+  let lo=0,hi=255,acc=0,gotLo=false;const a=cnt*0.02,b=cnt*0.98;
+  for(let k=0;k<256;k++){acc+=hist[k];if(!gotLo&&acc>=a){lo=k;gotLo=true;}if(acc>=b){hi=k;break;}}
+  if(hi-lo<1)hi=lo+1;
+  for(let i=0;i<N;i++)if(mask[i]===1)raw[i]=Math.round(255*Math.min(1,Math.max(0,(lum(i)-lo)/(hi-lo))));
+  return raw;
+}
+// Masked blur (only water pixels contribute). Returns Float32 0..1.
+function smoothTopo(raw,mask,w,h,r){
+  const N=raw.length,a=new Float32Array(N),b=new Float32Array(N);
+  for(let i=0;i<N;i++)if(mask[i]===1){a[i]=raw[i]/255;b[i]=1;}
+  const n=boxBlur(boxBlur(a,w,h,r),w,h,r),d=boxBlur(boxBlur(b,w,h,r),w,h,r);
+  for(let i=0;i<N;i++)n[i]=d[i]>1e-4?Math.min(1,n[i]/d[i]):0;
+  return n;
+}
+//</core>
+
+const $=id=>document.getElementById(id);
+const canvas=$("canvas"),ctx=canvas.getContext("2d"),overlay=$("overlay"),octxOv=overlay.getContext("2d"),wrap=$("wrap"),zoomer=$("zoomer");
+const upload=$("upload"),genBtn=$("gen"),dlBtn=$("dl");
+const penBtn=$("pen"),eraseBtn=$("erase"),blackBtn=$("black"),whiteBtn=$("white");
+const modeBtns={liq:$("liq"),land:$("land"),shal:$("shal"),deep:$("deep")};
+const opacitySlider=$("opacity"),psize=$("psize");
+const ls=$("ls"),gs=$("gs"),ss=$("ss"),ds=$("ds"),genStatus=$("genStatus"),terrainCircleToggle=$("terrainCircle");
+const prog=$("prog"),progBar=$("progBar"),progTxt=$("progTxt"),imgInfo=$("imgInfo");
+const sliders=["shallowW","coastW","spread","smooth","waterEdge","landEdge","topoMix","topoMax","topoMin","topoFade","topoSmooth","topoGamma"].map($);
+let origW=0,origH=0,drawing=false,penMode=false,eraseMode=false,penColor=0,mode="liq",terrainCircleEnabled=true,busy=false;
+let baseImage,srcFile=null,clsArr=null,curMask=null,sdfRaw,sdfBlur,blurUsed=-1,gray,editVal,editOn;
+let frame=null,topoRaw=null,topoBlur=null,topoBlurUsed=-1,strokeId=null,curStroke=0,depthRaw=null;
+
+// ---------- sample palette (colour cells, not coordinates) ----------
+const wCnt=new Uint32Array(32768),lCnt=new Uint32Array(32768),sCnt=new Uint32Array(32768),dCnt=new Uint32Array(32768),undoStack=[];
+let wUniq=0,lUniq=0,sUniq=0,dUniq=0,shalAcc={r:0,g:0,b:0,n:0},deepAcc={r:0,g:0,b:0,n:0};
+function resetPalettes(){wCnt.fill(0);lCnt.fill(0);sCnt.fill(0);dCnt.fill(0);undoStack.length=0;wUniq=lUniq=sUniq=dUniq=0;shalAcc={r:0,g:0,b:0,n:0};deepAcc={r:0,g:0,b:0,n:0};updateStats();updateUndo();redrawSampleOverlay();}
+function updateStats(){
+  ls.textContent=wUniq;gs.textContent=lUniq;ss.textContent=sUniq;ds.textContent=dUniq;
+  $("topoNote").textContent=(!!shalAcc.n!==!!deepAcc.n)?" (add both Shallow and Deep for colour topo; using brightness until then)":"";
+}
+
+// ---------- progress ----------
+const tick=()=>new Promise(r=>setTimeout(r,0));
+function setProgress(f,label){prog.style.display="block";progBar.style.width=(100*Math.min(1,Math.max(0,f))).toFixed(1)+"%";progTxt.textContent=label+" "+Math.round(100*Math.min(1,Math.max(0,f)))+"%";}
+function hideProgress(){prog.style.display="none";}
+const mkYield=(base,span,label)=>async f=>{setProgress(base+f*span,label);await tick();};
+
+sliders.forEach(s=>{const o=s.parentElement.querySelector("output");const u=()=>o.textContent=s.value;u();s.addEventListener("input",()=>{u();schedule();});});
+let raf=0;function schedule(){if(raf)return;raf=requestAnimationFrame(()=>{raf=0;if(!busy)applyShade();});}
+$("topoOn").onchange=$("topoInv").onchange=schedule;
+terrainCircleToggle.onchange=()=>{terrainCircleEnabled=terrainCircleToggle.checked;if(sdfRaw)rebuild();else renderFinal();};
+
+function setMode(m){mode=m;for(const k in modeBtns)modeBtns[k].classList.toggle("active",k===m);}
+for(const k in modeBtns)modeBtns[k].onclick=()=>setMode(k);
+penBtn.onclick=()=>{setPan(false);penMode=!penMode;eraseMode=false;penBtn.classList.toggle("active",penMode);eraseBtn.classList.remove("active");};
+eraseBtn.onclick=()=>{setPan(false);eraseMode=!eraseMode;penMode=false;eraseBtn.classList.toggle("active",eraseMode);penBtn.classList.remove("active");};
+blackBtn.onclick=()=>{penColor=0;blackBtn.classList.add("active");whiteBtn.classList.remove("active");};
+whiteBtn.onclick=()=>{penColor=255;whiteBtn.classList.add("active");blackBtn.classList.remove("active");};
+$("clearS").onclick=()=>{if(busy)return;resetPalettes();};
+
+// ---------- zoom / pan ----------
+const view={k:1,tx:0,ty:0},MAXK=24;
+function applyView(){zoomer.style.transform="translate("+view.tx+"px,"+view.ty+"px) scale("+view.k+")";canvas.style.imageRendering=view.k>=2?"pixelated":"auto";}
+function clampView(){const W=wrap.clientWidth,H=wrap.clientHeight;view.tx=Math.min(0,Math.max(W-W*view.k,view.tx));view.ty=Math.min(0,Math.max(H-H*view.k,view.ty));}
+function resetView(){view.k=1;view.tx=view.ty=0;applyView();}
+function zoomAt(cx,cy,nk){
+  const wr=wrap.getBoundingClientRect(),px=((cx-wr.left)-view.tx)/view.k,py=((cy-wr.top)-view.ty)/view.k;
+  view.k=Math.min(MAXK,Math.max(1,nk));view.tx=(cx-wr.left)-px*view.k;view.ty=(cy-wr.top)-py*view.k;clampView();applyView();
+}
+$("fit").onclick=resetView;
+wrap.addEventListener("wheel",e=>{e.preventDefault();zoomAt(e.clientX,e.clientY,view.k*(e.deltaY<0?1.15:1/1.15));},{passive:false});
+
+// ---------- overlay (low resolution: circle + painted sample marks) ----------
+let ovS=1;
+function sizeOverlay(){
+  const w=canvas.width,h=canvas.height;ovS=Math.min(1,1024/Math.max(w,h,1));
+  const ow=Math.max(1,Math.round(w*ovS)),oh=Math.max(1,Math.round(h*ovS));
+  octxOv.setTransform(1,0,0,1,0,0);
+  if(overlay.width!==ow||overlay.height!==oh){overlay.width=ow;overlay.height=oh;}else octxOv.clearRect(0,0,ow,oh);
+}
+function drawOverlay(){
+  sizeOverlay();
+  if(terrainCircleEnabled&&gray){
+    const w=canvas.width,h=canvas.height;
+    octxOv.setTransform(ovS,0,0,ovS,0,0);
+    octxOv.strokeStyle="rgba(255,0,0,.8)";octxOv.lineWidth=2/ovS;octxOv.beginPath();
+    octxOv.arc(w/2,h/2,Math.min(w,h)/2-1,0,Math.PI*2);octxOv.stroke();
+  }
+}
+
+// ---------- loading (downscaled to the chosen work size to keep memory sane) ----------
+upload.onchange=e=>{srcFile=e.target.files[0];if(!srcFile)return;resetPalettes();loadSource();};
+$("workSize").onchange=()=>{if(srcFile&&!busy)loadSource();};
+async function loadSource(){
+  busy=true;genBtn.disabled=true;setProgress(0.05,"Loading image");await tick();
+  try{
+    const url=URL.createObjectURL(srcFile),img=new Image();
+    await new Promise((res,rej)=>{img.onload=res;img.onerror=()=>rej(new Error("Could not read image"));img.src=url;});
+    const nw=img.naturalWidth,nh=img.naturalHeight;origW=nw;origH=nh;const lim=+$("workSize").value||0,sc=lim?Math.min(1,lim/Math.max(nw,nh)):1;
+    const cw=Math.max(1,Math.round(nw*sc)),ch=Math.max(1,Math.round(nh*sc));
+    sdfRaw=sdfBlur=gray=frame=topoRaw=topoBlur=depthRaw=clsArr=curMask=editVal=editOn=strokeId=baseImage=null;topoBlurUsed=-1;blurUsed=-1;
+    canvas.width=cw;canvas.height=ch;
+    undoStack.length=0;updateUndo();fitCanvas();
+    let drawn=false;
+    if(sc<1&&window.createImageBitmap){
+      try{const bmp=await createImageBitmap(srcFile,{resizeWidth:cw,resizeHeight:ch,resizeQuality:"high"});ctx.drawImage(bmp,0,0);bmp.close&&bmp.close();drawn=true;}catch(_){}
+    }
+    if(!drawn){ctx.imageSmoothingQuality="high";ctx.drawImage(img,0,0,cw,ch);}
+    URL.revokeObjectURL(url);
+    baseImage=ctx.getImageData(0,0,cw,ch);
+    imgInfo.textContent=cw+" × "+ch+" working size"+(sc<1?" (scaled down from "+nw+" × "+nh+"; export can still be "+nw+" × "+nh+")":"");
+    sizeOverlay();resetView();fitCanvas();
+  }catch(err){imgInfo.textContent="Load failed: "+err.message+" — try a smaller Work size";}
+  busy=false;genBtn.disabled=false;hideProgress();
+}
+
+// ---------- Generate ----------
+function fail(err){console.error(err);setProgress(0,"Failed ("+(err&&err.name==="RangeError"?"out of memory — lower Work size":err.message)+")");busy=false;genBtn.disabled=false;}
+function done(){busy=false;genBtn.disabled=false;setTimeout(()=>{if(!busy)hideProgress();},500);}
+genBtn.onclick=async()=>{
+  if(busy||!baseImage||!wUniq||!lUniq)return;
+  busy=true;genBtn.disabled=true;
+  try{
+    const w=canvas.width,h=canvas.height,N=w*h,src=baseImage.data;
+    sdfRaw=sdfBlur=gray=frame=topoRaw=topoBlur=depthRaw=editVal=editOn=strokeId=null;topoBlurUsed=-1;blurUsed=-1;
+    undoStack.length=0;updateUndo();
+    const lut=await buildClassLUT(wCnt,lCnt,mkYield(0,0.08,"Building colour map"));
+    if(!clsArr||clsArr.length!==N)clsArr=new Uint8Array(N);
+    {
+      const yf=mkYield(0.08,0.17,"Classifying pixels");let t0=performance.now();
+      for(let p=0,i=0;p<N;p++,i+=4){
+        clsArr[p]=lut[((src[i]>>3)<<10)|((src[i+1]>>3)<<5)|(src[i+2]>>3)];
+        if((p&262143)===0&&performance.now()-t0>12){await yf(p/N);t0=performance.now();}
+      }
+    }
+    if(shalAcc.n&&deepAcc.n){
+      const S=labFull(shalAcc.r/shalAcc.n,shalAcc.g/shalAcc.n,shalAcc.b/shalAcc.n),D=labFull(deepAcc.r/deepAcc.n,deepAcc.g/deepAcc.n,deepAcc.b/deepAcc.n);
+      depthRaw=await buildDepthAxis(src,w,h,S,D,mkYield(0.25,0.15,"Reading depth from colours"));
+    }
+    editVal=new Uint8ClampedArray(N);editOn=new Uint8Array(N);strokeId=new Uint16Array(N);curStroke=0;
+    await buildField(0.4,0.6);
+    done();
+  }catch(err){fail(err);}
+};
+async function rebuild(){
+  if(busy)return;busy=true;genBtn.disabled=true;
+  try{await buildField(0,1);done();}catch(err){fail(err);}
+}
+async function buildField(base,span){
+  const w=canvas.width,h=canvas.height;
+  sdfRaw=sdfBlur=null;topoBlur=null;
+  let mask=clsArr;
+  if(terrainCircleEnabled){
+    mask=new Uint8Array(clsArr);
+    const cx=w/2,cy=h/2,R=Math.min(w,h)/2-1,R2=R*R;
+    for(let y=0;y<h;y++){
+      const o=y*w,dy=y-cy,dy2=dy*dy;
+      if(dy2>R2){mask.fill(2,o,o+w);continue;}
+      const hx=Math.sqrt(R2-dy2),x0=Math.max(0,Math.ceil(cx-hx)),x1=Math.min(w,Math.floor(cx+hx)+1);
+      mask.fill(2,o,o+x0);mask.fill(2,o+x1,o+w);
+    }
+  }
+  curMask=mask;
+  sdfRaw=await signedDistanceAsync(mask,w,h,mkYield(base,span*0.9,"Building distance field"));
+  if(terrainCircleEnabled)radialExtend(sdfRaw,w,h);
+  blurUsed=-1;
+  topoRaw=depthRaw||buildTopo(baseImage.data,mask,w,h);
+  topoBlurUsed=-1;
+  setProgress(base+span*0.95,"Shading");await tick();
+  applyShade();
+}
+// Copy the rim value radially outward so nothing outside the planet disk (no land, no gradient, no black) leaks in.
+function radialExtend(a,w,h){
+  const cx=w/2,cy=h/2,R=Math.min(w,h)/2-1,rin=Math.max(1,R-2),R2=R*R;
+  for(let y=0;y<h;y++){
+    const dy=y-cy,dy2=dy*dy,o=y*w;
+    for(let x=0;x<w;x++){
+      const dx=x-cx;if(dx*dx+dy2<=R2)continue;
+      const k=rin/Math.sqrt(dx*dx+dy2);
+      a[o+x]=a[Math.round(cy+dy*k)*w+Math.round(cx+dx*k)];
+    }
+  }
+}
+function applyShade(){
+  if(!sdfRaw)return;
+  const w=canvas.width,h=canvas.height,N=w*h,r=+$("smooth").value;
+  if(r!==blurUsed||!sdfBlur){sdfBlur=boxBlur(boxBlur(sdfRaw,w,h,r),w,h,r);blurUsed=r;}
+  const p={shallowW:+$("shallowW").value,coastW:+$("coastW").value,spread:+$("spread").value,waterEdge:+$("waterEdge").value,landEdge:+$("landEdge").value};
+  const topoOn=$("topoOn").checked,inv=$("topoInv").checked,mix=+$("topoMix").value/100,hi=+$("topoMax").value,lo=+$("topoMin").value,fade=Math.max(1,+$("topoFade").value),gam=+$("topoGamma").value;
+  if(topoOn&&topoRaw){
+    const tr=+$("topoSmooth").value;
+    if(tr!==topoBlurUsed){topoBlur=tr<1?null:smoothTopo(topoRaw,curMask,w,h,tr);topoBlurUsed=tr;}
+  }
+  const useTopo=topoOn&&topoRaw&&mix>0;
+  // lookup tables instead of per-pixel pow()/smoothstep: slider changes stay fast on big maps
+  const LN=1024,cw=p.coastW,sw=p.shallowW,landLUT=new Float32Array(LN+2),waterLUT=new Float32Array(LN+2),topoLUT=new Float32Array(256);
+  for(let k=0;k<=LN;k++){landLUT[k]=cw>0?mapShade(-Math.max(1e-9,k/LN*cw),p):255;waterLUT[k]=mapShade(k/LN*sw,p);}
+  landLUT[LN+1]=landLUT[LN];waterLUT[LN+1]=waterLUT[LN];
+  for(let k=0;k<256;k++){let u=k/255;if(inv)u=1-u;u=Math.pow(u,gam);topoLUT[k]=lo+(hi-lo)*u;}
+  if(!gray||gray.length!==N)gray=new Uint8ClampedArray(N);
+  const tl=topoBlur;
+  for(let i=0;i<N;i++){
+    const s=sdfBlur[i];let v;
+    if(s<0){
+      const x=Math.max(0,-s-0.5);   // first land pixel = landEdge (>=128)
+      if(cw<=0||x>=cw)v=255;else{const q=x/cw*LN,f=q|0;v=landLUT[f]+(landLUT[f+1]-landLUT[f])*(q-f);}
+      if(v<128)v=128;
+    }else{
+      const s2=Math.max(0,s-0.5);   // first water pixel = waterEdge (<=126)
+      if(s2>=sw)v=0;else{const q=s2/sw*LN,f=q|0;v=waterLUT[f]+(waterLUT[f+1]-waterLUT[f])*(q-f);}
+      if(useTopo&&s>0){
+        const tv=tl?topoLUT[Math.min(255,(tl[i]*255+0.5)|0)]:topoLUT[topoRaw[i]];
+        let a=(s-1)/fade;if(a<0)a=0;if(a>1)a=1;const wgt=mix*a*a*(3-2*a);
+        v=v*(1-wgt)+tv*wgt;
+      }
+      if(v>126)v=126;
+    }
+    gray[i]=v;
+  }
+  // Outside the planet disk: no land, no gradient. Extend the rim value radially outward so the game's
+  // bilinear sampling at the edge never blends with an artificial land/water ring.
+  if(terrainCircleEnabled&&curMask){
+    radialExtend(gray,w,h);
+  }
+  renderFinal();
+}
+function finalGray(i){return editOn[i]?editVal[i]:gray[i];}
+function renderFinal(){
+  if(!gray){drawOverlay();return;}
+  const w=canvas.width,h=canvas.height;
+  if(!frame||frame.width!==w||frame.height!==h)frame=ctx.createImageData(w,h);
+  const o=frame.data;
+  for(let i=0,p=0;p<w*h;i+=4,p++){o[i]=o[i+1]=o[i+2]=finalGray(p);o[i+3]=255;}
+  ctx.putImageData(frame,0,0);
+  drawOverlay();
+}
+
+// ---------- Undo (pen strokes + sample strokes) ----------
+const undoBtn=$("undo"),MAXUNDO=100;
+function updateUndo(){undoBtn.disabled=!undoStack.length;}
+function pushUndo(u){undoStack.push(u);while(undoStack.length>MAXUNDO)undoStack.shift();updateUndo();}
+function packLog(l){const n=l.length/3,I=new Int32Array(n),O=new Uint8Array(n),V=new Uint8ClampedArray(n);for(let k=0;k<n;k++){I[k]=l[3*k];O[k]=l[3*k+1];V[k]=l[3*k+2];}return{I,O,V};}
+function rollbackPack(p){
+  const w=canvas.width,fd=frame.data;let x0=1e9,y0=1e9,x1=-1,y1=-1;
+  for(let k=p.I.length-1;k>=0;k--){
+    const i=p.I[k];editOn[i]=p.O[k];editVal[i]=p.V[k];
+    const v=finalGray(i),q=i*4;fd[q]=fd[q+1]=fd[q+2]=v;
+    const x=i%w,y=(i/w)|0;if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y;
+  }
+  if(x1>=0){markDirty(x0,y0,x1,y1);flush();}
+}
+function undoSample(u){
+  const m=u.m;
+  u.cells.forEach((c,key)=>{
+    if(m==="land"){lCnt[key]-=c;if(!lCnt[key])lUniq--;}
+    else{
+      wCnt[key]-=c;if(!wCnt[key])wUniq--;
+      if(m==="shal"){sCnt[key]-=c;if(!sCnt[key])sUniq--;}
+      else if(m==="deep"){dCnt[key]-=c;if(!dCnt[key])dUniq--;}
+    }
+  });
+  const a=m==="shal"?shalAcc:m==="deep"?deepAcc:null;
+  if(a){a.r-=u.acc.r;a.g-=u.acc.g;a.b-=u.acc.b;a.n-=u.acc.n;}
+  updateStats();
+}
+function undo(){
+  if(busy||!undoStack.length)return;
+  if(drawing)cancelStroke();
+  if(sampling)cancelSampling();
+  clearPending();
+  const u=undoStack.pop();
+  if(u.t==="p")rollbackPack(u.p);
+  else{undoSample(u);redrawSampleOverlay();}
+  updateUndo();
+}
+undoBtn.onclick=undo;
+addEventListener("keydown",e=>{if((e.ctrlKey||e.metaKey)&&!e.shiftKey&&e.key.toLowerCase()==="z"){e.preventDefault();undo();}});
+
+// ---------- Pen: incremental drawing ----------
+let lastPt=null,rectC=null,dirty=null,flushRaf=0,strokeLog=null,strokeT0=0;
+function markDirty(x0,y0,x1,y1){
+  if(!dirty)dirty={x0,y0,x1,y1};
+  else{dirty.x0=Math.min(dirty.x0,x0);dirty.y0=Math.min(dirty.y0,y0);dirty.x1=Math.max(dirty.x1,x1);dirty.y1=Math.max(dirty.y1,y1);}
+  if(!flushRaf)flushRaf=requestAnimationFrame(flush);
+}
+function flush(){
+  flushRaf=0;if(!dirty||!frame)return;
+  const d=dirty;dirty=null;
+  ctx.putImageData(frame,0,0,d.x0,d.y0,d.x1-d.x0+1,d.y1-d.y0+1);
+}
+function stamp(cx,cy){
+  const w=canvas.width,h=canvas.height,rad=+psize.value,a=opacitySlider.value/100,fd=frame.data,r2=rad*rad;
+  const x0=Math.max(0,Math.floor(cx-rad)),x1=Math.min(w-1,Math.ceil(cx+rad));
+  const y0=Math.max(0,Math.floor(cy-rad)),y1=Math.min(h-1,Math.ceil(cy+rad));
+  for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){
+    const dx=x-cx,dy=y-cy;if(dx*dx+dy*dy>r2)continue;
+    const i=y*w+x;if(strokeId[i]===curStroke)continue;strokeId[i]=curStroke;
+    if(strokeLog)strokeLog.push(i,editOn[i],editVal[i]);
+    if(eraseMode)editOn[i]=0;
+    else{editVal[i]=finalGray(i)*(1-a)+penColor*a;editOn[i]=1;}
+    const v=finalGray(i),q=i*4;fd[q]=fd[q+1]=fd[q+2]=v;
+  }
+  if(x1>=x0&&y1>=y0)markDirty(x0,y0,x1,y1);
+}
+function addPoint(e){
+  const x=(e.clientX-rectC.left)*canvas.width/rectC.width,y=(e.clientY-rectC.top)*canvas.height/rectC.height;
+  if(!lastPt)stamp(x,y);
+  else{
+    const dx=x-lastPt[0],dy=y-lastPt[1],step=Math.max(1,+psize.value*0.4),n=Math.max(1,Math.ceil(Math.hypot(dx,dy)/step));
+    for(let k=1;k<=n;k++)stamp(lastPt[0]+dx*k/n,lastPt[1]+dy*k/n);
+  }
+  lastPt=[x,y];
+}
+function beginStroke(e){
+  rectC=canvas.getBoundingClientRect();
+  if(++curStroke>65535){strokeId.fill(0);curStroke=1;}
+  drawing=true;lastPt=null;strokeLog=[];strokeT0=performance.now();addPoint(e);
+}
+function endStroke(){
+  if(!drawing)return;
+  drawing=false;lastPt=null;
+  if(strokeLog&&strokeLog.length)pushUndo({t:"p",p:packLog(strokeLog)});
+  strokeLog=null;flush();
+}
+function cancelStroke(){   // roll the stroke back (it was the start of a pinch)
+  if(!drawing)return;
+  if(strokeLog&&strokeLog.length)rollbackPack(packLog(strokeLog));
+  strokeLog=null;endStroke();
+}
+
+// ---------- Sample brush: drag to paint samples (brush size = Size slider) ----------
+const SCOL={liq:"0,170,255",land:"255,170,0",shal:"0,255,204",deep:"170,68,255"};
+let sampling=false,sPts=[],sSnap=null,sMode="liq",sR=4,sT0=0,sVisited=null;
+function strokePath(pts,R,m){
+  octxOv.setTransform(ovS,0,0,ovS,0,0);
+  octxOv.fillStyle=octxOv.strokeStyle="rgba("+SCOL[m]+",.45)";
+  if(pts.length<=2){octxOv.beginPath();octxOv.arc(pts[0],pts[1],R,0,6.2832);octxOv.fill();return;}
+  octxOv.lineWidth=2*R;octxOv.lineCap="round";octxOv.lineJoin="round";
+  octxOv.beginPath();octxOv.moveTo(pts[0],pts[1]);
+  for(let k=2;k<pts.length;k+=2)octxOv.lineTo(pts[k],pts[k+1]);
+  octxOv.stroke();
+}
+function drawStroke(){octxOv.setTransform(1,0,0,1,0,0);octxOv.putImageData(sSnap,0,0);strokePath(sPts,sR,sMode);}
+function redrawSampleOverlay(){drawOverlay();for(const u of undoStack)if(u.t==="s")strokePath(u.pts,u.R,u.m);}
+function addSamplePoint(e){
+  const x=(e.clientX-rectC.left)*canvas.width/rectC.width,y=(e.clientY-rectC.top)*canvas.height/rectC.height,n=sPts.length;
+  if(n){const dx=x-sPts[n-2],dy=y-sPts[n-1],m=Math.max(1,sR*0.25);if(dx*dx+dy*dy<m*m)return false;}
+  sPts.push(x,y);return true;
+}
+function beginSampling(e){
+  rectC=canvas.getBoundingClientRect();sampling=true;sPts=[];sMode=mode;sR=+psize.value;sT0=performance.now();
+  octxOv.setTransform(1,0,0,1,0,0);sSnap=octxOv.getImageData(0,0,overlay.width,overlay.height);
+  addSamplePoint(e);drawStroke();
+}
+function cancelSampling(){
+  if(!sampling)return;sampling=false;
+  octxOv.setTransform(1,0,0,1,0,0);octxOv.putImageData(sSnap,0,0);sPts=[];sSnap=null;
+}
+// Reads every pixel under the stroke once and tallies its colour cell. Cost depends on the stroke, not on the image.
+function commitSampling(){
+  if(!sampling)return;sampling=false;
+  const w=canvas.width,h=canvas.height,d=baseImage.data,r=sR,r2=r*r,m=sMode,pts=sPts;
+  if(!sVisited||sVisited.length!==w*h)sVisited=new Uint8Array(w*h);
+  const cells=new Map(),acc={r:0,g:0,b:0,n:0};
+  let bx0=w,by0=h,bx1=-1,by1=-1;
+  const stampPx=(cx,cy)=>{
+    const x0=Math.max(0,Math.floor(cx-r)),x1=Math.min(w-1,Math.ceil(cx+r)),y0=Math.max(0,Math.floor(cy-r)),y1=Math.min(h-1,Math.ceil(cy+r));
+    if(x0<bx0)bx0=x0;if(y0<by0)by0=y0;if(x1>bx1)bx1=x1;if(y1>by1)by1=y1;
+    for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){
+      const dx=x-cx,dy=y-cy;if(dx*dx+dy*dy>r2)continue;
+      const i=y*w+x;if(sVisited[i])continue;sVisited[i]=1;
+      const q=i*4,R=d[q],G=d[q+1],B=d[q+2],key=((R>>3)<<10)|((G>>3)<<5)|(B>>3);
+      cells.set(key,(cells.get(key)||0)+1);
+      if(m==="land"){if(!lCnt[key])lUniq++;lCnt[key]++;}
+      else{
+        if(!wCnt[key])wUniq++;wCnt[key]++;
+        if(m==="shal"){if(!sCnt[key])sUniq++;sCnt[key]++;shalAcc.r+=R;shalAcc.g+=G;shalAcc.b+=B;shalAcc.n++;acc.r+=R;acc.g+=G;acc.b+=B;acc.n++;}
+        else if(m==="deep"){if(!dCnt[key])dUniq++;dCnt[key]++;deepAcc.r+=R;deepAcc.g+=G;deepAcc.b+=B;deepAcc.n++;acc.r+=R;acc.g+=G;acc.b+=B;acc.n++;}
+      }
+    }
+  };
+  const step=Math.max(1,r*0.6);
+  for(let k=0;k<pts.length;k+=2){
+    if(k===0){stampPx(pts[0],pts[1]);continue;}
+    const dx=pts[k]-pts[k-2],dy=pts[k+1]-pts[k-1],n=Math.max(1,Math.ceil(Math.hypot(dx,dy)/step));
+    for(let j=1;j<=n;j++)stampPx(pts[k-2]+dx*j/n,pts[k-1]+dy*j/n);
+  }
+  if(bx1>=0)for(let y=by0;y<=by1;y++)sVisited.fill(0,y*w+bx0,y*w+bx1+1);
+  sPts=[];sSnap=null;updateStats();
+  if(cells.size)pushUndo({t:"s",m,cells,acc,pts,R:r});
+}
+
+// ---------- Pointer gestures: 1 finger = pen / sample brush / pan, 2 fingers = zoom + pan ----------
+// Touch strokes start after a short hold (PEND_MS) so the first finger of a pinch never paints a sample.
+// The Pan tool turns one finger into a pure pan (no painting at all).
+const ptrs=new Map(),PEND_MS=90;let pinch=null,tap=null,lastSingle=null,pending=null,panMode=false;
+function setPan(on){panMode=on;$("pan").classList.toggle("active",on);if(on){penMode=eraseMode=false;penBtn.classList.remove("active");eraseBtn.classList.remove("active");}}
+$("pan").onclick=()=>setPan(!panMode);
+function clearPending(){if(pending){clearTimeout(pending.t);pending=null;}}
+function firePending(){
+  if(!pending)return;clearTimeout(pending.t);const p=pending;pending=null;
+  beginSampling(p.pts[0]);let ch=false;
+  for(let k=1;k<p.pts.length;k++)ch=addSamplePoint(p.pts[k])||ch;
+  if(ch)drawStroke();
+}
+function pinchStart(){
+  const [a,b]=[...ptrs.values()],wr=wrap.getBoundingClientRect();
+  pinch={d0:Math.hypot(a.x-b.x,a.y-b.y)||1,k0:view.k,tx0:view.tx,ty0:view.ty,mx:(a.x+b.x)/2,my:(a.y+b.y)/2,wl:wr.left,wt:wr.top};
+}
+function pinchMove(){
+  const [a,b]=[...ptrs.values()],d=Math.hypot(a.x-b.x,a.y-b.y)||1,mx=(a.x+b.x)/2,my=(a.y+b.y)/2;
+  const k=Math.min(MAXK,Math.max(1,pinch.k0*d/pinch.d0));
+  const px=((pinch.mx-pinch.wl)-pinch.tx0)/pinch.k0,py=((pinch.my-pinch.wt)-pinch.ty0)/pinch.k0;
+  view.k=k;view.tx=(mx-pinch.wl)-px*k;view.ty=(my-pinch.wt)-py*k;clampView();applyView();
+}
+canvas.addEventListener("pointerdown",e=>{
+  if(ptrs.size>=2)return;
+  ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  try{canvas.setPointerCapture(e.pointerId);}catch(_){}
+  if(ptrs.size===2){
+    clearPending();
+    if(drawing){if(performance.now()-strokeT0<250)cancelStroke();else endStroke();}
+    if(sampling)cancelSampling();   // a second finger means pinch/pan, never a sample
+    pinchStart();if(tap)tap.multi=true;return;
+  }
+  tap={x:e.clientX,y:e.clientY,moved:false,multi:false};
+  lastSingle={x:e.clientX,y:e.clientY};
+  if(busy||panMode)return;
+  if(gray&&frame&&(penMode||eraseMode)){e.preventDefault();beginStroke(e);}
+  else if(baseImage&&!gray&&!penMode&&!eraseMode){
+    e.preventDefault();
+    if(e.pointerType==="touch")pending={pts:[{clientX:e.clientX,clientY:e.clientY}],t:setTimeout(firePending,PEND_MS)};
+    else beginSampling(e);
+  }
+});
+canvas.addEventListener("pointermove",e=>{
+  const p=ptrs.get(e.pointerId);if(!p)return;
+  p.x=e.clientX;p.y=e.clientY;
+  if(ptrs.size===2){if(pinch)pinchMove();return;}
+  if(pending){pending.pts.push({clientX:e.clientX,clientY:e.clientY});return;}
+  if(sampling){
+    const list=e.getCoalescedEvents?e.getCoalescedEvents():null;let ch=false;
+    (list&&list.length?list:[e]).forEach(ev=>{ch=addSamplePoint(ev)||ch;});
+    if(ch)drawStroke();return;
+  }
+  if(drawing){
+    const list=e.getCoalescedEvents?e.getCoalescedEvents():null;
+    (list&&list.length?list:[e]).forEach(addPoint);return;
+  }
+  if(!tap)return;
+  if(!tap.moved&&Math.hypot(e.clientX-tap.x,e.clientY-tap.y)>8)tap.moved=true;
+  if(tap.moved&&view.k>1){view.tx+=e.clientX-lastSingle.x;view.ty+=e.clientY-lastSingle.y;clampView();applyView();}
+  lastSingle={x:e.clientX,y:e.clientY};
+});
+function onUp(e){
+  if(!ptrs.has(e.pointerId))return;
+  const wasPinch=ptrs.size===2;
+  ptrs.delete(e.pointerId);
+  if(wasPinch){
+    pinch=null;const r=[...ptrs.values()][0];if(r)lastSingle={x:r.x,y:r.y};
+    if(tap){tap.moved=true;tap.multi=true;}   // remaining finger only pans
+    return;
+  }
+  if(pending){if(e.type==="pointercancel")clearPending();else firePending();}
+  if(sampling){if(e.type==="pointercancel")cancelSampling();else commitSampling();}
+  endStroke();
+  tap=null;
+}
+canvas.addEventListener("pointerup",onUp);
+canvas.addEventListener("pointercancel",onUp);
+
+// ---------- Fit the whole image above the control panel ----------
+function fitCanvas(){
+  const cw=canvas.width,ch=canvas.height;if(!cw||!ch)return;
+  const ctlH=$("controls").offsetHeight;
+  document.documentElement.style.setProperty("--ctlh",ctlH+"px");
+  const top=wrap.getBoundingClientRect().top+scrollY;
+  const availW=document.documentElement.clientWidth,availH=Math.max(availW*0.6,innerHeight-ctlH-top-10);
+  const s=Math.min(availW/cw,availH/ch,1);
+  canvas.style.width=Math.floor(cw*s)+"px";canvas.style.height=Math.floor(ch*s)+"px";
+  clampView();applyView();
+}
+addEventListener("resize",fitCanvas);
+if(window.ResizeObserver)new ResizeObserver(fitCanvas).observe($("controls"));
+$("how").addEventListener("toggle",fitCanvas);
+$("ctlToggle").onclick=()=>{const c=$("controls");c.classList.toggle("collapsed");$("ctlToggle").textContent=c.classList.contains("collapsed")?"Sliders ▸":"Sliders ▾";};
+if(matchMedia("(pointer:coarse)").matches)$("workSize").value="2048";
+if(matchMedia("(max-width:700px)").matches){$("controls").classList.add("collapsed");$("ctlToggle").textContent="Sliders ▸";}
+
+// ---------- Export ----------
+$("export").onclick=async()=>{
+  const ids=["shallowW","coastW","spread","smooth","waterEdge","landEdge","topoMix","topoMax","topoMin","topoFade","topoSmooth","topoGamma","opacity","psize"],o={};
+  ids.forEach(id=>o[id]=+$(id).value);
+  ["topoOn","topoInv","terrainCircle"].forEach(id=>o[id]=$(id).checked);
+  o.workSize=+$("workSize").value;
+  const txt=JSON.stringify(o,null,2);
+  const flash=m=>{genStatus.textContent=m;genStatus.style.opacity=".85";setTimeout(()=>{genStatus.style.opacity="0";genStatus.textContent="generating…";},1800);};
+  try{await navigator.clipboard.writeText(txt);flash("settings copied");}
+  catch(_){
+    const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([txt],{type:"application/json"}));a.download="watermask-settings.json";a.click();flash("settings saved as file");
+  }
+};
+// ======================================================================================
+// Full-resolution export, low memory. Slower than the preview, but never holds more than ~4-6 bytes/pixel:
+//  - the source image is read in horizontal strips (never a full RGBA copy)
+//  - distance field is Int16 (1/8 px) and the transform scratch is Uint16
+//  - blurs run in place, row / column block at a time
+//  - the PNG is deflated in streamed chunks
+// Slider widths are in preview pixels, so they are scaled by (original size / work size) to look the same.
+// ======================================================================================
+async function edtLean(mask,target,w,h,g16,s,sign,yieldFn){
+  const INF=1e20,B=16,n=Math.max(w,h),SENT=65535,want=sign>0?1:0;
+  const f=new Float64Array(n),d=new Float64Array(n),z=new Float64Array(n+1),v=new Int32Array(n);
+  function pass(len){
+    let k=0;v[0]=0;z[0]=-INF;z[1]=INF;
+    for(let q=1;q<len;q++){
+      let t=((f[q]+q*q)-(f[v[k]]+v[k]*v[k]))/(2*q-2*v[k]);
+      while(t<=z[k]){k--;t=((f[q]+q*q)-(f[v[k]]+v[k]*v[k]))/(2*q-2*v[k]);}
+      k++;v[k]=q;z[k]=t;z[k+1]=INF;
+    }
+    k=0;
+    for(let q=0;q<len;q++){while(z[k+1]<q)k++;const dq=q-v[k];d[q]=dq*dq+f[v[k]];}
+  }
+  let t0=performance.now();
+  for(let y=0;y<h;y++){                       // rows -> 1-D distance (exact integer) as Uint16
+    const o=y*w;
+    for(let x=0;x<w;x++)f[x]=mask[o+x]===target?0:INF;
+    pass(w);
+    for(let x=0;x<w;x++){const dv=d[x];g16[o+x]=dv>=1e19?SENT:Math.min(SENT-1,Math.round(Math.sqrt(dv)));}
+    if(performance.now()-t0>12){await yieldFn((y+1)/h*0.4);t0=performance.now();}
+  }
+  const fb=new Float64Array(B*h);
+  for(let x0=0;x0<w;x0+=B){                   // columns in blocks; write the final signed distance straight into s
+    const bw=Math.min(B,w-x0);
+    for(let y=0;y<h;y++){const o=y*w+x0;for(let b=0;b<bw;b++){const gv=g16[o+b];fb[b*h+y]=gv===SENT?INF:gv*gv;}}
+    for(let b=0;b<bw;b++){
+      for(let y=0;y<h;y++)f[y]=fb[b*h+y];
+      pass(h);
+      for(let y=0;y<h;y++){
+        const i=y*w+x0+b;
+        if(mask[i]===want){const dist=Math.min(Math.sqrt(d[y]),4000)-0.5;s[i]=Math.round(sign*dist*8);}
+      }
+    }
+    if(performance.now()-t0>12){await yieldFn(0.4+(x0+bw)/w*0.6);t0=performance.now();}
+  }
+}
+async function signedDistanceLean(mask,w,h,yieldFn){
+  const N=w*h,s=new Int16Array(N);
+  {
+    const g=new Uint16Array(N);
+    await edtLean(mask,0,w,h,g,s,+1,f=>yieldFn(f*0.5));
+    await edtLean(mask,1,w,h,g,s,-1,f=>yieldFn(0.5+f*0.5));
+  }
+  return s;
+}
+// 1-D clamped box blur of buf[0..n) in place (window 2r+1), using scratch pad (length n+2r+1).
+function blur1d(buf,n,r,pad,out){
+  const win=2*r+1;
+  for(let i=0;i<n+2*r;i++)pad[i]=buf[Math.min(n-1,Math.max(0,i-r))];
+  let sum=0;for(let i=0;i<win;i++)sum+=pad[i];
+  for(let x=0;x<n;x++){out[x]=sum/win;sum+=pad[x+win]-pad[x];}
+}
+// In-place box blur of a typed array (Int16 / Uint16 / Uint8), row pass then column pass, no full-size temporaries.
+async function boxBlurInPlace(a,w,h,r,lo,hi,yieldFn){
+  if(r<1)return;
+  const n=Math.max(w,h),pad=new Float32Array(n+2*r+2),out=new Float32Array(n),row=new Float32Array(w),B=16,col=new Float32Array(B*h);
+  let t0=performance.now();
+  for(let y=0;y<h;y++){
+    const o=y*w;for(let x=0;x<w;x++)row[x]=a[o+x];
+    blur1d(row,w,r,pad,out);
+    for(let x=0;x<w;x++)a[o+x]=Math.min(hi,Math.max(lo,Math.round(out[x])));
+    if(performance.now()-t0>12){await yieldFn((y+1)/h*0.5);t0=performance.now();}
+  }
+  const cb=new Float32Array(h),co=new Float32Array(h);
+  for(let x0=0;x0<w;x0+=B){
+    const bw=Math.min(B,w-x0);
+    for(let b=0;b<bw;b++){
+      for(let y=0;y<h;y++)cb[y]=a[y*w+x0+b];
+      blur1d(cb,h,r,pad,co);
+      for(let y=0;y<h;y++)a[y*w+x0+b]=Math.min(hi,Math.max(lo,Math.round(co[y])));
+    }
+    if(performance.now()-t0>12){await yieldFn(0.5+(x0+bw)/w*0.5);t0=performance.now();}
+  }
+}
+// PNG (RGB) written in streamed, deflated chunks so peak memory stays small.
+const CRCT=(()=>{const t=new Uint32Array(256);for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;t[n]=c>>>0;}return t;})();
+function crc32(buf){let c=0xFFFFFFFF;for(let i=0;i<buf.length;i++)c=CRCT[(c^buf[i])&255]^(c>>>8);return(c^0xFFFFFFFF)>>>0;}
+function pngChunk(type,data){
+  const out=new Uint8Array(12+data.length),dv=new DataView(out.buffer);
+  dv.setUint32(0,data.length);for(let i=0;i<4;i++)out[4+i]=type.charCodeAt(i);out.set(data,8);
+  dv.setUint32(8+data.length,crc32(out.subarray(4,8+data.length)));return out;
+}
+async function encodePNG(gray,w,h,yieldFn){
+  const cs=new CompressionStream("deflate"),writer=cs.writable.getWriter(),reader=cs.readable.getReader(),parts=[];
+  const ihdr=new Uint8Array(13),dv=new DataView(ihdr.buffer);dv.setUint32(0,w);dv.setUint32(4,h);ihdr[8]=8;ihdr[9]=2;
+  parts.push(new Uint8Array([137,80,78,71,13,10,26,10]),pngChunk("IHDR",ihdr));
+  const reading=(async()=>{for(;;){const{done,value}=await reader.read();if(done)break;parts.push(pngChunk("IDAT",value));}})();
+  const rows=Math.max(1,Math.floor(2e6/(w*3+1)));
+  for(let y0=0;y0<h;y0+=rows){
+    const n=Math.min(rows,h-y0),buf=new Uint8Array(n*(w*3+1));
+    for(let r=0;r<n;r++){
+      let q=r*(w*3+1);buf[q++]=0;const o=(y0+r)*w;
+      for(let x=0;x<w;x++){const v=gray[o+x];buf[q++]=v;buf[q++]=v;buf[q++]=v;}
+    }
+    await writer.write(buf);await yieldFn(y0/h);
+  }
+  await writer.close();await reading;
+  parts.push(pngChunk("IEND",new Uint8Array(0)));
+  return new Blob(parts,{type:"image/png"});
+}
+async function buildFullGray(){
+  const W=origW,H=origH,N=W*H,f=W/canvas.width,lim=mkYield;
+  const sc=v=>Math.max(0,Math.round(v*f));
+  const sw=Math.max(1,(+$("shallowW").value)*f),cwid=(+$("coastW").value)*f,spread=+$("spread").value;
+  const waterEdge=+$("waterEdge").value,landEdge=+$("landEdge").value;
+  const rS=sc(+$("smooth").value),rT=sc(+$("topoSmooth").value);
+  const topoOn=$("topoOn").checked,inv=$("topoInv").checked,mix=+$("topoMix").value/100,hi=+$("topoMax").value,lo=+$("topoMin").value;
+  const fade=Math.max(1,(+$("topoFade").value)*f),gam=+$("topoGamma").value;
+  const useTopo=topoOn&&mix>0,circle=terrainCircleEnabled;
+  // --- pass 1: read the source in strips, classify (and read depth) ---
+  setProgress(0,"Preparing colour map");await tick();
+  const lut=await buildClassLUT(wCnt,lCnt,lim(0,0.04,"Preparing colour map"));
+  let bmp=null;try{bmp=await createImageBitmap(srcFile);}catch(_){bmp=null;}
+  const SH=bmp?Math.max(32,Math.floor(1.5e6/W)):Math.max(256,Math.floor(8e6/W));
+  const sc2=document.createElement("canvas");sc2.width=W;sc2.height=Math.min(SH,H);
+  const sctx=sc2.getContext("2d",{willReadFrequently:true});
+  let cls=new Uint8Array(N),topoRaw=useTopo?new Uint8Array(N):null;
+  const haveDepth=!!(shalAcc.n&&deepAcc.n);let S=null,D=null;
+  if(haveDepth){S=labFull(shalAcc.r/shalAcc.n,shalAcc.g/shalAcc.n,shalAcc.b/shalAcc.n);D=labFull(deepAcc.r/deepAcc.n,deepAcc.g/deepAcc.n,deepAcc.b/deepAcc.n);}
+  const hist=new Uint32Array(256);let cnt=0;
+  const cx=W/2,cy=H/2,R=Math.min(W,H)/2-1,R2=R*R;
+  for(let y0=0;y0<H;y0+=SH){
+    const sh=Math.min(SH,H-y0);
+    sctx.clearRect(0,0,W,sc2.height);
+    if(bmp)sctx.drawImage(bmp,0,y0,W,sh,0,0,W,sh);
+    else{const b=await createImageBitmap(srcFile,0,y0,W,sh);sctx.drawImage(b,0,0);b.close&&b.close();}
+    const id=sctx.getImageData(0,0,W,sh),src=id.data,M=W*sh;
+    for(let p=0,i=0;p<M;p++,i+=4)cls[y0*W+p]=lut[((src[i]>>3)<<10)|((src[i+1]>>3)<<5)|(src[i+2]>>3)];
+    if(circle){
+      for(let y=0;y<sh;y++){
+        const gy=y0+y,o=gy*W,dy=gy-cy,dy2=dy*dy;
+        if(dy2>R2){cls.fill(2,o,o+W);continue;}
+        const hx=Math.sqrt(R2-dy2),x0=Math.max(0,Math.ceil(cx-hx)),x1=Math.min(W,Math.floor(cx+hx)+1);
+        cls.fill(2,o,o+x0);cls.fill(2,o+x1,o+W);
+      }
+    }
+    if(useTopo){
+      if(haveDepth){
+        const dp=await buildDepthAxis(src,W,sh,S,D,async()=>{});
+        topoRaw.set(dp,y0*W);
+      }else{
+        for(let p=0,i=0;p<M;p++,i+=4){
+          const lum=Math.round(0.2126*src[i]+0.7152*src[i+1]+0.0722*src[i+2]);
+          topoRaw[y0*W+p]=lum;
+          if(cls[y0*W+p]===1){hist[Math.min(255,lum)]++;cnt++;}
+        }
+      }
+    }
+    setProgress(0.04+0.16*Math.min(1,(y0+sh)/H),"Reading image");await tick();
+  }
+  if(bmp&&bmp.close)bmp.close();
+  sc2.width=sc2.height=0;
+  if(useTopo&&!haveDepth){   // same percentile stretch as the preview, computed over the whole image
+    let lo2=0,hi2=255,acc=0,got=false;const a=cnt*0.02,b=cnt*0.98;
+    for(let k=0;k<256;k++){acc+=hist[k];if(!got&&acc>=a){lo2=k;got=true;}if(acc>=b){hi2=k;break;}}
+    if(hi2-lo2<1)hi2=lo2+1;
+    for(let i=0;i<N;i++)topoRaw[i]=cls[i]===1?Math.round(255*Math.min(1,Math.max(0,(topoRaw[i]-lo2)/(hi2-lo2)))):0;
+  }
+  // --- distance field ---
+  const sdf=await signedDistanceLean(cls,W,H,lim(0.2,0.45,"Building distance field"));
+  if(circle)radialExtend(sdf,W,H);
+  if(rS>=1){
+    await boxBlurInPlace(sdf,W,H,rS,-32768,32767,lim(0.65,0.06,"Smoothing"));
+    await boxBlurInPlace(sdf,W,H,rS,-32768,32767,lim(0.71,0.06,"Smoothing"));
+  }
+  // --- optional detail smoothing of the depth layer (masked, fixed point) ---
+  if(useTopo&&rT>=1){
+    const num=new Uint16Array(N),den=new Uint16Array(N);
+    for(let i=0;i<N;i++)if(cls[i]===1){num[i]=Math.round(topoRaw[i]/255*65535);den[i]=65535;}
+    for(let k=0;k<2;k++){
+      await boxBlurInPlace(num,W,H,rT,0,65535,lim(0.77+k*0.03,0.03,"Smoothing depth"));
+      await boxBlurInPlace(den,W,H,rT,0,65535,lim(0.77+k*0.03,0.03,"Smoothing depth"));
+    }
+    for(let i=0;i<N;i++)topoRaw[i]=den[i]>6?Math.min(255,Math.round(Math.min(1,num[i]/den[i])*255)):0;
+  }
+  // --- shading (reuses the mask buffer for the output) ---
+  const p={shallowW:sw,coastW:cwid,spread,waterEdge,landEdge};
+  const LN=1024,landLUT=new Float32Array(LN+2),waterLUT=new Float32Array(LN+2),topoLUT=new Float32Array(256);
+  for(let k=0;k<=LN;k++){landLUT[k]=cwid>0?mapShade(-Math.max(1e-9,k/LN*cwid),p):255;waterLUT[k]=mapShade(k/LN*sw,p);}
+  landLUT[LN+1]=landLUT[LN];waterLUT[LN+1]=waterLUT[LN];
+  for(let k=0;k<256;k++){let u=k/255;if(inv)u=1-u;u=Math.pow(u,gam);topoLUT[k]=lo+(hi-lo)*u;}
+  const out=cls;let t0=performance.now();
+  for(let i=0;i<N;i++){
+    const s=sdf[i]*0.125;let v;
+    if(s<0){
+      const x=Math.max(0,-s-0.5);
+      if(cwid<=0||x>=cwid)v=255;else{const q=x/cwid*LN,fi=q|0;v=landLUT[fi]+(landLUT[fi+1]-landLUT[fi])*(q-fi);}
+      if(v<128)v=128;
+    }else{
+      const s2=Math.max(0,s-0.5);
+      if(s2>=sw)v=0;else{const q=s2/sw*LN,fi=q|0;v=waterLUT[fi]+(waterLUT[fi+1]-waterLUT[fi])*(q-fi);}
+      if(useTopo&&topoRaw&&s>0){
+        const tv=topoLUT[topoRaw[i]];
+        let a=(s-1)/fade;if(a<0)a=0;if(a>1)a=1;const wgt=mix*a*a*(3-2*a);
+        v=v*(1-wgt)+tv*wgt;
+      }
+      if(v>126)v=126;
+    }
+    out[i]=v+0.5;                       // Uint8Array truncates, so +0.5 rounds
+    if((i&1048575)===0&&performance.now()-t0>12){setProgress(0.84+0.08*i/N,"Shading");await tick();t0=performance.now();}
+  }
+  topoRaw=null;
+  if(circle)radialExtend(out,W,H);
+  // --- hand edits (painted at work resolution): bilinear up-sample onto the full image ---
+  if(editOn&&editVal){
+    let any=false;for(let i=0;i<editOn.length;i++)if(editOn[i]){any=true;break;}
+    if(any){
+      const cw2=canvas.width,ch2=canvas.height,xi=new Int32Array(W),xf=new Float32Array(W);
+      for(let x=0;x<W;x++){const fx=Math.min(cw2-1,Math.max(0,(x+0.5)*cw2/W-0.5)),i0=Math.floor(fx);xi[x]=Math.min(cw2-2,i0);xf[x]=fx-xi[x];}
+      for(let y=0;y<H;y++){
+        const fy=Math.min(ch2-1,Math.max(0,(y+0.5)*ch2/H-0.5)),j0=Math.min(ch2-2,Math.floor(fy)),wy=fy-j0;
+        const r0=j0*cw2,r1=r0+cw2,o=y*W;
+        for(let x=0;x<W;x++){
+          const a=xi[x],wx=xf[x],i00=r0+a,i10=i00+1,i01=r1+a,i11=i01+1;
+          const w00=(1-wx)*(1-wy),w10=wx*(1-wy),w01=(1-wx)*wy,w11=wx*wy;
+          const A=w00*editOn[i00]+w10*editOn[i10]+w01*editOn[i01]+w11*editOn[i11];
+          if(A>0.001){
+            const V=w00*editOn[i00]*editVal[i00]+w10*editOn[i10]*editVal[i10]+w01*editOn[i01]*editVal[i01]+w11*editOn[i11]*editVal[i11];
+            out[o+x]=out[o+x]*(1-A)+V+0.5;
+          }
+        }
+        if((y&63)===0){setProgress(0.92+0.02*y/H,"Applying edits");await tick();}
+      }
+    }
+  }
+  return out;
+}
+async function exportFull(){
+  busy=true;genBtn.disabled=true;
+  try{
+    const g=await buildFullGray();
+    const blob=await encodePNG(g,origW,origH,mkYield(0.94,0.06,"Writing PNG"));
+    hideProgress();busy=false;genBtn.disabled=false;
+    return blob;
+  }catch(err){fail(err);return null;}
+}
+
+async function deliver(blob){
+  const file=new File([blob],"sea-map.png",{type:"image/png"});
+  if(matchMedia("(pointer:coarse)").matches&&navigator.canShare&&navigator.canShare({files:[file]})){
+    try{await navigator.share({files:[file],title:"sea-map.png"});return;}catch(err){if(err&&err.name==="AbortError")return;}
+  }
+  const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="sea-map.png";a.click();
+}
+// Export image: built from data, never from the preview canvas (no overlay / sample marks in the PNG).
+dlBtn.onclick=async()=>{
+  if(!gray||busy)return;
+  const w=canvas.width,h=canvas.height;
+  if($("expSize").value==="orig"&&origW&&origH&&(origW>w||origH>h)&&window.CompressionStream&&srcFile&&wUniq&&lUniq){
+    const blob=await exportFull();if(blob)await deliver(blob);return;   // exact full-resolution, low-memory path
+  }
+  const off=document.createElement("canvas");off.width=w;off.height=h;
+  const octx=off.getContext("2d"),img=octx.createImageData(w,h),o=img.data;
+  for(let p=0;p<w*h;p++){const v=finalGray(p),i=p*4;o[i]=o[i+1]=o[i+2]=v;o[i+3]=255;}
+  octx.putImageData(img,0,0);
+  let out=off;
+  if($("expSize").value==="orig"&&origW&&origH&&(origW!==w||origH!==h)){
+    try{out=document.createElement("canvas");out.width=origW;out.height=origH;
+      const bc=out.getContext("2d");bc.imageSmoothingEnabled=true;bc.imageSmoothingQuality="high";bc.drawImage(off,0,0,origW,origH);}catch(_){out=off;}
+  }
+  const blob=await new Promise(r=>out.toBlob(r,"image/png"));off.width=off.height=0;if(out!==off)out.width=out.height=0;
+  if(blob)await deliver(blob);
+};
+</script>
+</body>
+</html>

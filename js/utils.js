@@ -446,7 +446,7 @@ function _calcDrawPolar(deg, x, y) {
 }
 
 // ════════════════════════════════════════════════════════════
-//  TEXTURE CONVERTERS  (bump map -> heightmap, texture map -> SFS texture, watermask generator)
+//  TEXTURE CONVERTERS  (bump map -> heightmap, texture map -> SFS texture, watermask generator; the watermask panel embeds tools/watermask-generator.html)
 //  Launched from the start screen: CREATE TEXTURES > TEXTURE CONVERTERS.
 //  Internal names (openHeightmapTools, hmt*/htx*/wmk*, #hmt-modal) are unchanged on purpose --
 //  sfx.js patches several of them by name.
@@ -472,10 +472,16 @@ function openHeightmapTools() {
   const modal = document.getElementById('hmt-modal');
   modal.style.display = 'flex';
   hmtSetTab('bumpmap');
+  // Watermask panel is the standalone tools/watermask-generator.html in an iframe
+  const wf = document.getElementById('hmt-wmk-frame');
+  if(wf && !wf.getAttribute('src')) wf.src = 'tools/watermask-generator.html';
 }
 
 function closeHeightmapTools() {
   document.getElementById('hmt-modal').style.display = 'none';
+  // Unload the watermask iframe so its work buffers are freed
+  const wf = document.getElementById('hmt-wmk-frame');
+  if(wf) wf.removeAttribute('src');
 }
 
 // Close on backdrop click — deferred so #hmt-modal exists (it's declared after this script tag)

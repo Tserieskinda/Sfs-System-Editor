@@ -1113,8 +1113,9 @@ function applyJsonEdit(){
   const text = document.getElementById('json-editor').value;
   try {
     const parsed = normalizeDiffScaleKeys(JSON.parse(text));
-    // Remove version from data (it's added on export)
-    delete parsed.version;
+    // Keep the declared version (so a 1.7 system stays detected as 1.7 after a
+    // JSON edit); the exporters fall back to '1.5' only when it is missing.
+    if(parsed.version == null) delete parsed.version;
     pushUndo();
     bodies[selectedBody].data = parsed;
     // Refresh all other sidebar tabs from new data
@@ -1418,6 +1419,26 @@ function toggleTerrain(){
   liveSync();
 }
 
+// ── SFS format version detection ─────────────────────────────────────────
+// SFS 1.7 added BASE_DATA.displayNameOverride. A system counts as 1.7 when any
+// body declares "version" >= 1.7, or already carries a displayNameOverride key
+// (the 1.7 game writes that key even into files still labelled "1.5").
+function _verNum(v){
+  const m = /^\s*(\d+)\.(\d+)/.exec(String(v ?? ''));
+  return m ? (+m[1]) * 1000 + (+m[2]) : 0;
+}
+function sysFormatVersionNum(){
+  let best = 0;
+  for(const n in bodies){
+    const d = bodies[n] && bodies[n].data;
+    if(!d) continue;
+    best = Math.max(best, _verNum(d.version));
+    if(d.BASE_DATA && Object.prototype.hasOwnProperty.call(d.BASE_DATA, 'displayNameOverride')) best = Math.max(best, 1007);
+  }
+  return best;
+}
+function sysIsV17(){ return sysFormatVersionNum() >= 1007; }
+
 function fillSidebar(name){
   liveSync._filling = true;
   const b = bodies[name];
@@ -1458,6 +1479,9 @@ function fillSidebar(name){
   setVal('b-grav-r', gds.Realistic ?? '');
   setVal('b-twh', BD.timewarpHeight);
   setVal('b-vah', BD.velocityArrowsHeight);
+  { const _dnoRow = document.getElementById('b-dno-row');
+    if(_dnoRow) _dnoRow.style.display = sysIsV17() ? '' : 'none'; }
+  setVal('b-dno', BD.displayNameOverride);   // null/undefined -> empty box
   const mc = BD.mapColor||{r:1,g:1,b:1,a:1};
   // HDR: Sun uses r=2,g=2,b=2. Store brightness multiplier separately, normalise to 0-1 for picker.
   const hdrMult = Math.max(1, mc.r, mc.g, mc.b);
@@ -2126,7 +2150,13 @@ function _liveSyncNow(){
   d.BASE_DATA.gravityDifficultyScale = buildDiffScale('b-grav-n','b-grav-h','b-grav-r');
   d.BASE_DATA.timewarpHeight      = _sf('b-twh', d.BASE_DATA.timewarpHeight);
   d.BASE_DATA.velocityArrowsHeight= _sf('b-vah', d.BASE_DATA.velocityArrowsHeight ?? 0);
-  d.BASE_DATA.mapColor = getCpick('b-cr','b-cg','b-cb','b-ca','b-hdr');
+  // SFS 1.7 displayNameOverride: empty box -> null. Only touched when the box is
+  // available (1.7 system); otherwise whatever is in the data is left as-is.
+  if(sysIsV17()){
+    const _dno = (document.getElementById('b-dno')?.value ?? '').trim();
+    d.BASE_DATA.displayNameOverride = _dno === '' ? null : _dno;
+  }
+  d.BASE_DATA.mapColor =getCpick('b-cr','b-cg','b-cb','b-ca','b-hdr');
   // Keep sphere icon in sync with map color (picker values are already 0-1 clamped)
   { const _mc = d.BASE_DATA.mapColor;
     updateBodyIcon(_mc.r, _mc.g, _mc.b, _mc.a); }
