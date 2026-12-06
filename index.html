@@ -3286,10 +3286,10 @@
 </div><!-- /asteroids-modal -->
 
 <!-- Loupe for asteroid draw tool -->
-<div id="ast-loupe" style="position:fixed;width:120px;height:120px;border-radius:50%;
+<div id="ast-loupe" style="position:fixed;width:160px;height:160px;border-radius:50%;
   border:2px solid rgba(90,240,192,.8);box-shadow:0 0 0 1px rgba(90,240,192,.3),0 4px 24px rgba(0,0,0,.7);
   overflow:hidden;pointer-events:none;display:none;z-index:210000;background:#060608">
-  <canvas id="ast-loupe-canvas" width="120" height="120" style="position:absolute;top:0;left:0"></canvas>
+  <canvas id="ast-loupe-canvas" width="320" height="320" style="position:absolute;top:0;left:0;width:100%;height:100%"></canvas>
   <div style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:12px;height:12px;pointer-events:none;z-index:2">
     <div style="position:absolute;width:1px;height:100%;left:50%;top:0;background:rgba(90,240,192,.8)"></div>
     <div style="position:absolute;height:1px;width:100%;top:50%;left:0;background:rgba(90,240,192,.8)"></div>
@@ -3669,7 +3669,7 @@ function astClearTrace() {
   astPanMode=false; astUpdatePanUI(); astRedraw();
 }
 function astTogglePan() {
-  astPanMode=!astPanMode; astUpdatePanUI();
+  astPanMode=!astPanMode; astHideLoupe(); astUpdatePanUI();
 }
 function astUpdatePanUI() {
   const btn=document.getElementById('ast-pan-btn');
@@ -3690,19 +3690,29 @@ function astUpdatePanUI() {
 }
 
 // ── Loupe ────────────────────────────────────────────────────────
+const AST_LOUPE_SIZE=160, AST_LOUPE_SRC=40; // 160px popup showing a 40px canvas region (4x zoom)
 function astShowLoupe(cx, cy) {
   if(astPanMode) {astHideLoupe();return;}
   const c=astGetCanvas();
   const rect=c.getBoundingClientRect();
-  const sx=(cx-rect.left)*(c.width/rect.width);
-  const sy=(cy-rect.top)*(c.height/rect.height);
+  const k=c.width/rect.width;
+  const sx=(cx-rect.left)*k;
+  const sy=(cy-rect.top)*k;
   const lc=document.getElementById('ast-loupe-canvas');
   const lctx=lc.getContext('2d');
-  lctx.clearRect(0,0,120,120);
-  lctx.drawImage(c,sx-30,sy-30,60,60,0,0,120,120);
+  lctx.fillStyle='#060608';
+  lctx.fillRect(0,0,lc.width,lc.height);
+  lctx.imageSmoothingEnabled=true;
+  lctx.imageSmoothingQuality='high';
+  // Source region is centred on the cursor; drawImage clips out-of-bounds areas
+  lctx.drawImage(c,sx-AST_LOUPE_SRC/2,sy-AST_LOUPE_SRC/2,AST_LOUPE_SRC,AST_LOUPE_SRC,0,0,lc.width,lc.height);
   const loupe=document.getElementById('ast-loupe');
-  loupe.style.left=Math.min(window.innerWidth-124,cx+80)+'px';
-  loupe.style.top=Math.max(4,cy-120)+'px';
+  // Place up-right of the cursor; flip if it would leave the screen
+  let lx=cx+40, ly=cy-AST_LOUPE_SIZE-30;
+  if(lx+AST_LOUPE_SIZE>window.innerWidth-4) lx=cx-40-AST_LOUPE_SIZE;
+  if(ly<4) ly=cy+40;
+  loupe.style.left=Math.max(4,lx)+'px';
+  loupe.style.top=Math.max(4,ly)+'px';
   loupe.style.display='block';
 }
 function astHideLoupe() { document.getElementById('ast-loupe').style.display='none'; }
@@ -3714,9 +3724,12 @@ function astHideLoupe() { document.getElementById('ast-loupe').style.display='no
 
   c.addEventListener('mousedown', e=>{
     if(astPanMode){astPanActive=true;astPanLastX=e.clientX;astPanLastY=e.clientY;}
-    else{astDrawing=true;astLastAngleIdx=null;astPaintAt(astGetPos(e));}
+    else{astDrawing=true;astLastAngleIdx=null;astPaintAt(astGetPos(e));astShowLoupe(e.clientX,e.clientY);}
   });
   c.addEventListener('mousemove', e=>{
+    // Zoom popup: while drawing, or while hovering with a reference image loaded
+    if(!astPanMode&&(astDrawing||astTraceImage)) astShowLoupe(e.clientX,e.clientY);
+    else astHideLoupe();
     if(astPanMode&&astPanActive){
       const rect=c.getBoundingClientRect(),sx=c.width/rect.width;
       astTraceOffsetX+=(e.clientX-astPanLastX)*sx;
@@ -3724,8 +3737,8 @@ function astHideLoupe() { document.getElementById('ast-loupe').style.display='no
       astPanLastX=e.clientX;astPanLastY=e.clientY;astRedraw();
     } else if(!astPanMode&&astDrawing){astPaintAt(astGetPos(e));}
   });
-  c.addEventListener('mouseup',()=>{astPanActive=false;astDrawing=false;astLastAngleIdx=null;});
-  c.addEventListener('mouseleave',()=>{astPanActive=false;astDrawing=false;astLastAngleIdx=null;});
+  c.addEventListener('mouseup',e=>{astPanActive=false;astDrawing=false;astLastAngleIdx=null;if(!astTraceImage)astHideLoupe();});
+  c.addEventListener('mouseleave',()=>{astPanActive=false;astDrawing=false;astLastAngleIdx=null;astHideLoupe();});
   c.addEventListener('wheel',e=>{
     if(!astTraceImage)return; e.preventDefault();
     astTraceScale=Math.max(.1,Math.min(10,astTraceScale*(e.deltaY<0?1.1:.9)));
