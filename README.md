@@ -123,22 +123,13 @@ Landmarks are a bit Broken
 - Minor UI Issues
 - Water-land Interaction inconsistencies
 
-## Warning
-Any unsaved progress will be deleted and progress will be lost if you exit the program. Save progess by clicking Export.zip, and you can load the same zip later
-
 # Credits
-***(Im not responsible if you steal and edit someone's system without their given permission OR steal and provide the SFS assets that i provided.)***
+***(Im not responsible if you steal and edit someone's system without their given permission OR steal and distribute the SFS assets that i use.)***
 
-
-things may break, bugs may appear, so i do not reccomend you to make a giant system witht this.
-Its still beta and has limited support for advanced planet editing.
-Its aimed to support both pc and mobile.
-
-Before you say, it is **99% vibecoded.**
-
-Thanks to Astray Galaxy and Neverger (creator of tts) and the Celestia community for the Zip assets.
-Initial Beta testers and contributors- Krameter, Mistiy, ReoreyBoi, Akselajin, Cyn, Cresign, Razan T3, Astray.
-
+Thanks to Hexastream /Astray Galaxy and Neverger (creator of tts) and the Celestia community for the Zip assets.
+Initial Beta testers and contributors- Kramenter, Mistiy, ReoreyBoi, Akselajin, Cyn, Cresign, Razan T3, Astray.
+Later contributor- Alphanomore
+Coders- Claude, Gemini, Google ai studio
 Other- Del SFS
 Hieghtmap code learning- Floating Fuel, SFS Forums community
 And everyone on this [**SFS Forums Page*](https://sfsforum.com/index.php?threads/sfs-system-editor-beta.18444/) !
