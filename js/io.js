@@ -604,6 +604,63 @@ function parseZip(buffer){
   return files;
 }
 
+// ── Lazy zip access (used by the asset loader) ───────────────────────────────
+// parseZip() above copies every entry's compressed bytes up front and
+// decompressEntries() then inflates ALL of them — roughly 3x the zip size
+// resident at once, which is what crashed old phones on one big zip. These two
+// helpers index the central directory only (no copies) and inflate ONE entry on
+// demand, so peak memory is the zip + a single file.
+function parseZipIndex(buffer){
+  const view = new DataView(buffer);
+  const bytes = new Uint8Array(buffer);
+  let eocdOff = -1;
+  for(let i = buffer.byteLength - 22; i >= 0; i--){
+    if(view.getUint32(i, true) === 0x06054b50){ eocdOff = i; break; }
+  }
+  if(eocdOff < 0) throw new Error('Not a valid ZIP file');
+  const cdCount  = view.getUint16(eocdOff + 8,  true);
+  const cdOffset = view.getUint32(eocdOff + 16, true);
+  const dec = new TextDecoder();
+  const list = [];
+  let off = cdOffset;
+  for(let i = 0; i < cdCount; i++){
+    if(view.getUint32(off, true) !== 0x02014b50) break;
+    const compression = view.getUint16(off + 10, true);
+    const compSize    = view.getUint32(off + 20, true);
+    const uncompSize  = view.getUint32(off + 24, true);
+    const nameLen     = view.getUint16(off + 28, true);
+    const extraLen    = view.getUint16(off + 30, true);
+    const commentLen  = view.getUint16(off + 32, true);
+    const localOffset = view.getUint32(off + 42, true);
+    const name = dec.decode(bytes.subarray(off + 46, off + 46 + nameLen));
+    off += 46 + nameLen + extraLen + commentLen;
+    if(name.endsWith('/') || (uncompSize === 0 && compSize === 0)) continue;
+    if(compression !== 0 && compression !== 8){ console.warn('Unsupported compression for', name, 'method', compression); continue; }
+    const lhNameLen  = view.getUint16(localOffset + 26, true);
+    const lhExtraLen = view.getUint16(localOffset + 28, true);
+    list.push({ name, compression, compSize, uncompSize, dataStart: localOffset + 30 + lhNameLen + lhExtraLen });
+  }
+  return list;
+}
+
+async function readZipEntry(buffer, e){
+  if(e.compression === 0) return new Uint8Array(buffer, e.dataStart, e.uncompSize).slice();
+  const ds = new DecompressionStream('deflate-raw');
+  const writer = ds.writable.getWriter();
+  writer.write(new Uint8Array(buffer, e.dataStart, e.compSize)); // view, not a copy
+  writer.close();
+  const reader = ds.readable.getReader();
+  const full = new Uint8Array(e.uncompSize);
+  let off = 0;
+  while(true){
+    const { done, value } = await reader.read();
+    if(done) break;
+    if(off + value.length > full.length) throw new Error('size mismatch');
+    full.set(value, off); off += value.length;
+  }
+  return full;
+}
+
 function setLoadingMsg(msg){ document.getElementById('loading-msg').textContent = msg; }
 function setLoadingTitle(t){ document.getElementById('loading-title').textContent = t; }
 function showLoading(){ document.getElementById('loading-overlay').classList.add('show'); }
@@ -1084,17 +1141,23 @@ async function loadZipFromUrl(cdnUrl, displayName){
 // jsdelivr CDN mirrors GitHub repo files with proper CORS + Content-Length headers.
 // Format: https://cdn.jsdelivr.net/gh/{user}/{repo}@{branch}/{path}
 // ─────────────────────────────────────────────────────────────────────────────
+// ONE combined vanilla pack. The old split (Vanilla Tex1-3, Terrain 1-3, Vanilla
+// Planet Data, Custom *) existed because old phones crashed on one big zip; the
+// loader below is now memory-safe (entries are inflated one at a time, and the
+// IndexedDB cache is stored/read in ~4 MB parts), so a single zip is fine.
+// Expected layout inside the zip:
+//   Planet Data/…      → preset .txt files
+//   Terrain/…          → heightmaps (.txt / .png / .jpg)   ("Heightmap Data/" also works)
+//   anything else      → textures (.png / .jpg / .webp), e.g. Texture Data/…
 const REMOTE_ASSETS_URLS = [
-  { url: 'assets/Custom Planet Data.zip',  name: 'Custom Planet Data.zip' },
-  { url: 'assets/Vanilla Tex1.zip',           name: 'Vanilla Tex1.zip' },
-  { url: 'assets/Vanilla Tex2.zip',           name: 'Vanilla Tex2.zip' },
-  { url: 'assets/Vanilla Tex3.zip',           name: 'Vanilla Tex3.zip' },
-  { url: 'assets/Terrain 1.zip',             name: 'Terrain 1.zip' },
-  { url: 'assets/Terrain 2.zip',             name: 'Terrain 2.zip' },
-  { url: 'assets/Terrain 3.zip',        name: 'Terrain 3.zip' },
-  { url: 'assets/Vanilla Planet Data.zip',        name: 'Vanilla Planet Data.zip' },
-  { url: 'assets/Custom Tex2.zip',        name: 'Custom Tex2.zip' },
-  { url: 'assets/Custom Tex1.zip',        name: 'Custom Tex1.zip' },
+  { url: 'assets/Vanilla Data.zip', name: 'Vanilla Data.zip' },
+];
+// Cache keys of the retired split zips — purged at startup so they don't
+// keep tens of MB of dead data in IndexedDB.
+const _RETIRED_ASSET_URLS = [
+  'assets/Custom Planet Data.zip','assets/Vanilla Tex1.zip','assets/Vanilla Tex2.zip','assets/Vanilla Tex3.zip',
+  'assets/Terrain 1.zip','assets/Terrain 2.zip','assets/Terrain 3.zip','assets/Vanilla Planet Data.zip',
+  'assets/Custom Tex2.zip','assets/Custom Tex1.zip','assets/Vanilla Textures 2.zip'
 ];
 
 // ── Asset-load preferences (Settings → ASSETS tab + first-visit popup) ───────
@@ -1224,6 +1287,9 @@ async function _replayFromCache(record, { showUI = false, progressLabel = '', zi
     const t = textures[i];
     if(!_existingNames.has(t.name)){
       _existingNames.add(t.name);
+      // Library textures from older caches lack the flag; without it autosave
+      // treats the whole library as user content and rewrites it to IndexedDB.
+      if(zipIsVanilla && t.vanilla === undefined) t.vanilla = true;
       const texName = t.name.replace(/\.[^.]+$/,'');
       // Same lazy/eager split as the first-download path in
       // _loadSFSAssetBuffer above — this is the path returning visitors
@@ -1353,6 +1419,7 @@ function _snapshotNewAssets(texBefore, presetsBefore, hmBefore){
 // heightmaps or named sources) — don't gate on textures alone.
 function _isUsableCacheRecord(c){
   return !!(c && (
+    (c.parts       && c.parts              > 0) ||
     (c.textures    && c.textures.length    > 0) ||
     (c.heightmaps  && c.heightmaps.length  > 0) ||
     (c.namedSources && Object.keys(c.namedSources).length > 0) ||
@@ -1363,8 +1430,34 @@ function _isUsableCacheRecord(c){
   ));
 }
 
+// Replay a cached zip PART BY PART: only one ~4 MB slice of texture data is
+// ever deserialised at a time (see idbCacheWrite). `meta` carries presets and
+// named sources; each part carries a slice of textures/heightmaps.
+async function _replayCachedZip(url, meta, opts){
+  let totalTextures = 0, totalPresets = 0;
+  // Presets first (small) — also fine for legacy un-split records that still
+  // carry their textures inline.
+  const r0 = await _replayFromCache({
+    textures: meta.textures || [], heightmaps: meta.heightmaps || [],
+    presets: meta.presets, namedSources: meta.namedSources
+  }, opts);
+  totalTextures += r0.totalTextures; totalPresets += r0.totalPresets;
+  const nParts = meta.parts || 0;
+  for(let k = 0; k < nParts; k++){
+    let part = await idbCacheReadPart(url, k);
+    if(!part){ console.warn(`[SFS|IDB] missing part ${k} of "${url}"`); continue; }
+    const r = await _replayFromCache({ textures: part.textures || [], heightmaps: part.heightmaps || [] }, { ...opts, showUI: false });
+    totalTextures += r.totalTextures; totalPresets += r.totalPresets;
+    part = null;
+    await new Promise(r2 => setTimeout(r2, 0)); // let GC reclaim the part before the next one
+  }
+  return { totalTextures, totalPresets };
+}
+
 async function autoLoadRemoteAssets(){
   await _askAssetLoadChoiceIfFirstVisit();
+  // Drop cache entries of the retired split zips (fire-and-forget).
+  _RETIRED_ASSET_URLS.forEach(u => { idbCacheDelete(u).catch(()=>{}); });
   _applyAssetLoadPrefs();
   if(!REMOTE_ASSETS_URLS || !REMOTE_ASSETS_URLS.length){
     const st = document.getElementById('default-tex-status');
@@ -1404,7 +1497,7 @@ async function autoLoadRemoteAssets(){
     if(isCacheHit){
       anyCacheHit = true;
       const label = `(${i+1}/${REMOTE_ASSETS_URLS.length}) ${fname}`;
-      const r = await _replayFromCache(cached, { showUI: true, progressLabel: label, zipName: fname, lazyAll: true });
+      const r = await _replayCachedZip(url, cached, { showUI: true, progressLabel: label, zipName: fname, lazyAll: true });
       totalTextures += r.totalTextures;
       totalPresets  += r.totalPresets;
       console.log(`[SFS|IDB] Cache hit: "${fname}" (${r.totalTextures} tex, ${r.totalPresets} presets)`);
@@ -1436,7 +1529,7 @@ async function autoLoadRemoteAssets(){
   //   B) everything else (texture/terrain libraries) — NON-blocking. The
   //      overlay is dismissed after A and these stream in behind a slim
   //      progress bar at the bottom. See _bgLoadRemoteAssets.
-  const _isPlanetDataZip = n => /planet data/i.test(n);
+  const _isPlanetDataZip = n => /planet data|vanilla data/i.test(n); // contains presets → must finish before the editor is used
   const missingIdx = [];
   for(let i = 0; i < REMOTE_ASSETS_URLS.length; i++){
     if(!_hitIdx.has(i) && !_isUsableCacheRecord(cacheRecords[i])) missingIdx.push(i);
@@ -1510,18 +1603,21 @@ async function _fetchAssetZip(url, signal, onPct){
   const size = parseInt(clen || '0', 10);
   let buffer;
   if(clen && resp.body){
+    // Write straight into ONE preallocated buffer. The old "collect chunks,
+    // then concat" approach held two full copies of the zip at once.
     const reader = resp.body.getReader();
-    const chunks = []; let received = 0;
+    let full = new Uint8Array(size), received = 0;
     while(true){
       const { done, value } = await reader.read(); // rejects with AbortError if cancelled
       if(done) break;
-      chunks.push(value); received += value.length;
+      if(received + value.length > full.length){ // Content-Length smaller than body (e.g. content-encoding)
+        const bigger = new Uint8Array(Math.max(full.length * 1.5, received + value.length) | 0);
+        bigger.set(full.subarray(0, received)); full = bigger;
+      }
+      full.set(value, received); received += value.length;
       if(onPct) onPct(Math.min(100, received / size * 100));
     }
-    const full = new Uint8Array(received);
-    let off = 0;
-    for(const c of chunks){ full.set(c, off); off += c.length; }
-    buffer = full.buffer;
+    buffer = (received === full.length) ? full.buffer : full.buffer.slice(0, received);
   } else {
     if(onPct) onPct(50);
     buffer = await resp.arrayBuffer();
@@ -1710,6 +1806,7 @@ const dynamicPresetSources = {}; // { label: { presets:{}, zipName:'' } }
 
 // Returns true if a zip path belongs to a heightmap folder (skip everything there)
 function _isHeightmapPath(pathLower){
+  if(pathLower.startsWith('terrain/') || pathLower.startsWith('terrain custom/')) return true; // top-level folder inside the zip
   return pathLower.includes('heightmap') || pathLower.includes('height map') || pathLower.includes('height_map')
       || pathLower.includes('/terrain/') || pathLower.includes('/terrain custom/')
       || pathLower.endsWith('/terrain') || pathLower.endsWith('/terrain custom');
@@ -1761,8 +1858,7 @@ function _loadSFSAssetBuffer(buffer, zipName, onDecompProgress, onTexProgress, n
 async function _loadSFSAssetBufferImpl(buffer, zipName, onDecompProgress, onTexProgress, namedCategory, opts){
   const lazyAll = !!(opts && opts.lazyAll);
   const contents = { textures: [], heightmaps: [], presets: { vanilla:{}, custom:{} }, namedSources: {} };
-  const rawEntries = parseZip(buffer);
-  const entries = await decompressEntries(rawEntries, onDecompProgress);
+  const zipIndex = parseZipIndex(buffer);
   let totalTextures = 0, totalPresets = 0, errors = 0;
   const legacyFiles = []; // pre-1.5 format preset files found — skipped, reported by the caller
   // Treat every file in Terrain.zip / Terrain Custom.zip as heightmap assets
@@ -1782,8 +1878,8 @@ async function _loadSFSAssetBufferImpl(buffer, zipName, onDecompProgress, onTexP
   if(namedCategory) dynamicPresetSources[namedCategory] = { presets:{}, zipName };
 
   // Pre-count texture entries for progress reporting
-  const allEntries = Object.entries(entries);
-  const texTotal = allEntries.filter(([path]) => {
+  const allEntries = zipIndex;
+  const texTotal = allEntries.filter(({ name: path }) => {
     const p = path.replace(/\\/g, '/').toLowerCase();
     const ext = p.split('.').pop();
     return ['png','jpg','jpeg','webp'].includes(ext) && !_forceHeightmap && !_isHeightmapPath(p) && !p.includes('planet data');
@@ -1791,12 +1887,19 @@ async function _loadSFSAssetBufferImpl(buffer, zipName, onDecompProgress, onTexP
   let texDone = 0;
 
   for(let i = 0; i < allEntries.length; i++){
-    const [path, data] = allEntries[i];
+    const zEntry = allEntries[i];
+    const path = zEntry.name;
     const normPath = path.replace(/\\/g, '/');
     const pathLower = normPath.toLowerCase();
     const parts = normPath.split('/');
     const filename = parts[parts.length - 1];
     if(!filename) continue;
+    // Inflate just this one entry; it is released at the end of the iteration.
+    let data;
+    try{ data = await readZipEntry(buffer, zEntry); }
+    catch(e){ console.warn('Decompress failed:', path, e); errors++; continue; }
+    if(onDecompProgress && i % 8 === 0) onDecompProgress((i + 1) / allEntries.length * 100);
+    if(i % 8 === 0) await _yield();
 
     if(_forceHeightmap || _isHeightmapPath(pathLower)){
       // ── Heightmap Data files — load into assets.heightmaps ──
@@ -1841,7 +1944,7 @@ async function _loadSFSAssetBufferImpl(buffer, zipName, onDecompProgress, onTexP
           if(!dynamicPresetSources[namedCategory]) dynamicPresetSources[namedCategory] = { presets:{}, zipName };
           dynamicPresetSources[namedCategory].presets[pname] = parsed;
         } else {
-          const cat = _presetCategory(pathLower) || 'custom';
+          const cat = _presetCategory(pathLower) || (/^vanilla/i.test(zipName||'') ? 'vanilla' : 'custom');
           dynamicPresets[cat][pname] = parsed;
           contents.presets[cat][pname] = parsed;
         }
@@ -1859,7 +1962,7 @@ async function _loadSFSAssetBufferImpl(buffer, zipName, onDecompProgress, onTexP
       const b64 = bytesToBase64(data);
       const url = `data:${mime};base64,${b64}`;
       const texName = filename.replace(/\.[^.]+$/, '');
-      const isVanillaTex = _presetCategory(pathLower) === 'vanilla';
+      const isVanillaTex = _presetCategory(pathLower) === 'vanilla' || /^vanilla/i.test(zipName||'');
       // Vanilla-library textures are registered for LAZY decode (only
       // actually decoded once a loaded system references them, or by the
       // idle background sweep) instead of decoded eagerly here — this is

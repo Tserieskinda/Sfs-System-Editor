@@ -14,6 +14,8 @@ let   _decodeRunning = false;
 // Chrome rounds deviceMemory down to a power of two, so a 4 GB tablet reports 4.
 // Treat <=4 GB (and touch-first devices) as constrained; the renderer budget on Android is far below total RAM.
 const _lowMemDevice = (navigator.deviceMemory || 4) <= 4;
+const _weakDevice = (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches)
+                 || (navigator.hardwareConcurrency || 4) <= 4;
 const _decodeYieldMs = _lowMemDevice ? 16 : 0; // one frame gap on low-end phones
 
 // While a bulk load is in progress, suppress per-texture redraws — fire once at end.
@@ -168,7 +170,11 @@ function startLazyTextureSweep(){
   // textureCache; decoding hundreds of unused library textures is what pushes the
   // renderer over its memory limit ("Aw, Snap"). Textures a loaded system actually
   // uses are still decoded on demand via ensureTextureDecoded().
-  if(_lowMemDevice) return;
+  // Also skip on touch-first phones and few-core CPUs: deviceMemory reports
+  // 8 for many mid-range phones, and the sweep then decoded every library
+  // texture (biggest first) back-to-back, freezing the page for 10-15 s.
+  // Needed textures are still decoded on demand via ensureTextureDecoded().
+  if(_lowMemDevice || _weakDevice) return;
   if(_lazySweepActive) return;
   _lazySweepActive = true;
   const step = (deadline) => {
@@ -177,7 +183,10 @@ function startLazyTextureSweep(){
     // cap the batch and the queue depth, otherwise one callback dumps the
     // whole registry into the decode queue and anything waiting for that
     // queue to drain (a user's system import) waits for all of it.
-    let budget = 8;
+    // ONE texture per idle slot, and only when the slot has real time left
+    // (didTimeout slots — forced after 2 s — are no longer allowed to run a
+    // whole batch of big decodes in a single long task).
+    let budget = 1;
     while(true){
       const names = Object.keys(_lazyTexRegistry);
       if(names.length === 0){ _lazySweepActive = false; return; }
@@ -198,7 +207,8 @@ function startLazyTextureSweep(){
   function _scheduleLazySweepStep(){
     if(Object.keys(_lazyTexRegistry).length === 0){ _lazySweepActive = false; return; }
     if(typeof requestIdleCallback === 'function'){
-      requestIdleCallback(step, { timeout: 2000 });
+      // Gap between decodes so input/rendering always gets the main thread.
+      setTimeout(() => requestIdleCallback(step, { timeout: 4000 }), 120);
     } else {
       setTimeout(() => step(null), _lowMemDevice ? 48 : 16);
     }
@@ -273,6 +283,27 @@ function handleFiles(files, type){
   });
 }
 
+// Thumbnails are built WITHOUT a src. The (often multi-MB) data-URL is only
+// attached by an IntersectionObserver once the tile is actually on screen
+// inside the scrollable grid. While the Assets modal is closed (display:none)
+// nothing intersects, so startup no longer parses/decodes hundreds of
+// full-size images that nobody is looking at — that was a major source of the
+// multi-second freeze on weak phones.
+let _thumbObserver = null;
+function _getThumbObserver(){
+  if(_thumbObserver || typeof IntersectionObserver === 'undefined') return _thumbObserver;
+  const grid = document.getElementById('agrid-textures');
+  _thumbObserver = new IntersectionObserver(items => {
+    for(const it of items){
+      if(!it.isIntersecting) continue;
+      const img = it.target;
+      _thumbObserver.unobserve(img);
+      if(img._lazySrc){ img.src = img._lazySrc; img._lazySrc = null; }
+    }
+  }, { root: grid, rootMargin: '120px' });
+  return _thumbObserver;
+}
+
 function renderAssetThumb(entry){
   const grid = document.getElementById('agrid-textures');
   if(!grid) return;
@@ -281,10 +312,21 @@ function renderAssetThumb(entry){
   const div = document.createElement('div');
   div.className = 'asset-thumb'; div.id='asset-tex-'+safe;
   div.dataset.name = entry.name.replace(/\.[^.]+$/,'').toLowerCase();
-  div.innerHTML = `<img src="${entry.url}" alt="${entry.name}" loading="lazy" decoding="async">
-    <div class="asset-thumb-name">${entry.name}</div>
-    <button class="adel" onclick="removeAsset('${safe}')">✕</button>`;
+  const img = document.createElement('img');
+  img.alt = entry.name;
+  img.decoding = 'async';
+  const label = document.createElement('div');
+  label.className = 'asset-thumb-name';
+  label.textContent = entry.name;
+  const del = document.createElement('button');
+  del.className = 'adel';
+  del.textContent = '\u2715';
+  del.setAttribute('onclick', "removeAsset('"+safe+"')");
+  div.append(img, label, del);
   grid.appendChild(div);
+  const obs = _getThumbObserver();
+  if(obs){ img._lazySrc = entry.url; obs.observe(img); }
+  else { img.loading = 'lazy'; img.src = entry.url; }
 }
 
 // Render many thumbnails WITHOUT blocking the loading screen from dismissing
@@ -298,14 +340,16 @@ function renderAssetThumb(entry){
 // textures panel (visible by default) still fills in within a couple of
 // seconds rather than all-at-once after everything else is ready.
 function renderAssetThumbsChunked(entries, chunk){
-  chunk = chunk || 24;
+  chunk = chunk || (_lowMemDevice ? 12 : 24);
   let i = 0;
   return new Promise(resolve => {
     function step(){
+      // Skip entries removed (or replaced) while this render was pending.
+      // Set lookup rebuilt per frame: O(n) total instead of O(n) per entry.
+      const live = new Set(assets.textures);
       const end = Math.min(i + chunk, entries.length);
       for(; i < end; i++){
-        // Skip entries removed (or replaced) while this render was pending.
-        if(assets.textures.includes(entries[i])) renderAssetThumb(entries[i]);
+        if(live.has(entries[i])) renderAssetThumb(entries[i]);
       }
       if(i < entries.length) requestAnimationFrame(step);
       else resolve();
