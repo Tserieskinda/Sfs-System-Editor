@@ -97,6 +97,51 @@ function polygonCircle(ctx, cx, cy, r, sides){
   for(let i = 1; i <= sides; i++) ctx.lineTo(cx + r * Math.cos(step * i), cy + r * Math.sin(step * i));
 }
 
+function _circleCoversVP(sp, R, W, H, diagPx){
+  if(R <= diagPx * 0.5) return false;
+  const r2 = R * R;
+  const x0 = sp.x, y0 = sp.y, x1 = W - sp.x, y1 = H - sp.y;
+  return (x0*x0 + y0*y0 <= r2) && (x1*x1 + y0*y0 <= r2) &&
+         (x0*x0 + y1*y1 <= r2) && (x1*x1 + y1*y1 <= r2);
+}
+
+// Fast circle clip that skips clipping entirely when the disc covers all 4 viewport corners,
+// and avoids Skia giant-arc tessellation when zoomed far in (R > diagPx * 4) by clipping
+// to the small visible limb arc + screen-local back closure.
+function _clipCircleFast(ctx, sp, R, W, H, diagPx){
+  if(_circleCoversVP(sp, R, W, H, diagPx)) return;
+  if(R <= diagPx * 4){
+    ctx.beginPath();
+    ctx.arc(sp.x, sp.y, R, 0, Math.PI * 2);
+    ctx.clip();
+    return;
+  }
+  const toVX = W * 0.5 - sp.x;
+  const toVY = H * 0.5 - sp.y;
+  const baseA = Math.atan2(toVY, toVX);
+  const halfA = Math.min(Math.PI * 0.45, (diagPx * 0.85) / R + 0.02);
+  const startA = baseA - halfA;
+  const endA   = baseA + halfA;
+  const segs   = 48;
+  const step   = (endA - startA) / segs;
+  const ux = Math.cos(baseA), uy = Math.sin(baseA);
+  const backD = diagPx * 2.5;
+  ctx.beginPath();
+  let fx = 0, fy = 0, lx = 0, ly = 0;
+  for(let i = 0; i <= segs; i++){
+    const a = startA + i * step;
+    const px = sp.x + R * Math.cos(a);
+    const py = sp.y + R * Math.sin(a);
+    if(i === 0){ fx = px; fy = py; ctx.moveTo(px, py); }
+    else { ctx.lineTo(px, py); }
+    if(i === segs){ lx = px; ly = py; }
+  }
+  ctx.lineTo(lx - ux * backD, ly - uy * backD);
+  ctx.lineTo(fx - ux * backD, fy - uy * backD);
+  ctx.closePath();
+  ctx.clip();
+}
+
 // SMA scale: map the largest SMA to ~38% of the viewport half-width in pixels
 const SMA_SCALE_TARGET = 0.38;
 let _cachedSMAScale = null; // invalidated at start of _drawViewportNow each frame
@@ -405,6 +450,33 @@ function toggleFcDebug(){
   if(typeof drawViewport === 'function') drawViewport();
 }
 if(typeof window !== 'undefined') window.toggleFcDebug = toggleFcDebug;
+
+// ── Accurate Depth Mode (global Z-sorting & parallax planet visualization) ──
+// Toggle from the browser console with toggleAccurateDepth() or accurateDepth().
+// When ON, all visual layers (star glow, rings, atmosphere gradients, body cores,
+// front clouds) across ALL bodies are sorted globally by SFS positionZ instead of
+// per-parent hierarchy depth, enabling SFS parallax planets (radius~0 + large
+// GRADIENT.positionZ + GRADIENT.height).
+let _accurateDepthMode = false;
+function toggleAccurateDepth(force){
+  _accurateDepthMode = (typeof force === 'boolean') ? force : !_accurateDepthMode;
+  console.log('[ACCURATE_DEPTH]', _accurateDepthMode ? 'ON (global positionZ depth sorting enabled)' : 'OFF');
+  if(typeof drawViewport === 'function') drawViewport();
+  return _accurateDepthMode;
+}
+function setAccurateDepth(on){ return toggleAccurateDepth(!!on); }
+function enableAccurateDepth(){ return toggleAccurateDepth(true); }
+if(typeof window !== 'undefined'){
+  window.toggleAccurateDepth = toggleAccurateDepth;
+  window.accurateDepth = toggleAccurateDepth;
+  window.setAccurateDepth = setAccurateDepth;
+  window.enableAccurateDepth = enableAccurateDepth;
+  Object.defineProperty(window, 'accurateDepthMode', {
+    get: () => _accurateDepthMode,
+    set: v => toggleAccurateDepth(!!v),
+    configurable: true
+  });
+}
 
 // ── Environment render flags ──
 const envFlags = {
@@ -1096,10 +1168,12 @@ function _isCloudVfxCarrier(b){
   const av = b?.data?.ATMOSPHERE_VISUALS_DATA;
   const c = av?.CLOUDS;
   if(c && c.texture && c.texture !== 'None' && (c.alpha === undefined || c.alpha > 0.005)) return true;
-  // Gradient-only carrier: atmosphere GRADIENT texture painted by a body that has no
-  // ATMOSPHERE_PHYSICS_DATA (e.g. a star's VFX shell). Same "no independent presence" rule.
+  // Gradient-only / parallax carrier: atmosphere GRADIENT texture painted by a body
+  // that has no ATMOSPHERE_PHYSICS_DATA & no TERRAIN_DATA, or radius <= 0.
   const g = av?.GRADIENT;
-  return !!(g && g.texture && g.texture !== 'None' && !b.data.ATMOSPHERE_PHYSICS_DATA && !b.data.TERRAIN_DATA);
+  const rawR = Number(b?.data?.BASE_DATA?.radius);
+  return !!(g && g.texture && g.texture !== 'None' &&
+    ((!Number.isFinite(rawR) || rawR <= 0) || (!b.data.ATMOSPHERE_PHYSICS_DATA && !b.data.TERRAIN_DATA)));
 }
 
 function _isPlainIconBody(b){
@@ -1113,16 +1187,28 @@ function _isPlainIconBody(b){
 }
 
 // ── Promote lazily-registered vanilla textures that the CURRENT system
-// actually references, ahead of the background sweep in assets.js. Cheap
-// enough to run every draw unconditionally: a handful of fixed field paths
-// per body (typically a few dozen bodies), each just an object-property
-// read plus a single-key lookup in _lazyTexRegistry (no-op once decoded,
-// since ensureTextureDecoded's first check is textureCache[name]) — no
-// separate invalidation/caching layer needed. This is what satisfies
-// "solar system loading should load normally": the moment bodies with
-// texture references exist, those specific textures jump the lazy queue
-// on the very next frame, same as if they'd been decoded eagerly, while
-// everything else in the vanilla library stays deferred to the idle sweep.
+// actually references, ahead of the background sweep in assets.js.
+// Scans selectedBody immediately and throttles full-system scans to avoid
+// redundant per-frame traversal on 200+ body systems during pan/zoom.
+function _promoteBodyTextures(d){
+  if(!d) return;
+  const av = d.ATMOSPHERE_VISUALS_DATA;
+  if(av){
+    if(av.GRADIENT?.texture) ensureTextureDecoded(av.GRADIENT.texture);
+    if(av.CLOUDS?.texture)   ensureTextureDecoded(av.CLOUDS.texture);
+  }
+  if(d.FRONT_CLOUDS_DATA?.cloudsTexture) ensureTextureDecoded(d.FRONT_CLOUDS_DATA.cloudsTexture);
+  const ttd = d.TERRAIN_DATA?.TERRAIN_TEXTURE_DATA;
+  if(ttd){
+    if(ttd.planetTexture)     ensureTextureDecoded(ttd.planetTexture);
+    if(ttd.surfaceTexture_A)  ensureTextureDecoded(ttd.surfaceTexture_A);
+    if(ttd.surfaceTexture_B)  ensureTextureDecoded(ttd.surfaceTexture_B);
+    if(ttd.terrainTexture_C)  ensureTextureDecoded(ttd.terrainTexture_C);
+  }
+  if(d.RINGS_DATA?.ringsTexture)      ensureTextureDecoded(d.RINGS_DATA.ringsTexture);
+  if(d.WATER_DATA?.oceanMaskTexture)  ensureTextureDecoded(d.WATER_DATA.oceanMaskTexture);
+}
+
 function _promoteReferencedTextures(){
   if(typeof ensureTextureDecoded !== 'function') return;
   if(typeof _lazyTexRegistry !== 'undefined'){
@@ -1130,46 +1216,44 @@ function _promoteReferencedTextures(){
     for(const _k in _lazyTexRegistry){ _hasLazy = true; break; }
     if(!_hasLazy) return;
   }
+  if(typeof selectedBody !== 'undefined' && selectedBody && bodies[selectedBody]?.data){
+    _promoteBodyTextures(bodies[selectedBody].data);
+  }
+  const now = performance.now();
+  const bodyCount = Object.keys(bodies).length;
+  if(_promoteReferencedTextures._lastCount === bodyCount &&
+     (now - (_promoteReferencedTextures._lastT || 0)) < 400){
+    return;
+  }
+  _promoteReferencedTextures._lastCount = bodyCount;
+  _promoteReferencedTextures._lastT = now;
   for(const name in bodies){
-    const d = bodies[name]?.data;
-    if(!d) continue;
-    const av = d.ATMOSPHERE_VISUALS_DATA;
-    if(av){
-      if(av.GRADIENT?.texture) ensureTextureDecoded(av.GRADIENT.texture);
-      if(av.CLOUDS?.texture)   ensureTextureDecoded(av.CLOUDS.texture);
-    }
-    if(d.FRONT_CLOUDS_DATA?.cloudsTexture) ensureTextureDecoded(d.FRONT_CLOUDS_DATA.cloudsTexture);
-    const ttd = d.TERRAIN_DATA?.TERRAIN_TEXTURE_DATA;
-    if(ttd){
-      if(ttd.planetTexture)     ensureTextureDecoded(ttd.planetTexture);
-      if(ttd.surfaceTexture_A)  ensureTextureDecoded(ttd.surfaceTexture_A);
-      if(ttd.surfaceTexture_B)  ensureTextureDecoded(ttd.surfaceTexture_B);
-      if(ttd.terrainTexture_C)  ensureTextureDecoded(ttd.terrainTexture_C);
-    }
-    if(d.RINGS_DATA?.ringsTexture)      ensureTextureDecoded(d.RINGS_DATA.ringsTexture);
-    if(d.WATER_DATA?.oceanMaskTexture)  ensureTextureDecoded(d.WATER_DATA.oceanMaskTexture);
+    _promoteBodyTextures(bodies[name]?.data);
   }
 }
 
 function _drawViewportNow(){
   _promoteReferencedTextures();
-  // Track global camera motion (both pan and zoom) once per frame so heavy
-  // offscreen rebuilds (atmospheres, front clouds, terrain, high-tap smoothing)
-  // stay fast during active interaction and refine ~140ms after motion stops.
+  // Track global camera motion — splitting zoom from pan so panning doesn't
+  // force zoom-dependent offscreen canvases (polar atmosphere, clouds, front
+  // clouds, terrain N) to downscale and then spike-rebuild 140ms later.
   const _camNow = performance.now();
-  const _vpMoved = (
+  const _vpZoomMoved = (
     drawViewport._lastVpZ == null ||
-    Math.abs(vpZ - drawViewport._lastVpZ) > drawViewport._lastVpZ * 0.005 ||
-    Math.abs(vpOffX - (drawViewport._lastVpOffX ?? vpOffX)) * vpZ > 0.5 ||
-    Math.abs(vpOffY - (drawViewport._lastVpOffY ?? vpOffY)) * vpZ > 0.5
+    Math.abs(vpZ - drawViewport._lastVpZ) > drawViewport._lastVpZ * 0.005
   );
+  const _vpMoved = _vpZoomMoved ||
+    Math.abs(vpOffX - (drawViewport._lastVpOffX ?? vpOffX)) * vpZ > 0.5 ||
+    Math.abs(vpOffY - (drawViewport._lastVpOffY ?? vpOffY)) * vpZ > 0.5;
+  if(_vpZoomMoved) drawViewport._lastZoomMoveT = _camNow;
   if(_vpMoved) drawViewport._lastCamMoveT = _camNow;
   drawViewport._lastVpZ = vpZ;
   drawViewport._lastVpOffX = vpOffX;
   drawViewport._lastVpOffY = vpOffY;
+  const _zoomSettled = (_camNow - (drawViewport._lastZoomMoveT || 0)) > 120;
   const _camSettled = (_camNow - (drawViewport._lastCamMoveT || 0)) > 120;
   window._lastViewportDrawMs = _camNow;
-  if(!_camSettled){
+  if(!_camSettled || !_zoomSettled){
     clearTimeout(drawViewport._settleTimer);
     drawViewport._settleTimer = setTimeout(() => {
       if(typeof drawViewport === 'function') drawViewport();
@@ -1746,6 +1830,9 @@ function _drawViewportNow(){
   // FrontClouds.cs gives every layer the same sortingOrder and only
   // positionZ (a flat, global Z) ever decides relative order.
   const _fcDeferred = [];
+  const _fcDebugItems = [];
+  const _depthQueue = _accurateDepthMode ? [] : null;
+  const _overlayQueue = _accurateDepthMode ? [] : null;
   // Screen-space discs drawn so far this frame, used by the icon-overlap cull
   // below to keep bigger bodies visually on top of smaller ones.
   const _drawnDiscs = [];
@@ -1757,8 +1844,9 @@ function _drawViewportNow(){
   // Coarse spatial hash of label anchor points already placed this frame.
   const _labelGrid = new Set();
   const _LABEL_CELL_W = 64, _LABEL_CELL_H = 14;
-  drawOrder.forEach(name => {
+  drawOrder.forEach((name, _bodyIdx) => {
     try {
+    const _baseOrder = _bodyIdx * 100;
     const b = bodies[name];
     const wp = bodyWorldPos[name] || {x:0, y:0};
     const sp = worldToScreen(wp.x, wp.y);
@@ -1770,7 +1858,9 @@ function _drawViewportNow(){
     }
 
     const _rawRadius = Number((b.data.BASE_DATA||{}).radius);
-    const bodyRadius_m = (Number.isFinite(_rawRadius) && _rawRadius > 0 && _rawRadius < 1e30) ? _rawRadius : 1;
+    const _isVfxZero = !Number.isFinite(_rawRadius) || _rawRadius <= 0;
+    const bodyRadius_m = (!_isVfxZero && _rawRadius < 1e30) ? _rawRadius : 1;
+    const _effectiveHasTerrain = !!b.data.TERRAIN_DATA && !_isVfxZero;
 
     // Fixed icon sizes — always the same pixel size regardless of zoom.
     // physR_px grows as you zoom in; once it exceeds the icon, the icon takes over.
@@ -1801,13 +1891,17 @@ function _drawViewportNow(){
     // when the planet disc goes off-screen but the halo is still visible.
     // Also extend for rings — physR_px * (endRadius/bodyRadius) is the physical ring outer extent.
     let _cullR = r;
-    if((b.data.ATMOSPHERE_PHYSICS_DATA || !b.data.TERRAIN_DATA) && b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT){
+    if((b.data.ATMOSPHERE_PHYSICS_DATA || !_effectiveHasTerrain || _isVfxZero) && b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT){
       const _GRD = b.data.ATMOSPHERE_VISUALS_DATA.GRADIENT;
       const _cAtmoMult = getAtmoDifficultyMult(b.data);
-      const _outerM = ((b.data.ATMOSPHERE_PHYSICS_DATA?.height || 0) + (_GRD.height || 0)) * _cAtmoMult;
+      const _outerM = (_isVfxZero ? (_GRD.height || 0) : ((b.data.ATMOSPHERE_PHYSICS_DATA?.height || 0) + (_GRD.height || 0))) * _cAtmoMult;
       if(Number.isFinite(_outerM) && _outerM > 0){
-        const _cReff = Math.max(1e-6, bodyRadius_m * radiusMult);
-        _cullR = Math.max(_cullR, Math.max(r, physR_px * (_cReff + _outerM) / _cReff));
+        if(_isVfxZero){
+          _cullR = Math.max(_cullR, _outerM * scale * vpZ);
+        } else {
+          const _cReff = Math.max(1e-6, bodyRadius_m * radiusMult);
+          _cullR = Math.max(_cullR, Math.max(r, physR_px * (_cReff + _outerM) / _cReff));
+        }
       }
     }
     if(b.data.RINGS_DATA && b.data.RINGS_DATA.endRadius){
@@ -1815,17 +1909,6 @@ function _drawViewportNow(){
       const _ringRatio = b.data.RINGS_DATA.endRadius / bodyRadius_m;
       if(Number.isFinite(_ringRatio) && _ringRatio > 0) _cullR = Math.max(_cullR, r * _ringRatio);
     }
-    // Extend for FRONT_CLOUDS_DATA too — same reasoning as atmosphere above, but this
-    // one matters far more in practice: the "invisible carrier" pattern (a near-zero-
-    // radius dummy body whose entire visual footprint is a huge FRONT_CLOUDS_DATA.height,
-    // e.g. a shadow/terminator disc orbiting the real planet) makes `r` here collapse to
-    // just the tiny icon floor, since physR_px is sub-pixel for a radius~1 body and no
-    // atmosphere/rings data exists to widen _cullR either. That tiny _cullR then culls the
-    // ENTIRE body — cloud disc included — the instant the carrier's own (practically
-    // meaningless) icon position drifts off-canvas, even though the disc itself, sized off
-    // FRONT_CLOUDS_DATA.height rather than the carrier's own radius, can be huge enough to
-    // still cover visible screen area from off-screen. Mirrors the same fcR_px math used
-    // in the actual front-cloud draw below: (R_eff_px_fc + fcHeight_m) * scale * vpZ.
     if(b.data.FRONT_CLOUDS_DATA && b.data.FRONT_CLOUDS_DATA.cloudsTexture &&
        b.data.FRONT_CLOUDS_DATA.cloudsTexture !== 'None'){
       const _fcAtmoMult  = getAtmoDifficultyMult(b.data);
@@ -1836,21 +1919,6 @@ function _drawViewportNow(){
     }
     if(sp.x + _cullR < 0 || sp.x - _cullR > W || sp.y + _cullR < 0 || sp.y - _cullR > H) return;
 
-    // ── Icon-overlap cull ────────────────────────────────────────────────────
-    // Small bodies use a fixed-pixel "icon" floor (iconR) so they stay visible
-    // at any zoom level. But draw order above is hierarchy-first (parents
-    // before children) for terrain/front-cloud correctness elsewhere, which
-    // means a moon's icon is always painted AFTER its (usually much bigger)
-    // planet's icon — i.e. the smaller icon ends up on top of / inside the
-    // bigger one. That reads as a rendering glitch rather than the intended
-    // "bigger body wins" look. Painter's-algorithm already does the right
-    // thing when a bigger body happens to draw after a smaller one (it just
-    // covers it) — the only broken case is a smaller icon-floor-dominated
-    // body drawn after an already-drawn bigger disc that it mostly overlaps.
-    // Guard exactly that case: cull the smaller icon rather than let it paint
-    // inside the bigger body. Only applies to bodies actually being shown at
-    // their icon floor (iconR >= physR_px) — real, physically-sized terrain
-    // discs are never culled this way.
     if(iconR >= physR_px && !_isCloudVfxCarrier(b)){
       for(let _oi = 0; _oi < _drawnDiscs.length; _oi++){
         const _d = _drawnDiscs[_oi];
@@ -1864,92 +1932,115 @@ function _drawViewportNow(){
     }
     _drawnDiscs.push({x: sp.x, y: sp.y, r, name});
 
+    const bodyFadeA  = bodyFadeVal[name]  ?? 1;
+    const labelFadeA = labelFadeVal[name] ?? 1;
+    const _runDepth = _depthQueue
+      ? (z, order, fn) => {
+          const _fadeA = bodyFadeA;
+          _depthQueue.push({ z, order, fn: () => {
+            ctx2.save();
+            ctx2.globalAlpha = _fadeA;
+            try { fn(); } finally { ctx2.restore(); }
+          }});
+        }
+      : (_z, _o, fn) => fn();
+    const _emitOverlay = _overlayQueue
+      ? (fn) => { _overlayQueue.push(fn); }
+      : (fn) => fn();
+
     // -- Fast path for plain icon bodies in large scenes --------------------------
-    // Draws exactly what the full pipeline would for such a body (disc, then label)
-    // but with a flat fill and without walking the atmosphere/cloud/terrain code.
     if(_fastMode && r <= iconR && physR_px <= iconR && selectedBody !== name &&
        !(typeof groupSelectMode !== 'undefined' && groupSelectMode &&
          typeof groupSelected !== 'undefined' && groupSelected.has(name)) &&
        _isPlainIconBody(b)){
-      const _fA = bodyFadeVal[name] ?? 1;
+      const _fA = bodyFadeA;
       const _mc = b.data.BASE_DATA?.mapColor;
-      // The shaded icon's area-weighted average colour is ~20 levels below its mid
-      // stop (most of the disc is the darker outer half), so use that for the flat
-      // fill -- otherwise icons visibly brighten when crossing the large-scene threshold.
       const _fr = Math.max(0, (_mc ? Math.min(255, Math.round(_mc.r * 255)) : 170) - 20);
       const _fg = Math.max(0, (_mc ? Math.min(255, Math.round(_mc.g * 255)) : 170) - 20);
       const _fb = Math.max(0, (_mc ? Math.min(255, Math.round(_mc.b * 255)) : 204) - 20);
       const _iconFade = Math.max(0, Math.min(1, 1 - (physR_px - 8) / 22));
       if(_iconFade > 0){
-        ctx2.globalAlpha = _fA * _iconFade;
-        ctx2.fillStyle = `rgb(${_fr},${_fg},${_fb})`;
-        ctx2.beginPath(); ctx2.arc(sp.x, sp.y, r, 0, Math.PI*2); ctx2.fill();
+        _runDepth(0, _baseOrder + 5, () => {
+          ctx2.globalAlpha = _fA * _iconFade;
+          ctx2.fillStyle = `rgb(${_fr},${_fg},${_fb})`;
+          ctx2.beginPath(); ctx2.arc(sp.x, sp.y, r, 0, Math.PI*2); ctx2.fill();
+          ctx2.globalAlpha = 1;
+        });
       }
-      const _lA = labelFadeVal[name] ?? 1;
+      const _lA = labelFadeA;
       if(_lA > 0.01){
-        // Skip this label if another one has already claimed this screen cell.
         const _gx = Math.floor(sp.x / _LABEL_CELL_W), _gy = Math.floor(sp.y / _LABEL_CELL_H);
         const _gk = _gx * 100003 + _gy;
         if(!_labelGrid.has(_gk)){
           _labelGrid.add(_gk);
-          const _fs = Math.round(9 * iconScale);
-          ctx2.globalAlpha = _lA;
-          ctx2.font = `${_fs}px "JetBrains Mono",monospace`;
-          ctx2.textAlign = 'center';
-          const _ly = sp.y + r + _fs + 2;
-          ctx2.fillStyle = 'rgba(0,0,0,0.65)';
-          ctx2.fillText(name, sp.x+1, _ly+1);
-          ctx2.fillStyle = 'rgba(160,210,255,0.85)';
-          ctx2.fillText(name, sp.x, _ly);
+          _emitOverlay(() => {
+            const _fs = Math.round(9 * iconScale);
+            ctx2.globalAlpha = _lA;
+            ctx2.font = `${_fs}px "JetBrains Mono",monospace`;
+            ctx2.textAlign = 'center';
+            const _ly = sp.y + r + _fs + 2;
+            ctx2.fillStyle = 'rgba(0,0,0,0.65)';
+            ctx2.fillText(name, sp.x+1, _ly+1);
+            ctx2.fillStyle = 'rgba(160,210,255,0.85)';
+            ctx2.fillText(name, sp.x, _ly);
+            ctx2.globalAlpha = 1;
+          });
         }
       }
-      ctx2.globalAlpha = 1;
       return;
     }
 
-    const bodyFadeA  = bodyFadeVal[name]  ?? 1;
-    const labelFadeA = labelFadeVal[name] ?? 1;
     const [c1, c2] = (b.color || '#aaaaaa,#555555').split(',');
 
     ctx2.save();
     try {
     ctx2.globalAlpha = bodyFadeA;
 
+    // ── Atmosphere halo — geometry helpers (also used by barycentre/parallax check) ──
+    const _atmoH_m  = (b.data.ATMOSPHERE_PHYSICS_DATA?.height || 0) * getAtmoDifficultyMult(b.data);
+    const _gradH_m  = (b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT?.height || _atmoH_m) * getAtmoDifficultyMult(b.data);
+    const _R_eff_px = _isVfxZero ? 0 : (bodyRadius_m * radiusMult);
+    // Physics-less gradient carrier (VFX shell / parallax planet): visual gradient alone defines extent.
+    const _gradOnly = !b.data.ATMOSPHERE_PHYSICS_DATA && !_effectiveHasTerrain &&
+      !!(b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT?.texture && b.data.ATMOSPHERE_VISUALS_DATA.GRADIENT.texture !== 'None') &&
+      _gradH_m > 0;
+    const _atmoOuterPx = (_atmoH_m > 0 || _gradOnly)
+      ? (_isVfxZero ? (_gradH_m * scale * vpZ) : (physR_px * (_R_eff_px + _gradH_m) / _R_eff_px))
+      : physR_px;
+
     // ── Barycentre: small cross marker ──
-    // Only short-circuits the rest of the per-body pipeline when the body has
-    // no visual data of its own. A body carrying real FRONT_CLOUDS_DATA/
-    // ATMOSPHERE/RINGS/TERRAIN (e.g. the "invisible carrier" pattern — a
-    // near-zero-radius, terrain-less body used purely to host a huge
-    // FRONT_CLOUDS_DATA overlay) still needs to reach that code below, so it
-    // falls through instead of being discarded here.
     if(b.preset === 'barycentre'){
-      ctx2.strokeStyle = 'rgba(180,180,255,0.5)';
-      ctx2.lineWidth = 1;
-      ctx2.beginPath(); ctx2.moveTo(sp.x-6,sp.y); ctx2.lineTo(sp.x+6,sp.y); ctx2.stroke();
-      ctx2.beginPath(); ctx2.moveTo(sp.x,sp.y-6); ctx2.lineTo(sp.x,sp.y+6); ctx2.stroke();
-      ctx2.beginPath(); ctx2.arc(sp.x,sp.y,4,0,Math.PI*2);
-      ctx2.strokeStyle='rgba(180,180,255,0.35)'; ctx2.stroke();
-      if(selectedBody===name){ ctx2.beginPath(); polygonCircle(ctx2,sp.x,sp.y,10,64); ctx2.closePath(); ctx2.strokeStyle='rgba(80,180,255,0.75)'; ctx2.lineWidth=1.5; ctx2.setLineDash([3,3]); ctx2.stroke(); ctx2.setLineDash([]); }
-      if(typeof groupSelectMode !== 'undefined' && groupSelectMode && typeof groupSelected !== 'undefined' && groupSelected.has(name)){ ctx2.beginPath(); polygonCircle(ctx2,sp.x,sp.y,11,64); ctx2.closePath(); ctx2.strokeStyle='rgba(255,155,40,0.9)'; ctx2.lineWidth=2; ctx2.setLineDash([3,3]); ctx2.stroke(); ctx2.setLineDash([]); }
-      ctx2.fillStyle='rgba(150,200,240,0.7)'; ctx2.font='9px "JetBrains Mono",monospace'; ctx2.textAlign='center';
-      ctx2.fillText(name, sp.x, sp.y+18);
-      // Any body inferred as 'barycentre' (radius < 200 m, no terrain) that still carries real
-      // visual data must fall through. ATMOSPHERE_VISUALS_DATA (CLOUDS/GRADIENT/FOG) is what
-      // "VFX carrier" bodies use, e.g. a rotating cloud layer over a gas giant.
       const _hasOwnVisuals = !!(b.data.FRONT_CLOUDS_DATA || b.data.ATMOSPHERE_PHYSICS_DATA ||
                                  b.data.ATMOSPHERE_VISUALS_DATA || b.data.WATER_DATA ||
-                                 b.data.RINGS_DATA || b.data.TERRAIN_DATA ||
+                                 b.data.RINGS_DATA || _effectiveHasTerrain ||
                                  (b.data.LANDMARKS && b.data.LANDMARKS.length));
+      const _hideBaryMarker = _accurateDepthMode && _hasOwnVisuals && (_gradOnly || _isVfxZero || _isCloudVfxCarrier(b));
+      _emitOverlay(() => {
+        ctx2.save();
+        ctx2.globalAlpha = bodyFadeA;
+        if(!_hideBaryMarker){
+          ctx2.strokeStyle = 'rgba(180,180,255,0.5)';
+          ctx2.lineWidth = 1;
+          ctx2.beginPath(); ctx2.moveTo(sp.x-6,sp.y); ctx2.lineTo(sp.x+6,sp.y); ctx2.stroke();
+          ctx2.beginPath(); ctx2.moveTo(sp.x,sp.y-6); ctx2.lineTo(sp.x,sp.y+6); ctx2.stroke();
+          ctx2.beginPath(); ctx2.arc(sp.x,sp.y,4,0,Math.PI*2);
+          ctx2.strokeStyle='rgba(180,180,255,0.35)'; ctx2.stroke();
+        }
+        const _bSelR = _hideBaryMarker ? Math.max(10, Math.min(_atmoOuterPx, diagPx * 0.45)) : 10;
+        if(selectedBody===name){ ctx2.beginPath(); polygonCircle(ctx2,sp.x,sp.y,_bSelR,64); ctx2.closePath(); ctx2.strokeStyle='rgba(80,180,255,0.75)'; ctx2.lineWidth=1.5; ctx2.setLineDash([3,3]); ctx2.stroke(); ctx2.setLineDash([]); }
+        if(typeof groupSelectMode !== 'undefined' && groupSelectMode && typeof groupSelected !== 'undefined' && groupSelected.has(name)){ ctx2.beginPath(); polygonCircle(ctx2,sp.x,sp.y,_bSelR+1,64); ctx2.closePath(); ctx2.strokeStyle='rgba(255,155,40,0.9)'; ctx2.lineWidth=2; ctx2.setLineDash([3,3]); ctx2.stroke(); ctx2.setLineDash([]); }
+        if(!_hideBaryMarker || labelFadeA > 0.01){
+          ctx2.fillStyle='rgba(150,200,240,0.7)'; ctx2.font='9px "JetBrains Mono",monospace'; ctx2.textAlign='center';
+          ctx2.fillText(name, sp.x, sp.y + (_hideBaryMarker ? Math.min(_bSelR, 28) : 18));
+        }
+        ctx2.restore();
+      });
       if(!_hasOwnVisuals){
         return; // finally block below restores ctx2
       }
-      // fall through, deliberately NOT restoring — the rest of the per-body
-      // pipeline expects ctx2 to still be in the bodyFadeA-applied save state
-      // (it's balanced by the finally block at the end of the body pass).
     }
 
     // ── Star / black hole glow ──
-    // Glow fades when either a cloud band or front-cloud disc renders over the body
     const hasCloudDisc = !!(
       (b.data.ATMOSPHERE_VISUALS_DATA?.CLOUDS?.texture &&
        b.data.ATMOSPHERE_VISUALS_DATA.CLOUDS.texture !== 'None') ||
@@ -1960,19 +2051,15 @@ function _drawViewportNow(){
     if((b.preset==='star' || b.preset==='blackhole') && glowSuppressFade > 0){
       const isBH = b.preset === 'blackhole';
 
-      // Derive surface colour from atmosphere texture inner row, else fallback to b.glow
       let sr = 255, sg = 255, sb = 255;
       const atmoTex2 = b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT?.texture;
       const apx = atmoTex2 && atmoTex2 !== 'None' && texPixelCache[atmoTex2 + '_atmos'];
       if(apx){
-        // Row 63 = innermost (surface) colour
         sr = apx[63*4]; sg = apx[63*4+1]; sb = apx[63*4+2];
-        // If too dark (black-as-transparent texture), brighten proportionally
         const bri = Math.max(sr, sg, sb);
-        if(bri < 20){ sr = 255; sg = 255; sb = 255; } // pure white fallback
+        if(bri < 20){ sr = 255; sg = 255; sb = 255; }
         else if(bri < 180){ const f = 255/bri; sr=Math.min(255,sr*f|0); sg=Math.min(255,sg*f|0); sb=Math.min(255,sb*f|0); }
       } else {
-        // Parse b.glow hex/rgb into components — cached per glow string
         if(!drawViewport._glowRGBCache) drawViewport._glowRGBCache = {};
         if(!drawViewport._glowRGBCache[b.glow]){
           const tmp = document.createElement('canvas'); tmp.width=1; tmp.height=1;
@@ -1982,42 +2069,37 @@ function _drawViewportNow(){
         }
         [sr, sg, sb] = drawViewport._glowRGBCache[b.glow];
       }
-      // Multi-stop exponential glow: tight bright core + wide diffuse bloom
-      // Inner radius = 0 so the disc centre is always filled (no black hole at large radii).
       const glowR = Math.min(r * (isBH ? 5 : 4), diagPx * 1.5);
       if(Number.isFinite(glowR) && glowR > 0){
-        const grd = ctx2.createRadialGradient(sp.x, sp.y, 0, sp.x, sp.y, glowR);
-        if(isBH){
-          // Black hole: dark centre, electric blue/purple ring
-          grd.addColorStop(0,    `rgba(0,0,0,1)`);
-          grd.addColorStop(0.08, `rgba(${sr},${sg},${sb},0.9)`);
-          grd.addColorStop(0.18, `rgba(${sr},${sg},${sb},0.4)`);
-          grd.addColorStop(0.35, `rgba(${sr},${sg},${sb},0.12)`);
-          grd.addColorStop(1,    `rgba(${sr},${sg},${sb},0)`);
-        } else {
-          // Star: blinding white core fading through surface colour to transparent bloom
-          grd.addColorStop(0,    `rgba(255,255,255,0.95)`);  // white hot centre
-          grd.addColorStop(0.04, `rgba(255,255,255,0.9)`);   // keep white across core
-          grd.addColorStop(0.12, `rgba(${sr},${sg},${sb},0.85)`); // transition to surface colour
-          grd.addColorStop(0.25, `rgba(${sr},${sg},${sb},0.45)`);
-          grd.addColorStop(0.45, `rgba(${sr},${sg},${sb},0.15)`);
-          grd.addColorStop(0.7,  `rgba(${sr},${sg},${sb},0.04)`);
-          grd.addColorStop(1,    `rgba(${sr},${sg},${sb},0)`);
-        }
-        ctx2.save();
-        ctx2.globalAlpha *= glowSuppressFade;
-        ctx2.globalCompositeOperation = 'lighter';
-        ctx2.beginPath(); ctx2.arc(sp.x, sp.y, glowR, 0, Math.PI*2);
-        ctx2.fillStyle = grd; ctx2.fill();
-        ctx2.restore();
+        const _glowZ = Math.max(0, Number(b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT?.positionZ) || 0) + 0.01;
+        _runDepth(_glowZ, _baseOrder + 1, () => {
+          const grd = ctx2.createRadialGradient(sp.x, sp.y, 0, sp.x, sp.y, glowR);
+          if(isBH){
+            grd.addColorStop(0,    `rgba(0,0,0,1)`);
+            grd.addColorStop(0.08, `rgba(${sr},${sg},${sb},0.9)`);
+            grd.addColorStop(0.18, `rgba(${sr},${sg},${sb},0.4)`);
+            grd.addColorStop(0.35, `rgba(${sr},${sg},${sb},0.12)`);
+            grd.addColorStop(1,    `rgba(${sr},${sg},${sb},0)`);
+          } else {
+            grd.addColorStop(0,    `rgba(255,255,255,0.95)`);
+            grd.addColorStop(0.04, `rgba(255,255,255,0.9)`);
+            grd.addColorStop(0.12, `rgba(${sr},${sg},${sb},0.85)`);
+            grd.addColorStop(0.25, `rgba(${sr},${sg},${sb},0.45)`);
+            grd.addColorStop(0.45, `rgba(${sr},${sg},${sb},0.15)`);
+            grd.addColorStop(0.7,  `rgba(${sr},${sg},${sb},0.04)`);
+            grd.addColorStop(1,    `rgba(${sr},${sg},${sb},0)`);
+          }
+          ctx2.save();
+          ctx2.globalAlpha *= glowSuppressFade;
+          ctx2.globalCompositeOperation = 'lighter';
+          ctx2.beginPath(); ctx2.arc(sp.x, sp.y, glowR, 0, Math.PI*2);
+          ctx2.fillStyle = grd; ctx2.fill();
+          ctx2.restore();
+        });
       }
     }
 
     // ── Rings (RINGS_DATA) — drawn behind planet disc ──
-    // Texture maps horizontally: left=inner edge, right=outer edge (radial gradient).
-    // Black pixels = transparent (same convention as atmo/clouds).
-    // positionZ controls vertical tilt — ignored in 2D top-down view.
-    // Rings only fade in when physR_px > 4 (visible at system scale).
     if(b.data.RINGS_DATA){
       const RD = b.data.RINGS_DATA;
       const ringTex = RD.ringsTexture;
@@ -2025,23 +2107,16 @@ function _drawViewportNow(){
       if(pxCache){
         const startR_m = RD.startRadius || 0;
         const endR_m   = RD.endRadius   || 0;
-        const mc       = RD.mapColor    || {r:1,g:1,b:1,a:1};
         if(endR_m > startR_m && startR_m > 0){
-          // SFS ring radii are from planet CENTER.
-          // Use physR_px (true physical scale, unclamped) so rings don't shrink when zoomed.
           const ringScale  = physR_px / bodyRadius_m;
-          const inner_px   = Math.max(ringScale * startR_m, physR_px); // never inside planet disc
+          const inner_px   = Math.max(ringScale * startR_m, physR_px);
           const outer_px   = ringScale * endR_m;
-          // Fade rings out as we zoom into a child body (when ring inner leaves viewport).
-          // ringFade = 1 when inner_px <= diagPx, fades to 0 at 3×diagPx.
           const ringFade   = Math.max(0, Math.min(1, 1 - (inner_px - diagPx) / (2 * diagPx)));
           if(ringFade > 0.01){
             const safeOuter  = Math.min(outer_px, diagPx * 4);
             const safeInner  = Math.min(inner_px, safeOuter * 0.9999);
             if(Number.isFinite(safeInner) && Number.isFinite(safeOuter) && safeOuter > 0.5 && safeOuter > safeInner){
-              // Cache ring stop strings per body+ringFade (colour-only, position-independent)
               if(!drawViewport._ringStopCache) drawViewport._ringStopCache = {};
-              // ── Ground truth from decompiled source + RenderDoc capture ──
               const ringStopKey = ringTex + '|' + ringFade.toFixed(3);
               if(!drawViewport._ringStopCache[ringStopKey]){
                 const N = 64;
@@ -2056,38 +2131,26 @@ function _drawViewportNow(){
                 drawViewport._ringStopCache[ringStopKey] = stops;
               }
               const stops = drawViewport._ringStopCache[ringStopKey];
-              const grad = ctx2.createRadialGradient(sp.x, sp.y, safeInner, sp.x, sp.y, safeOuter);
-              for(const [t, col] of stops) grad.addColorStop(t, col);
-              ctx2.save();
-              ctx2.beginPath();
-              ctx2.arc(sp.x, sp.y, safeOuter, 0, Math.PI*2);
-              ctx2.arc(sp.x, sp.y, safeInner, 0, Math.PI*2, true);
-              ctx2.fillStyle = grad;
-              ctx2.fill();
-              ctx2.restore();
+              const _ringZ = (typeof RD.positionZ === 'number') ? RD.positionZ : 0.5;
+              _runDepth(_ringZ, _baseOrder + 2, () => {
+                const grad = ctx2.createRadialGradient(sp.x, sp.y, safeInner, sp.x, sp.y, safeOuter);
+                for(const [t, col] of stops) grad.addColorStop(t, col);
+                ctx2.save();
+                ctx2.beginPath();
+                ctx2.arc(sp.x, sp.y, safeOuter, 0, Math.PI*2);
+                ctx2.arc(sp.x, sp.y, safeInner, 0, Math.PI*2, true);
+                ctx2.fillStyle = grad;
+                ctx2.fill();
+                ctx2.restore();
+              });
             }
           }
         }
       }
     }
 
-    // ── Atmosphere halo — variable setup (draw call deferred to after front clouds) ──
-    // Variables computed here because atmoFade is used by fog, water, cloud strip, etc.
-    const _atmoH_m  = (b.data.ATMOSPHERE_PHYSICS_DATA?.height || 0) * getAtmoDifficultyMult(b.data);
-    const _gradH_m  = (b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT?.height || _atmoH_m) * getAtmoDifficultyMult(b.data);
-    const _R_eff_px = bodyRadius_m * radiusMult;
-    // Physics-less gradient carrier (VFX shell): the visual gradient alone defines its extent.
-    const _gradOnly = !b.data.ATMOSPHERE_PHYSICS_DATA && !b.data.TERRAIN_DATA &&
-      !!(b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT?.texture && b.data.ATMOSPHERE_VISUALS_DATA.GRADIENT.texture !== 'None') &&
-      _gradH_m > 0;
-    const _atmoOuterPx = (_atmoH_m > 0 || _gradOnly)
-      ? physR_px * (_R_eff_px + _gradH_m) / _R_eff_px
-      : physR_px;
-    // LOD threshold: larger atmospheres (by physical outer radius in metres) start
-    // rendering from farther away (more screen pixels required before fade-in begins).
-    // _atmoLod grows logarithmically with physical outer radius so a gas-giant atmosphere
-    // (R+H ~500 000 km) fades in at ~32 px while a thin 50 km atmo uses the 2 px floor.
-    const _atmoPhysOuter_m = _R_eff_px + _gradH_m; // metres, unscaled
+    // ── Atmosphere LOD fade computation ──
+    const _atmoPhysOuter_m = _R_eff_px + _gradH_m;
     const _atmoLod = _atmoPhysOuter_m > 0
       ? Math.min(32, Math.max(2, 2 * Math.log10(Math.max(1, _atmoPhysOuter_m / 1e5))))
       : 2;
@@ -2100,123 +2163,107 @@ function _drawViewportNow(){
         const _aphys_innerPx = physR_px;
         const _aphys_outerPx = physR_px * (bodyRadius_m * radiusMult + _aphys_H) / (bodyRadius_m * radiusMult);
         if(_aphys_outerPx > 0.5){
-          const _NSIDES = 72;
-          ctx2.save();
-          ctx2.globalAlpha = 0.22;
-          ctx2.fillStyle = '#7fc8ff';
-          ctx2.beginPath();
-          for(let _i=0;_i<_NSIDES;_i++){
-            const _a = (_i/_NSIDES)*Math.PI*2;
-            const _x = sp.x + Math.cos(_a)*_aphys_outerPx;
-            const _y = sp.y + Math.sin(_a)*_aphys_outerPx;
-            _i===0 ? ctx2.moveTo(_x,_y) : ctx2.lineTo(_x,_y);
-          }
-          ctx2.closePath();
-          // cut out planet centre
-          for(let _i=0;_i<_NSIDES;_i++){
-            const _a = -(_i/_NSIDES)*Math.PI*2;
-            const _ix = sp.x + Math.cos(_a)*_aphys_innerPx;
-            const _iy = sp.y + Math.sin(_a)*_aphys_innerPx;
-            _i===0 ? ctx2.moveTo(_ix,_iy) : ctx2.lineTo(_ix,_iy);
-          }
-          ctx2.closePath();
-          ctx2.fill('evenodd');
-          // border ring at outer edge
-          ctx2.globalAlpha = 0.55;
-          ctx2.strokeStyle = '#7fc8ff';
-          ctx2.lineWidth = Math.max(1, Math.min(2, _aphys_outerPx * 0.012));
-          ctx2.beginPath();
-          for(let _i=0;_i<_NSIDES;_i++){
-            const _a = (_i/_NSIDES)*Math.PI*2;
-            const _x = sp.x + Math.cos(_a)*_aphys_outerPx;
-            const _y = sp.y + Math.sin(_a)*_aphys_outerPx;
-            _i===0 ? ctx2.moveTo(_x,_y) : ctx2.lineTo(_x,_y);
-          }
-          ctx2.closePath();
-          ctx2.stroke();
-          // label height
-          if(_aphys_outerPx > 30){
-            ctx2.globalAlpha = 0.85;
+          _emitOverlay(() => {
+            const _NSIDES = 72;
+            ctx2.save();
+            ctx2.globalAlpha = 0.22;
             ctx2.fillStyle = '#7fc8ff';
-            ctx2.font = `bold ${Math.max(9, Math.min(13, _aphys_outerPx * 0.04))}px "JetBrains Mono", monospace`;
-            ctx2.textAlign = 'left';
-            ctx2.textBaseline = 'middle';
-            const _hkm = (_aphys_H/1000).toFixed(0);
-            ctx2.fillText(`atmo ${_hkm} km`, sp.x + _aphys_outerPx + 4, sp.y - _aphys_outerPx * 0.15);
-          }
-          ctx2.restore();
+            ctx2.beginPath();
+            for(let _i=0;_i<_NSIDES;_i++){
+              const _a = (_i/_NSIDES)*Math.PI*2;
+              const _x = sp.x + Math.cos(_a)*_aphys_outerPx;
+              const _y = sp.y + Math.sin(_a)*_aphys_outerPx;
+              _i===0 ? ctx2.moveTo(_x,_y) : ctx2.lineTo(_x,_y);
+            }
+            ctx2.closePath();
+            for(let _i=0;_i<_NSIDES;_i++){
+              const _a = -(_i/_NSIDES)*Math.PI*2;
+              const _ix = sp.x + Math.cos(_a)*_aphys_innerPx;
+              const _iy = sp.y + Math.sin(_a)*_aphys_innerPx;
+              _i===0 ? ctx2.moveTo(_ix,_iy) : ctx2.lineTo(_ix,_iy);
+            }
+            ctx2.closePath();
+            ctx2.fill('evenodd');
+            ctx2.globalAlpha = 0.55;
+            ctx2.strokeStyle = '#7fc8ff';
+            ctx2.lineWidth = Math.max(1, Math.min(2, _aphys_outerPx * 0.012));
+            ctx2.beginPath();
+            for(let _i=0;_i<_NSIDES;_i++){
+              const _a = (_i/_NSIDES)*Math.PI*2;
+              const _x = sp.x + Math.cos(_a)*_aphys_outerPx;
+              const _y = sp.y + Math.sin(_a)*_aphys_outerPx;
+              _i===0 ? ctx2.moveTo(_x,_y) : ctx2.lineTo(_x,_y);
+            }
+            ctx2.closePath();
+            ctx2.stroke();
+            if(_aphys_outerPx > 30){
+              ctx2.globalAlpha = 0.85;
+              ctx2.fillStyle = '#7fc8ff';
+              ctx2.font = `bold ${Math.max(9, Math.min(13, _aphys_outerPx * 0.04))}px "JetBrains Mono", monospace`;
+              ctx2.textAlign = 'left';
+              ctx2.textBaseline = 'middle';
+              const _hkm = (_aphys_H/1000).toFixed(0);
+              ctx2.fillText(`atmo ${_hkm} km`, sp.x + _aphys_outerPx + 4, sp.y - _aphys_outerPx * 0.15);
+            }
+            ctx2.restore();
+          });
         }
       }
     }
 
-    // ── Atmosphere halo ────────────────────────────────────────────────────
-    // SFS atmosphere rendering rules:
-    //   - Texture X = angle around planet (left=East, wraps CCW)
-    //   - Texture bottom row (Y=SH-1) = planet circumference (radius r)
-    //   - Texture top row    (Y=0)    = outer atmosphere edge (radius drawR)
-    //   - Inside r: bottom row is stretched radially toward center (pizza slices)
-    //   - No-terrain bodies (Sun): atmosphere is additive ('lighter') over star glow
-    //   - Terrain bodies (Earth): atmosphere halo sits behind surface (source-over)
-    //
-    // We build a polar-warped disc canvas AT DRAW TIME (cached per body+zoomBin)
-    // so we can correctly map pixel distance from center to texture row, taking
-    // into account the actual r/drawR ratio at this zoom level.
-    // This is the only way to preserve angular variation (sun flares, etc.)
-    //
     // ── Surface base fill — non-terrain bodies only ──
-    // For stars/gas-giants (no TERRAIN_DATA) the atmosphere uses 'lighter' blending,
-    // which adds onto whatever is below. Without a solid fill the raw black canvas
-    // bleeds through at the disc limb where the arc clip anti-aliases and where the
-    // atmosphere texture bottom row is semi-transparent, producing a 1-2px dark ring.
-    // Draw the surface colour as a solid disc here so the limb is always opaque.
-    if(atmoFade > 0 && !b.data.TERRAIN_DATA && b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT &&
+    if(atmoFade > 0 && !_effectiveHasTerrain && !(_accurateDepthMode && (_gradOnly || _isVfxZero)) &&
+       b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT &&
        physR_px > 0 && sp.x + physR_px > 0 && sp.x - physR_px < W && sp.y + physR_px > 0 && sp.y - physR_px < H){
       const atmoTex0 = b.data.ATMOSPHERE_VISUALS_DATA.GRADIENT.texture;
       if(atmoTex0 && atmoTex0 !== 'None'){
-        // Derive surface colour from the cached innermost texture row (same source
-        // used by the star glow code above), fallback to b.glow.
         let fr0 = 255, fg0 = 255, fb0 = 255;
         const apx0 = texPixelCache[atmoTex0 + '_atmos'];
         if(apx0){ fr0 = apx0[63*4]; fg0 = apx0[63*4+1]; fb0 = apx0[63*4+2]; }
-        ctx2.save();
-        ctx2.globalAlpha = atmoFade;
-        ctx2.globalCompositeOperation = 'source-over';
-        ctx2.fillStyle = `rgb(${fr0},${fg0},${fb0})`;
-        const _pR2 = physR_px * physR_px;
-        const _surfCoversVP = physR_px > diagPx * 0.5 &&
-          (sp.x*sp.x + sp.y*sp.y <= _pR2) && ((W-sp.x)*(W-sp.x) + sp.y*sp.y <= _pR2) &&
-          (sp.x*sp.x + (H-sp.y)*(H-sp.y) <= _pR2) && ((W-sp.x)*(W-sp.x) + (H-sp.y)*(H-sp.y) <= _pR2);
-        if(_surfCoversVP){
-          ctx2.fillRect(0, 0, W, H);
-        } else {
-          ctx2.beginPath(); ctx2.arc(sp.x, sp.y, physR_px, 0, Math.PI*2);
-          ctx2.fill();
-        }
-        ctx2.restore();
+        const _surfZ = (typeof b.data.ATMOSPHERE_VISUALS_DATA.GRADIENT.positionZ === 'number')
+          ? b.data.ATMOSPHERE_VISUALS_DATA.GRADIENT.positionZ : 0;
+        _runDepth(_surfZ, _baseOrder + 3, () => {
+          ctx2.save();
+          ctx2.globalAlpha = atmoFade;
+          ctx2.globalCompositeOperation = 'source-over';
+          ctx2.fillStyle = `rgb(${fr0},${fg0},${fb0})`;
+          if(_circleCoversVP(sp, physR_px, W, H, diagPx)){
+            ctx2.fillRect(0, 0, W, H);
+          } else if(physR_px > diagPx * 4){
+            _clipCircleFast(ctx2, sp, physR_px, W, H, diagPx);
+            ctx2.fillRect(0, 0, W, H);
+          } else {
+            ctx2.beginPath(); ctx2.arc(sp.x, sp.y, physR_px, 0, Math.PI*2);
+            ctx2.fill();
+          }
+          ctx2.restore();
+        });
       }
     }
 
     if(envFlags.atmo && !envFlags.heightmaps && atmoFade > 0 && (b.data.ATMOSPHERE_PHYSICS_DATA || _gradOnly) && b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT){
       const APD = b.data.ATMOSPHERE_PHYSICS_DATA || {};
       const GRD = b.data.ATMOSPHERE_VISUALS_DATA.GRADIENT;
-      const atmosH_m = APD.height || 0;
-      const gradH_m  = GRD.height || atmosH_m;
+      const atmosH_m = (APD.height || 0) * getAtmoDifficultyMult(b.data);
+      const gradH_m  = _gradH_m;
       const atmoTex  = GRD.texture;
+      const _gradZ   = (typeof GRD.positionZ === 'number') ? GRD.positionZ : 0;
 
       if((atmosH_m > 0 || _gradOnly) && atmoTex && atmoTex !== 'None'){
         const srcImg = textureCache[atmoTex];
         if(srcImg && srcImg.complete && srcImg.naturalWidth > 0){
           const R_eff_px_atmo = Math.max(1e-6, bodyRadius_m * radiusMult);
-          const outer_r_px = physR_px * (R_eff_px_atmo + gradH_m) / R_eff_px_atmo;
+          const outer_r_px = _isVfxZero
+            ? (gradH_m * scale * vpZ)
+            : (physR_px * (R_eff_px_atmo + gradH_m) / R_eff_px_atmo);
           if(Number.isFinite(outer_r_px) && outer_r_px > 0.5 &&
              sp.x + outer_r_px > 0 && sp.x - outer_r_px < W && sp.y + outer_r_px > 0 && sp.y - outer_r_px < H){
-            const hasTerrain = !!b.data.TERRAIN_DATA;
-            const drawR = Math.min(outer_r_px, diagPx * 2);
-            const innerFrac = physR_px / drawR; // physical ratio: planet disc / atmo outer
+            const hasTerrain = _effectiveHasTerrain;
+            const drawR = outer_r_px;
+            const innerFrac = _isVfxZero ? 0 : (physR_px / drawR);
             if(hasTerrain && innerFrac >= 1.0){
-              // Planet disc fills/exceeds viewport — nothing to draw
+              // Planet disc fills atmosphere — nothing to draw
             } else {
-              // Ensure source pixel buffer + precomputed inner-row mean RGBA
               if(!drawViewport._atmoSrcCache) drawViewport._atmoSrcCache = {};
               let _atmoSrc = _objCacheGet(drawViewport._atmoSrcCache, atmoTex);
               if(!_atmoSrc){
@@ -2240,35 +2287,32 @@ function _drawViewportNow(){
               const {data: srcD, w: SW, h: SH, innerRGBA} = _atmoSrc;
               const [inner_r, inner_g, inner_b, inner_a] = innerRGBA;
 
-              const _drawR2 = drawR * drawR;
-              const _atmoCoversVP = drawR > diagPx * 0.5 &&
-                (sp.x*sp.x + sp.y*sp.y <= _drawR2) && ((W-sp.x)*(W-sp.x) + sp.y*sp.y <= _drawR2) &&
-                (sp.x*sp.x + (H-sp.y)*(H-sp.y) <= _drawR2) && ((W-sp.x)*(W-sp.x) + (H-sp.y)*(H-sp.y) <= _drawR2);
-
-              // Fast path: non-terrain body zoomed close enough that the solid inner colour
-              // fills >= 99.8% of drawR — identical pixels without building a polar canvas!
               if(!hasTerrain && innerFrac >= 0.998){
                 if(inner_a > 0){
-                  ctx2.save();
-                  ctx2.globalAlpha = atmoFade;
-                  ctx2.globalCompositeOperation = 'lighter';
-                  ctx2.fillStyle = `rgba(${inner_r},${inner_g},${inner_b},${(inner_a/255).toFixed(3)})`;
-                  if(_atmoCoversVP){
-                    ctx2.fillRect(0, 0, W, H);
-                  } else {
-                    ctx2.beginPath();
-                    ctx2.arc(sp.x, sp.y, drawR, 0, Math.PI*2);
-                    ctx2.fill();
-                  }
-                  ctx2.restore();
+                  _runDepth(_gradZ, _baseOrder + 4, () => {
+                    ctx2.save();
+                    ctx2.globalAlpha *= atmoFade;
+                    ctx2.globalCompositeOperation = 'lighter';
+                    ctx2.fillStyle = `rgba(${inner_r},${inner_g},${inner_b},${(inner_a/255).toFixed(3)})`;
+                    if(_circleCoversVP(sp, drawR, W, H, diagPx)){
+                      ctx2.fillRect(0, 0, W, H);
+                    } else if(drawR > diagPx * 4){
+                      _clipCircleFast(ctx2, sp, drawR, W, H, diagPx);
+                      ctx2.fillRect(0, 0, W, H);
+                    } else {
+                      ctx2.beginPath();
+                      ctx2.arc(sp.x, sp.y, drawR, 0, Math.PI*2);
+                      ctx2.fill();
+                    }
+                    ctx2.restore();
+                  });
                 }
               } else {
                 const innerFracClamped = Math.min(0.999, innerFrac);
                 const innerFracQ = (Math.round(innerFracClamped / 0.025) * 0.025).toFixed(3);
                 const atmoBandFrac = 1 - innerFracClamped;
-                const targetSZ = (atmoBandFrac < 0.15 || physR_px > 120) ? 1024 : 512;
-                // Cap polar canvas rebuild resolution while panning/zooming, then refine when settled
-                const SZ = _camSettled ? targetSZ : Math.min(512, targetSZ);
+                const targetSZ = (atmoBandFrac < 0.15 || physR_px > 120 || outer_r_px > 120) ? 1024 : 512;
+                const SZ = _zoomSettled ? targetSZ : Math.min(512, targetSZ);
 
                 if(!drawViewport._atmoPolarCache) drawViewport._atmoPolarCache = {};
                 const cacheKey = atmoTex + '|' + innerFracQ + '|' + SZ;
@@ -2285,7 +2329,7 @@ function _drawViewportNow(){
                   const totalPx = SZ * SZ;
                   for(let li = 0; li < totalPx; li++){
                     const radFrac = _lutRad[li];
-                    if(radFrac > 1.0) continue; // outD starts zeroed
+                    if(radFrac > 1.0) continue;
                     const oi = li * 4;
                     if(radFrac <= innerFracClamped){
                       od[oi]=inner_r; od[oi+1]=inner_g; od[oi+2]=inner_b; od[oi+3]=inner_a;
@@ -2309,17 +2353,12 @@ function _drawViewportNow(){
                 }
 
                 // ── Draw the polar disc — viewport-cropped ──
-                ctx2.save();
-                ctx2.globalAlpha = atmoFade;
-                ctx2.globalCompositeOperation = hasTerrain ? 'source-over' : 'lighter';
+                _runDepth(_gradZ, _baseOrder + 4, () => {
+                  ctx2.save();
+                  ctx2.globalAlpha *= atmoFade;
+                  ctx2.globalCompositeOperation = hasTerrain ? 'source-over' : 'lighter';
+                  _clipCircleFast(ctx2, sp, drawR, W, H, diagPx);
 
-                if(!_atmoCoversVP){
-                  ctx2.beginPath();
-                  ctx2.arc(sp.x, sp.y, drawR, 0, Math.PI*2);
-                  ctx2.clip();
-                }
-
-                {
                   const pSZ = polarCanvas.width;
                   const fullD = drawR * 2;
                   const discL = sp.x - drawR, discT = sp.y - drawR;
@@ -2337,14 +2376,14 @@ function _drawViewportNow(){
                     const srcW = dstW * scaleP;
                     const srcH = dstH * scaleP;
                     ctx2.imageSmoothingEnabled = true;
-                    ctx2.imageSmoothingQuality = _camSettled ? 'high' : 'low';
+                    ctx2.imageSmoothingQuality = _zoomSettled ? 'high' : 'low';
                     ctx2.drawImage(polarCanvas, srcX, srcY, srcW, srcH, dstX, dstY, dstW, dstH);
                   }
-                }
 
-                ctx2.restore();
-              } // end polar-canvas branch
-            } // end else (innerFrac < 1.0)
+                  ctx2.restore();
+                });
+              }
+            }
           }
         }
       }
@@ -2398,9 +2437,10 @@ function _drawViewportNow(){
       ? (() => {
           const _dispR_px = Math.max(r, physR_px);
           const _r_m = Math.max(1, bodyRadius_m * radiusMult);
-          const _maxH_m = _getMaxTerrainHeight(name, b, _r_m);
-          const _paddedR_px = _dispR_px * (_r_m + _maxH_m) / _r_m;
-          return _computeVisibleArc(sp, _paddedR_px, W, H);
+          const _hBounds = _getTerrainHeightBounds(name, b, _r_m);
+          const _paddedR_px = _dispR_px * (_r_m + _hBounds.maxH) / _r_m;
+          const _minR_px = Math.max(1, _dispR_px * Math.max(0.1, (_r_m + _hBounds.minH) / _r_m));
+          return _computeVisibleArc(sp, _paddedR_px, W, H, _minR_px);
         })()
       : null;
 
@@ -2447,19 +2487,14 @@ function _drawViewportNow(){
     drawViewport._lastPhysR[name] = physR_px;
 
     const SETTLE_MS = 120;
-    const _settled = _camSettled && ((_now - (drawViewport._lastMoveT[name] || 0)) > SETTLE_MS);
-    if (!_settled && _camSettled) {
+    const _settled = _zoomSettled && ((_now - (drawViewport._lastMoveT[name] || 0)) > SETTLE_MS);
+    if (!_settled && _zoomSettled) {
       clearTimeout(drawViewport._settleTimer);
       drawViewport._settleTimer = setTimeout(() => {
         if (typeof drawViewport === 'function') drawViewport();
       }, SETTLE_MS + 20);
     }
 
-    // Fixed interactive cap: while actively zooming, never build more than
-    // this many vertices regardless of how large physR_px gets — this is
-    // the "fixed number of vertices so it never overloads" ceiling. Full
-    // precision (up to _vsMaxN / the screen-density target) only applies
-    // once settled.
     const INTERACTIVE_N_CAP = 2400;
 
     let terrN;
@@ -2473,30 +2508,20 @@ function _drawViewportNow(){
       terrN = Math.min(_vsMaxN, _screenN);
     }
 
-    // Minimum physR_px to draw terrain polygon. Water depression (up to ~3% of radius)
-    // needs sufficient pixel resolution to look smooth rather than jagged.
-    // Below this threshold, draw a smooth disc instead (matches game map-view behaviour).
     const hasWater = !!(b.data.WATER_DATA?.lowerTerrain && b.data.WATER_DATA?.oceanMaskTexture
                         && b.data.WATER_DATA.oceanMaskTexture !== 'None');
     const terrainDrawThreshold = hasWater ? 80 : 6;
 
+    if(!(_accurateDepthMode && (_gradOnly || _isVfxZero) && !_effectiveHasTerrain)){
+    _runDepth(0, _baseOrder + 5, () => {
     // ── Step 1: Base fill — terrain polygon or icon gradient ─────────────────
     {
       const mc_disc = b.data.BASE_DATA?.mapColor;
-      // Try to draw terrain polygon (returns false if no formula / still loading).
-      // Use display radius `r` (not raw physR_px) so even sub-physical asteroids
-      // draw a visible shaped polygon — physR_px < iconR collapses to sub-pixel otherwise.
-      const _terrainDrawn = envFlags.heightmaps && b.data.TERRAIN_DATA && physR_px > terrainDrawThreshold && LOD > 0 &&
+      const _terrainDrawn = envFlags.heightmaps && _effectiveHasTerrain && physR_px > terrainDrawThreshold && LOD > 0 &&
         drawTerrainBody(ctx2, b, name, sp, Math.max(r, physR_px), bodyRadius_m * radiusMult, mc_disc, terrN, _arcInfo, texImg);
 
       if(!_terrainDrawn){
-        // Fallback: icon gradient disc. Stars/barycentres fade out when zoomed in;
-        // terrain bodies waiting for assets stay fully opaque.
-        // Skip the disc entirely when heightmaps are on and this body has TERRAIN_DATA
-        // but terrain just hasn't computed yet — the unclipped disc bleeds outside the
-        // terrain silhouette when the planet centre is off-screen (the artifact).
-        // The terrain polygon will appear the next frame once the cache is warm.
-        if(envFlags.heightmaps && b.data.TERRAIN_DATA && physR_px > terrainDrawThreshold){
+        if(envFlags.heightmaps && _effectiveHasTerrain && physR_px > terrainDrawThreshold){
           // intentionally empty — no fallback disc for terrain bodies while loading
         } else {
         const mc = mc_disc;
@@ -2520,7 +2545,7 @@ function _drawViewportNow(){
           ];
         }
         const [hi, mid, lo] = drawViewport._iconColCache[icKey];
-        const iconFade = b.data.TERRAIN_DATA
+        const iconFade = _effectiveHasTerrain
           ? 1
           : Math.max(0, Math.min(1, 1 - (physR_px - 8) / 22));
         if(iconFade > 0 && Number.isFinite(sp.x) && Number.isFinite(sp.y) && Number.isFinite(r) && r > 0){
@@ -2534,12 +2559,12 @@ function _drawViewportNow(){
           ctx2.fillStyle = grad; ctx2.fill();
           ctx2.restore();
         }
-        } // end else (not a terrain body with heightmaps on)
+        }
       }
     }
 
     // ── Step 2: Planet texture — clipped to terrain silhouette ───────────────
-    if(texImg && physR_px > 1){
+    if(texImg && physR_px > 1 && !_arcInfo?.offscreen){
       let ptCutout      = b.data.TERRAIN_DATA?.TERRAIN_TEXTURE_DATA?.planetTextureCutout      ?? 0;
       let ptRotDeg      = b.data.TERRAIN_DATA?.TERRAIN_TEXTURE_DATA?.planetTextureRotation    ?? 0;
       let ptDontDistort = b.data.TERRAIN_DATA?.TERRAIN_TEXTURE_DATA?.planetTextureDontDistort ?? false;
@@ -2598,7 +2623,7 @@ function _drawViewportNow(){
       if (_tcp) {
         _applyTerrainClip(ctx2, _tcp, sp, _displayR);
       } else {
-        ctx2.beginPath(); ctx2.arc(sp.x, sp.y, _displayR, 0, Math.PI*2); ctx2.clip();
+        _clipCircleFast(ctx2, sp, _displayR, W, H, diagPx);
       }
       ctx2.translate(sp.x, sp.y);
       ctx2.rotate(rotRad);
@@ -2647,7 +2672,7 @@ function _drawViewportNow(){
     // ── Surface Textures A & B — tiled world-space overlay on terrain surface ──────────
     // ── Surface Textures A & B — tiled strip at terrain surface ───────────────
     // Game tiles A and B in world-space arc coordinates, blended by textureFormula.
-    if(envFlags.surface && b.data.TERRAIN_DATA && LOD >= 2){
+    if(envFlags.surface && b.data.TERRAIN_DATA && LOD >= 2 && !_arcInfo?.offscreen){
       const TTD  = b.data.TERRAIN_DATA.TERRAIN_TEXTURE_DATA;
       const saName = TTD?.surfaceTexture_A;
       const sbName = TTD?.surfaceTexture_B;
@@ -2779,44 +2804,49 @@ function _drawViewportNow(){
             const imgData = sc.createImageData(_surfSZ, _surfSZ);
             const pix = imgData.data;
 
-            for(let py = 0; py < _surfSZ; py++){
-              for(let px2 = 0; px2 < _surfSZ; px2++){
-                const dx = px2 - _surfCx, dy = py - _surfCy;
-                const distPx = Math.sqrt(dx*dx + dy*dy);
+            // Compute radial band bounds in surfOff pixels so ~85% of pixels outside
+            // the thin surface annulus skip Math.sqrt + Math.atan2 completely.
+            let _surfMinR = discR_px, _surfMaxR = discR_px + layerPx;
+            if(terrRes && terrRes.heights){
+              let _mnH = 0, _mxH = 0;
+              for(let _hi = 0; _hi < terrRes.heights.length; _hi++){
+                const _hh = terrRes.heights[_hi];
+                if(_hh < _mnH) _mnH = _hh;
+                if(_hh > _mxH) _mxH = _hh;
+              }
+              _surfMinR = discR_px * (1 + _mnH / radius_m);
+              _surfMaxR = discR_px * (1 + _mxH / radius_m) + layerPx;
+            }
+            const _dMin = Math.max(0, _surfMinR - 2);
+            const _dMax = _surfMaxR + 2;
+            const _dMin2 = _dMin * _dMin, _dMax2 = _dMax * _dMax;
+            const _pyMin = Math.max(0, Math.floor(_surfCy - _dMax));
+            const _pyMax = Math.min(_surfSZ - 1, Math.ceil(_surfCy + _dMax));
+            const _pxMin = Math.max(0, Math.floor(_surfCx - _dMax));
+            const _pxMax = Math.min(_surfSZ - 1, Math.ceil(_surfCx + _dMax));
+
+            for(let py = _pyMin; py <= _pyMax; py++){
+              const dy = py - _surfCy;
+              const dy2 = dy * dy;
+              for(let px2 = _pxMin; px2 <= _pxMax; px2++){
+                const dx = px2 - _surfCx;
+                const distSq = dx * dx + dy2;
+                if(distSq < _dMin2 || distSq > _dMax2) continue;
+                const distPx = Math.sqrt(distSq);
 
                 // Terrain radius at this angle (pixels)
                 const rawAngle = Math.atan2(-dy, dx); // trig angle, always 0..2π
                 const angle01  = ((rawAngle / (Math.PI*2)) + 1) % 1;
                 let surfR_px = discR_px;
                 if(terrRes && terrRes.heights){
-                  // interpolate height at this angle
-                  //
-                  // BUG (fixed): terrRes.heights may be ARC-CULLED — i.e. it only
-                  // covers a narrow visible slice [arcStart, arcEnd], not the full
-                  // 0..2π circle, whenever _arcInfo was passed non-null and non-
-                  // fullCircle to _getTerrainSamples above. angle01 is always a
-                  // full-circle 0..1 fraction though (rawAngle covers every pixel
-                  // around the centre). Indexing terrRes.heights directly by
-                  // angle01*hN silently wrapped that narrow arc's data across the
-                  // WHOLE circle — sampling essentially uncorrelated/averaged
-                  // points for almost every pixel, which is why real height
-                  // variation (small craters, Perlin hills) visually flattened
-                  // out once arc culling started actually returning a real arc
-                  // instead of always falling back to fullCircle.
                   const hN = terrRes.heights.length;
                   let hIdx;
                   if (terrRes.arcCulled) {
                     const TWO_PI = Math.PI * 2;
-                    // Map rawAngle into the SAME angle space arcStart/arcEnd were
-                    // computed in (see _computeVisibleArc / _getTerrainSamples),
-                    // unwrapping across the 0/2π boundary as needed.
                     let a = rawAngle;
                     while (a < terrRes.arcStart) a += TWO_PI;
                     while (a > terrRes.arcEnd) a -= TWO_PI;
                     if (a < terrRes.arcStart || a > terrRes.arcEnd) {
-                      // Genuinely outside the culled arc (shouldn't normally happen
-                      // for on-screen pixels, but guard anyway) — use bare disc
-                      // radius rather than an out-of-range/garbage sample.
                       surfR_px = discR_px;
                       hIdx = null;
                     } else {
@@ -2870,12 +2900,6 @@ function _drawViewportNow(){
             }
             sc.putImageData(imgData, 0, 0);
             drawViewport._surfCache[cKey] = surfOff;
-            // Bounded LRU-ish eviction — this cache previously had none at
-            // all, and now grows faster since the cache key includes arc
-            // position (a new entry per distinct settled viewing angle, not
-            // just once per body). Cap at 40 entries; each can be up to
-            // 1024×1024, so unbounded growth over a long panning session
-            // could otherwise leak real memory.
             drawViewport._surfCacheOrder.push(cKey);
             if (drawViewport._surfCacheOrder.length > 40) {
               const evict = drawViewport._surfCacheOrder.shift();
@@ -2883,13 +2907,11 @@ function _drawViewportNow(){
             }
           }
 
-          // Single drawImage — pixel loop already paints only in the surface layer band,
-          // so no clip path is needed. Just save/restore for globalAlpha and composite.
           ctx2.save();
           ctx2.globalAlpha *= surfFade;
           ctx2.globalCompositeOperation = 'multiply';
           ctx2.imageSmoothingEnabled = true;
-          ctx2.imageSmoothingQuality = _camSettled ? 'high' : 'low';
+          ctx2.imageSmoothingQuality = _zoomSettled ? 'high' : 'low';
           ctx2.drawImage(surfOff,
             sp.x - _surfCx, sp.y - _surfCy, _surfSZ, _surfSZ);
           ctx2.restore();
@@ -2989,15 +3011,7 @@ function _drawViewportNow(){
         const wtClipR = Math.max(r, physR_px);
         if(sp.x + wtClipR > 0 && sp.x - wtClipR < W && sp.y + wtClipR > 0 && sp.y - wtClipR < H){
           ctx2.save();
-          const _wtR2 = wtClipR * wtClipR;
-          const _wtCoversVP = wtClipR > diagPx * 0.5 &&
-            (sp.x*sp.x + sp.y*sp.y <= _wtR2) && ((W-sp.x)*(W-sp.x) + sp.y*sp.y <= _wtR2) &&
-            (sp.x*sp.x + (H-sp.y)*(H-sp.y) <= _wtR2) && ((W-sp.x)*(W-sp.x) + (H-sp.y)*(H-sp.y) <= _wtR2);
-          if(!_wtCoversVP){
-            ctx2.beginPath();
-            ctx2.arc(sp.x, sp.y, wtClipR, 0, Math.PI * 2);
-            ctx2.clip();
-          }
+          _clipCircleFast(ctx2, sp, wtClipR, W, H, diagPx);
           ctx2.globalAlpha *= waterAlpha;
           ctx2.translate(sp.x, sp.y);
           ctx2.rotate(wtRotRad);
@@ -3008,7 +3022,7 @@ function _drawViewportNow(){
     }
 
     // ── Terrain Texture C — tiled close-up detail overlay ──────────────────
-    if(envFlags.surface && b.data.TERRAIN_DATA){
+    if(envFlags.surface && b.data.TERRAIN_DATA && !_arcInfo?.offscreen){
       const TTD = b.data.TERRAIN_DATA.TERRAIN_TEXTURE_DATA;
       const tcName = TTD?.terrainTexture_C;
       const tcSize = TTD?.terrainTextureSize_C;
@@ -3027,7 +3041,7 @@ function _drawViewportNow(){
           ctx2.save();
           const _tccp = envFlags.heightmaps && physR_px > terrainDrawThreshold && _terrainClipPath(b, name, sp, Math.max(r, physR_px), bodyRadius_m * radiusMult, terrN, _arcInfo);
           if(_tccp){ _applyTerrainClip(ctx2, _tccp, sp, Math.max(r, physR_px)); }
-          else { ctx2.beginPath(); ctx2.arc(sp.x, sp.y, Math.max(r, physR_px), 0, Math.PI*2); ctx2.clip(); }
+          else { _clipCircleFast(ctx2, sp, Math.max(r, physR_px), W, H, diagPx); }
           ctx2.globalAlpha *= tcAlpha;
           ctx2.globalCompositeOperation = 'multiply';
           const _detailFracC = Math.max(0.05, _effectiveDetailFrac(name));
@@ -3121,7 +3135,7 @@ function _drawViewportNow(){
                 if(!drawViewport._cldDbg[name]){ drawViewport._cldDbg[name]=true; console.log(`[CLD] ${name}: R=${R_eff_px}, startH=${startH_m}, cloudH=${cloudH_m}, gradH=${gradH_cld}, numTiles=${numTiles}, cloudSizeY=${cloudSizeY.toFixed(3)}, cloudStartY=${cloudStartY_val.toFixed(3)} | PIXELS: physR_px=${physR_px.toFixed(2)}, atmoDisk_px=${atmoDisk_px.toFixed(2)}, outer/inner ratio=${(atmoDisk_px/physR_px).toFixed(4)} (theoretical (R+gradH)/R=${(atmoOuter_m/R_eff_px).toFixed(4)})`); }
 
                 const targetCldSZ = _surfaceSZ();
-                const cldSZ = _camSettled ? targetCldSZ : Math.min(512, targetCldSZ);
+                const cldSZ = _zoomSettled ? targetCldSZ : Math.min(512, targetCldSZ);
                 const cacheKey = 'cld9:' + CLD.texture
                                 + '|' + R_eff_px.toFixed(1)
                                 + '|' + gradH_cld.toFixed(1)
@@ -3236,7 +3250,7 @@ function _drawViewportNow(){
                   ctx2.save();
                   ctx2.globalAlpha *= baseAlpha;
                   ctx2.imageSmoothingEnabled = true;
-                  ctx2.imageSmoothingQuality = _camSettled ? 'high' : 'low';
+                  ctx2.imageSmoothingQuality = _zoomSettled ? 'high' : 'low';
                   ctx2.globalCompositeOperation = 'lighter';
                   ctx2.drawImage(wc,
                     (dstX - discL) * scaleC, (dstY - discT) * scaleC, dstW * scaleC, dstH * scaleC,
@@ -3303,13 +3317,7 @@ function _drawViewportNow(){
             ctx2.save();
             ctx2.globalAlpha = 1;
             ctx2.globalCompositeOperation = 'source-over';
-            const _fR2 = fogR_px * fogR_px;
-            const _fogCoversVP = fogR_px > diagPx * 0.5 &&
-              (sp.x*sp.x + sp.y*sp.y <= _fR2) && ((W-sp.x)*(W-sp.x) + sp.y*sp.y <= _fR2) &&
-              (sp.x*sp.x + (H-sp.y)*(H-sp.y) <= _fR2) && ((W-sp.x)*(W-sp.x) + (H-sp.y)*(H-sp.y) <= _fR2);
-            if(!_fogCoversVP){
-              ctx2.beginPath(); ctx2.arc(sp.x, sp.y, fogR_px, 0, Math.PI*2); ctx2.clip();
-            }
+            _clipCircleFast(ctx2, sp, fogR_px, W, H, diagPx);
             const scaleF = fogCanvas.width / fullD;
             ctx2.drawImage(fogCanvas,
               (dstX - discL) * scaleF, (dstY - discT) * scaleF, dstW * scaleF, dstH * scaleF,
@@ -3318,6 +3326,8 @@ function _drawViewportNow(){
           }
         }
       }
+    }
+    }); // end _runDepth(0, _baseOrder + 5) body surface/terrain/water/clouds/fog pass
     }
 
     // ── Front Clouds overlay (FRONT_CLOUDS_DATA) ──
@@ -3351,8 +3361,9 @@ function _drawViewportNow(){
             : 0.08;
 
           const _fcTexNeeded = fcR_px * 2;
-          const _fcMaxSZ = _camSettled ? 2048 : 1024;
-          let fcTexSZ = _camSettled ? _surfaceSZ() : Math.min(512, _surfaceSZ());
+          const _fcSrcMax = Math.max(fcImg.naturalWidth, fcImg.naturalHeight) * fcCutClamped;
+          const _fcMaxSZ = (_zoomSettled && _fcTexNeeded > 1024 && _fcSrcMax > 640) ? 2048 : 1024;
+          let fcTexSZ = _zoomSettled ? _surfaceSZ() : Math.min(512, _surfaceSZ());
           while (fcTexSZ < _fcTexNeeded && fcTexSZ < _fcMaxSZ) fcTexSZ *= 2;
           const fcTexCacheKey = 'fctex:' + fcTex + '|' + fcCutClamped.toFixed(3) + '|' + fcTexSZ + '|' + (FCD.sharpenAlpha ? 1 : 0);
           if(!drawViewport._fcTexCache) drawViewport._fcTexCache = {};
@@ -3386,8 +3397,6 @@ function _drawViewportNow(){
           const AA_MARGIN = 1;
           const fadeOuterR = Math.max(0, scr - AA_MARGIN);
 
-          // Cache the masked & edge-faded composite across frames so pan/zoom doesn't
-          // rebuild and erase 2048x2048 scratch canvases every frame.
           if(!drawViewport._fcCompCache) drawViewport._fcCompCache = {};
           const fcCompKey = fcTexCacheKey + '|' + fadeZoneQ;
           let fcCompCanvas = _objCacheGet(drawViewport._fcCompCache, fcCompKey);
@@ -3408,7 +3417,14 @@ function _drawViewportNow(){
               fadeGrad.addColorStop(0, 'rgba(0,0,0,0)');
               fadeGrad.addColorStop(1, 'rgba(0,0,0,1)');
               sCtx.fillStyle = fadeGrad;
-              sCtx.fillRect(0, 0, fcTexSZ, fcTexSZ);
+              if(innerEraseR > 1){
+                sCtx.beginPath();
+                sCtx.rect(0, 0, fcTexSZ, fcTexSZ);
+                sCtx.arc(scx, scy, innerEraseR, 0, Math.PI * 2, true);
+                sCtx.fill('evenodd');
+              } else {
+                sCtx.fillRect(0, 0, fcTexSZ, fcTexSZ);
+              }
               sCtx.restore();
             }
             _objCacheSet(drawViewport._fcCompCache, fcCompKey, fcCompCanvas, 40);
@@ -3436,7 +3452,7 @@ function _drawViewportNow(){
             }
           }
 
-          _fcDeferred.push({
+          const _fcEntry = {
             z: (typeof FCD.positionZ === 'number') ? FCD.positionZ : 0,
             scratch: fcCompCanvas,
             x: sp.x - fcR_px,
@@ -3448,7 +3464,31 @@ function _drawViewportNow(){
             _dbgFcR_px: fcR_px, _dbgScr: scr,
             _dbgFadeOuterR: fadeOuterR, _dbgFadeZoneSc: fadeZoneQ,
             _dbgAaMargin: AA_MARGIN, _dbgFcTexSZ: fcTexSZ
-          });
+          };
+          if(FC_DEBUG) _fcDebugItems.push(_fcEntry);
+          if(_depthQueue){
+            _runDepth(_fcEntry.z, _baseOrder + 6, () => {
+              const dstX = Math.max(0, _fcEntry.x);
+              const dstY = Math.max(0, _fcEntry.y);
+              const dstW = Math.min(W, _fcEntry.x + _fcEntry.size) - dstX;
+              const dstH = Math.min(H, _fcEntry.y + _fcEntry.size) - dstY;
+              if(dstW <= 0 || dstH <= 0) return;
+              const texW = _fcEntry.scratch.width;
+              if(!texW) return;
+              const s = texW / _fcEntry.size;
+              const srcX = (dstX - _fcEntry.x) * s;
+              const srcY = (dstY - _fcEntry.y) * s;
+              const srcW = dstW * s;
+              const srcH = dstH * s;
+              if(srcW <= 0 || srcH <= 0) return;
+              ctx2.globalAlpha *= _fcEntry.alpha;
+              ctx2.imageSmoothingEnabled = true;
+              ctx2.imageSmoothingQuality = _zoomSettled ? 'high' : 'low';
+              ctx2.drawImage(_fcEntry.scratch, srcX, srcY, srcW, srcH, dstX, dstY, dstW, dstH);
+            });
+          } else {
+            _fcDeferred.push(_fcEntry);
+          }
         }
       }
     }
@@ -3459,7 +3499,7 @@ function _drawViewportNow(){
     const _terrRadius_m = bodyRadius_m * radiusMult;
     function _surfaceRpx(rad) {
       if(_terrRes360 === undefined){
-        _terrRes360 = (envFlags.heightmaps && b.data.TERRAIN_DATA && physR_px > terrainDrawThreshold)
+        _terrRes360 = (envFlags.heightmaps && _effectiveHasTerrain && physR_px > terrainDrawThreshold)
           ? _getTerrainSamples(name, b, _terrRadius_m, 360, null)
           : null;
       }
@@ -3469,42 +3509,53 @@ function _drawViewportNow(){
         const h = _terrRes360.heights[idx] || 0;
         return Math.max(r, physR_px * (1 + h / _terrRadius_m));
       }
+      if(_accurateDepthMode && (_gradOnly || _isVfxZero) && _atmoOuterPx > r){
+        return Math.min(_atmoOuterPx, diagPx * 0.45);
+      }
       return r;
     }
 
-    // ── Selection ring — traces the actual terrain surface ──
-    if(selectedBody === name){
-      const RING_GAP = 6;
-      const ringSteps = 128;
-      ctx2.beginPath();
-      for(let _si = 0; _si <= ringSteps; _si++){
-        const rad = (_si / ringSteps) * Math.PI * 2;
-        const rPx = _surfaceRpx(rad) + RING_GAP;
-        const px = sp.x + rPx * Math.cos(rad);
-        const py = sp.y - rPx * Math.sin(rad);
-        _si === 0 ? ctx2.moveTo(px, py) : ctx2.lineTo(px, py);
-      }
-      ctx2.closePath();
-      ctx2.strokeStyle='rgba(80,180,255,0.75)'; ctx2.lineWidth=1.5;
-      ctx2.setLineDash([4,4]); ctx2.stroke(); ctx2.setLineDash([]);
-    }
-    // ── Group-select ring — orange, slightly larger ──
-    if(typeof groupSelectMode !== 'undefined' && groupSelectMode &&
-       typeof groupSelected !== 'undefined' && groupSelected.has(name)){
-      const GS_GAP = selectedBody === name ? 10 : 6;
-      const ringSteps2 = 128;
-      ctx2.beginPath();
-      for(let _si = 0; _si <= ringSteps2; _si++){
-        const rad = (_si / ringSteps2) * Math.PI * 2;
-        const rPx = _surfaceRpx(rad) + GS_GAP;
-        const px = sp.x + rPx * Math.cos(rad);
-        const py = sp.y - rPx * Math.sin(rad);
-        _si === 0 ? ctx2.moveTo(px, py) : ctx2.lineTo(px, py);
-      }
-      ctx2.closePath();
-      ctx2.strokeStyle = 'rgba(255,155,40,0.9)';
-      ctx2.lineWidth = 2;
-      ctx2.setLineDash([4,4]); ctx2.stroke(); ctx2.setLineDash([]);
+    // ── Selection ring + Group-select ring ──
+    const _hasSelRing = selectedBody === name;
+    const _hasGrpRing = typeof groupSelectMode !== 'undefined' && groupSelectMode &&
+                        typeof groupSelected !== 'undefined' && groupSelected.has(name);
+    if(_hasSelRing || _hasGrpRing){
+      _emitOverlay(() => {
+        ctx2.save();
+        ctx2.globalAlpha = bodyFadeA;
+        if(_hasSelRing){
+          const RING_GAP = 6;
+          const ringSteps = 128;
+          ctx2.beginPath();
+          for(let _si = 0; _si <= ringSteps; _si++){
+            const rad = (_si / ringSteps) * Math.PI * 2;
+            const rPx = _surfaceRpx(rad) + RING_GAP;
+            const px = sp.x + rPx * Math.cos(rad);
+            const py = sp.y - rPx * Math.sin(rad);
+            _si === 0 ? ctx2.moveTo(px, py) : ctx2.lineTo(px, py);
+          }
+          ctx2.closePath();
+          ctx2.strokeStyle='rgba(80,180,255,0.75)'; ctx2.lineWidth=1.5;
+          ctx2.setLineDash([4,4]); ctx2.stroke(); ctx2.setLineDash([]);
+        }
+        if(_hasGrpRing){
+          const GS_GAP = _hasSelRing ? 10 : 6;
+          const ringSteps2 = 128;
+          ctx2.beginPath();
+          for(let _si = 0; _si <= ringSteps2; _si++){
+            const rad = (_si / ringSteps2) * Math.PI * 2;
+            const rPx = _surfaceRpx(rad) + GS_GAP;
+            const px = sp.x + rPx * Math.cos(rad);
+            const py = sp.y - rPx * Math.sin(rad);
+            _si === 0 ? ctx2.moveTo(px, py) : ctx2.lineTo(px, py);
+          }
+          ctx2.closePath();
+          ctx2.strokeStyle = 'rgba(255,155,40,0.9)';
+          ctx2.lineWidth = 2;
+          ctx2.setLineDash([4,4]); ctx2.stroke(); ctx2.setLineDash([]);
+        }
+        ctx2.restore();
+      });
     }
 
     } finally {
@@ -3512,205 +3563,173 @@ function _drawViewportNow(){
     }
 
     // ── Label — fades out earlier than the body ──
-    // In large scenes, thin labels that would land in an already-claimed screen
-    // cell. The selected body's label is always drawn.
     let _labelOk = true;
     if(_fastMode && selectedBody !== name){
       const _gk2 = Math.floor(sp.x / _LABEL_CELL_W) * 100003 + Math.floor(sp.y / _LABEL_CELL_H);
       if(_labelGrid.has(_gk2)) _labelOk = false; else _labelGrid.add(_gk2);
     }
     if(labelFadeA > 0.01 && _labelOk){
-      const fontSize = Math.round(9 * iconScale);
-      ctx2.globalAlpha = labelFadeA;
-      ctx2.font = `${fontSize}px "JetBrains Mono",monospace`;
-      ctx2.textAlign = 'center';
-      const displayName = (selectedBody===name && drawViewport._pendingName) ? drawViewport._pendingName : name;
-      // Sample terrain at bottom of planet (trig 3π/2 = canvas straight-down)
-      // so the label always sits below the actual surface, not buried in terrain.
-      const bottomRpx = _surfaceRpx(Math.PI * 1.5);
-      const labelY = sp.y + bottomRpx + fontSize + 2;
-      // Dark shadow for readability against any background
-      ctx2.fillStyle = 'rgba(0,0,0,0.65)';
-      ctx2.fillText(displayName, sp.x+1, labelY + 1);
-      ctx2.fillStyle = selectedBody===name ? 'rgba(180,230,255,0.98)' : 'rgba(160,210,255,0.85)';
-      ctx2.fillText(displayName, sp.x, labelY);
-      ctx2.globalAlpha = 1;
+      _emitOverlay(() => {
+        const fontSize = Math.round(9 * iconScale);
+        ctx2.globalAlpha = labelFadeA;
+        ctx2.font = `${fontSize}px "JetBrains Mono",monospace`;
+        ctx2.textAlign = 'center';
+        const displayName = (selectedBody===name && drawViewport._pendingName) ? drawViewport._pendingName : name;
+        const bottomRpx = _surfaceRpx(Math.PI * 1.5);
+        const labelY = sp.y + bottomRpx + fontSize + 2;
+        ctx2.fillStyle = 'rgba(0,0,0,0.65)';
+        ctx2.fillText(displayName, sp.x+1, labelY + 1);
+        ctx2.fillStyle = selectedBody===name ? 'rgba(180,230,255,0.98)' : 'rgba(160,210,255,0.85)';
+        ctx2.fillText(displayName, sp.x, labelY);
+        ctx2.globalAlpha = 1;
+      });
     }
 
-    // ── Landmarks — show midpoint dot+label always when zoomed close enough (physR_px > 40),
-    //              AND show full arc extent in neon when "SHOW ON PLANET" is checked ──
+    // ── Landmarks ──
     const lms = b.data.LANDMARKS;
     if(lms && lms.length && physR_px > 40){
       const lmAlpha = Math.min(1, (physR_px - 40) / 60);
-      // Neon palette — one colour per landmark index, cycles if more than 6
       const NEON_COLORS = [
-        '#00ffff',   // cyan
-        '#ff00ff',   // magenta
-        '#00ff44',   // green
-        '#ffee00',   // yellow
-        '#ff6600',   // orange
-        '#aa00ff',   // violet
+        '#00ffff',
+        '#ff00ff',
+        '#00ff44',
+        '#ffee00',
+        '#ff6600',
+        '#aa00ff',
       ];
       const showLmArcs = document.getElementById('lm-show')?.checked && selectedBody === name;
 
-      // ── Terrain height lookup for landmark placement ──────────────────────
-      // Fetch the N=360 full-circle sample (always cached; non-blocking).
-      // When heightmaps are enabled and terrain exists, use actual surface radius
-      // so landmark dots/arcs sit on the terrain surface rather than on the bare disc.
-      const _lmTerrRes = envFlags.heightmaps && b.data.TERRAIN_DATA
-        ? _getTerrainSamples(name, b, bodyRadius_m * radiusMult, 360, null)
-        : null;
-      const _lmRadius_m = bodyRadius_m * radiusMult;
+      _emitOverlay(() => {
+        const _lmTerrRes = envFlags.heightmaps && _effectiveHasTerrain
+          ? _getTerrainSamples(name, b, bodyRadius_m * radiusMult, 360, null)
+          : null;
+        const _lmRadius_m = bodyRadius_m * radiusMult;
 
-      // Given a SFS angle in degrees → screen-space {x,y} on the terrain surface.
-      // SFS convention: 0°=right, 90°=top.
-      // Canvas convention: angle 0=right, positive=CW (y-down).
-      // So canvas_rad = deg * PI/180, and we use cos(rad) for x, -sin(rad) for y
-      // (because SFS +angle is CCW = canvas -y direction).
-      function _lmSurfaceXY(deg) {
-        const rad = deg * Math.PI / 180;  // trig angle (CCW)
-        let rPx = physR_px;
-        if(_lmTerrRes) {
-          // Find nearest sample index for this angle
-          const normAng = ((rad % (Math.PI*2)) + Math.PI*2) % (Math.PI*2);
-          const idx = Math.round(normAng / (Math.PI*2) * _lmTerrRes.N) % _lmTerrRes.N;
-          const h = _lmTerrRes.heights[idx] || 0;
-          rPx = physR_px * (1 + h / _lmRadius_m);
+        function _lmSurfaceXY(deg) {
+          const rad = deg * Math.PI / 180;
+          let rPx = physR_px;
+          if(_lmTerrRes) {
+            const normAng = ((rad % (Math.PI*2)) + Math.PI*2) % (Math.PI*2);
+            const idx = Math.round(normAng / (Math.PI*2) * _lmTerrRes.N) % _lmTerrRes.N;
+            const h = _lmTerrRes.heights[idx] || 0;
+            rPx = physR_px * (1 + h / _lmRadius_m);
+          }
+          return { x: sp.x + rPx * Math.cos(rad), y: sp.y - rPx * Math.sin(rad), rPx };
         }
-        return { x: sp.x + rPx * Math.cos(rad), y: sp.y - rPx * Math.sin(rad), rPx };
-      }
 
-      // Match the game's Math_Utility formulas exactly (see LandmarkData.cs):
-      //   AngularWidth = NormalizeAngleDegrees(endAngle - startAngle)      -> (-180, 180]
-      //   Center       = NormalizePositiveAngleDegrees(startAngle + AngularWidth/2) -> [0, 360)
-      // A naive (start+end)/2 + min/max breaks for arcs that cross the 0°/360° wrap
-      // (e.g. startAngle:353, endAngle:13), which is exactly what Utopia Planitia does.
-      function _lmNormAngleDeg(a){ while(a>180) a-=360; while(a<=-180) a+=360; return a; }
-      function _lmNormPosAngleDeg(a){ while(a>360) a-=360; while(a<0) a+=360; return a; }
+        function _lmNormAngleDeg(a){ while(a>180) a-=360; while(a<=-180) a+=360; return a; }
+        function _lmNormPosAngleDeg(a){ while(a>360) a-=360; while(a<0) a+=360; return a; }
 
-      lms.forEach((lm, lmIdx) => {
-        if(!lm.name) return;
-        const neon = NEON_COLORS[lmIdx % NEON_COLORS.length];
-        const lmWidth  = _lmNormAngleDeg(lm.endAngle - lm.startAngle) || 0;
-        const midDeg   = _lmNormPosAngleDeg(lm.startAngle + lmWidth / 2);
-        const { x: lx, y: ly } = _lmSurfaceXY(midDeg);
+        lms.forEach((lm, lmIdx) => {
+          if(!lm.name) return;
+          const neon = NEON_COLORS[lmIdx % NEON_COLORS.length];
+          const lmWidth  = _lmNormAngleDeg(lm.endAngle - lm.startAngle) || 0;
+          const midDeg   = _lmNormPosAngleDeg(lm.startAngle + lmWidth / 2);
+          const { x: lx, y: ly } = _lmSurfaceXY(midDeg);
 
-        // ── Full arc extent (neon glow) — follows terrain surface ──
-        if(showLmArcs){
-          // Build a polyline along the terrain surface between startAngle and endAngle,
-          // walking in the direction given by the normalized width (handles wraparound).
-          // Step every 1° so the arc hugs the terrain bumps.
-          const angStart = lm.startAngle;
-          const angSpan  = lmWidth; // signed: positive = CCW, negative = CW
-          const arcSteps = Math.max(2, Math.ceil(Math.abs(angSpan)));
+          if(showLmArcs){
+            const angStart = lm.startAngle;
+            const angSpan  = lmWidth;
+            const arcSteps = Math.max(2, Math.ceil(Math.abs(angSpan)));
 
-          // Helper: build Path2D polyline along terrain surface for this arc
-          function _buildLmArcPath(offset_px) {
-            const p = new Path2D();
-            for(let si = 0; si <= arcSteps; si++){
-              const deg = angStart + (si / arcSteps) * angSpan;
-              const rad = deg * Math.PI / 180;
-              let rPx = physR_px;
-              if(_lmTerrRes){
-                const normAng = ((rad % (Math.PI*2)) + Math.PI*2) % (Math.PI*2);
-                const idx = Math.round(normAng / (Math.PI*2) * _lmTerrRes.N) % _lmTerrRes.N;
-                const h = _lmTerrRes.heights[idx] || 0;
-                rPx = physR_px * (1 + h / _lmRadius_m);
+            function _buildLmArcPath(offset_px) {
+              const p = new Path2D();
+              for(let si = 0; si <= arcSteps; si++){
+                const deg = angStart + (si / arcSteps) * angSpan;
+                const rad = deg * Math.PI / 180;
+                let rPx = physR_px;
+                if(_lmTerrRes){
+                  const normAng = ((rad % (Math.PI*2)) + Math.PI*2) % (Math.PI*2);
+                  const idx = Math.round(normAng / (Math.PI*2) * _lmTerrRes.N) % _lmTerrRes.N;
+                  const h = _lmTerrRes.heights[idx] || 0;
+                  rPx = physR_px * (1 + h / _lmRadius_m);
+                }
+                rPx += offset_px;
+                const px = sp.x + rPx * Math.cos(rad);
+                const py = sp.y - rPx * Math.sin(rad);
+                si === 0 ? p.moveTo(px, py) : p.lineTo(px, py);
               }
-              rPx += offset_px;
-              const px = sp.x + rPx * Math.cos(rad);
-              const py = sp.y - rPx * Math.sin(rad);
-              si === 0 ? p.moveTo(px, py) : p.lineTo(px, py);
+              return p;
             }
-            return p;
+
+            ctx2.save();
+            ctx2.globalAlpha = lmAlpha * 0.45;
+            ctx2.strokeStyle = neon;
+            ctx2.lineWidth = 10;
+            ctx2.lineCap = 'round';
+            ctx2.shadowColor = neon;
+            ctx2.shadowBlur = 14;
+            ctx2.stroke(_buildLmArcPath(5));
+            ctx2.restore();
+
+            ctx2.save();
+            ctx2.globalAlpha = lmAlpha * 0.9;
+            ctx2.strokeStyle = neon;
+            ctx2.lineWidth = 3;
+            ctx2.lineCap = 'round';
+            ctx2.shadowColor = neon;
+            ctx2.shadowBlur = 8;
+            ctx2.stroke(_buildLmArcPath(5));
+            ctx2.restore();
           }
 
-          // Outer glow pass
           ctx2.save();
-          ctx2.globalAlpha = lmAlpha * 0.45;
-          ctx2.strokeStyle = neon;
-          ctx2.lineWidth = 10;
-          ctx2.lineCap = 'round';
-          ctx2.shadowColor = neon;
-          ctx2.shadowBlur = 14;
-          ctx2.stroke(_buildLmArcPath(5));
+          ctx2.globalAlpha = lmAlpha;
+          ctx2.beginPath(); ctx2.arc(lx, ly, 3.5, 0, Math.PI*2);
+          ctx2.fillStyle = showLmArcs ? neon : 'rgba(255,255,255,0.95)';
+          if(showLmArcs){
+            ctx2.shadowColor = neon;
+            ctx2.shadowBlur = 8;
+          }
+          ctx2.fill();
+
+          ctx2.font = 'bold 12px "JetBrains Mono",monospace';
+          ctx2.fillStyle = showLmArcs ? neon : 'rgba(255,255,255,0.95)';
+          ctx2.textAlign = 'center';
+          ctx2.shadowColor = showLmArcs ? neon : 'rgba(0,0,0,0.85)';
+          ctx2.shadowBlur = showLmArcs ? 8 : 4;
+          ctx2.fillText(lm.name, lx, ly - 10);
           ctx2.restore();
-
-          // Solid neon arc
-          ctx2.save();
-          ctx2.globalAlpha = lmAlpha * 0.9;
-          ctx2.strokeStyle = neon;
-          ctx2.lineWidth = 3;
-          ctx2.lineCap = 'round';
-          ctx2.shadowColor = neon;
-          ctx2.shadowBlur = 8;
-          ctx2.stroke(_buildLmArcPath(5));
-          ctx2.restore();
-        }
-
-        // ── Midpoint dot ──
-        ctx2.save();
-        ctx2.globalAlpha = lmAlpha;
-        ctx2.beginPath(); ctx2.arc(lx, ly, 3.5, 0, Math.PI*2);
-        ctx2.fillStyle = showLmArcs ? neon : 'rgba(255,255,255,0.95)';
-        if(showLmArcs){
-          ctx2.shadowColor = neon;
-          ctx2.shadowBlur = 8;
-        }
-        ctx2.fill();
-
-        // ── Label ──
-        ctx2.font = 'bold 12px "JetBrains Mono",monospace';
-        ctx2.fillStyle = showLmArcs ? neon : 'rgba(255,255,255,0.95)';
-        ctx2.textAlign = 'center';
-        ctx2.shadowColor = showLmArcs ? neon : 'rgba(0,0,0,0.85)';
-        ctx2.shadowBlur = showLmArcs ? 8 : 4;
-        ctx2.fillText(lm.name, lx, ly - 10);
-        ctx2.restore();
+        });
+        ctx2.globalAlpha = 1;
       });
-      ctx2.globalAlpha = 1;
     }
 
     // ── Flat Zones — draw arc on circumference when checkbox is on ──
     const showFZ = document.getElementById('fz-show')?.checked && selectedBody === name;
     if(showFZ && r > 8){
-      // Read live from DOM so slider/input changes update immediately without Apply
       const liveFzs = collectFlatZones();
       const fzs = liveFzs.length ? liveFzs : (b.data.TERRAIN_DATA?.flatZones || []);
       if(fzs && fzs.length){
-        fzs.forEach(fz => {
-          // fz.angle is centre in radians, fz.width is half-width in metres
-          // Convert to angular half-width: width / radius (in rad)
-          const bodyR = (b.data.BASE_DATA||{}).radius || 1;
-          const centre = fz.angle || 0; // radians, SFS coord (0=right,PI/2=top)
-          const halfW  = (fz.width || 0) / bodyR; // radians
-          // SFS to canvas: canvas_ang = -sfs_rad
-          const cStart = -(centre + halfW);
-          const cEnd   = -(centre - halfW);
-          // Outer glow pass
-          ctx2.beginPath();
-          ctx2.arc(sp.x, sp.y, r + 4, cStart, cEnd);
-          ctx2.strokeStyle = 'rgba(80,255,160,0.25)';
-          ctx2.lineWidth = 7;
-          ctx2.lineCap = 'round';
-          ctx2.stroke();
-          // Solid arc
-          ctx2.beginPath();
-          ctx2.arc(sp.x, sp.y, r + 4, cStart, cEnd);
-          ctx2.strokeStyle = 'rgba(120,255,180,1.0)';
-          ctx2.lineWidth = 3;
-          ctx2.lineCap = 'round';
-          ctx2.stroke();
-          // Tick spike at centre
-          const cx2 = sp.x + (r+2) * Math.cos(-centre);
-          const cy2 = sp.y + (r+2) * Math.sin(-centre);
-          const ox = sp.x + (r+14) * Math.cos(-centre);
-          const oy = sp.y + (r+14) * Math.sin(-centre);
-          ctx2.beginPath(); ctx2.moveTo(cx2, cy2); ctx2.lineTo(ox, oy);
-          ctx2.strokeStyle = 'rgba(120,255,180,0.9)';
-          ctx2.lineWidth = 2; ctx2.stroke();
+        _emitOverlay(() => {
+          fzs.forEach(fz => {
+            const bodyR = (b.data.BASE_DATA||{}).radius || 1;
+            const centre = fz.angle || 0;
+            const halfW  = (fz.width || 0) / bodyR;
+            const cStart = -(centre + halfW);
+            const cEnd   = -(centre - halfW);
+            ctx2.beginPath();
+            ctx2.arc(sp.x, sp.y, r + 4, cStart, cEnd);
+            ctx2.strokeStyle = 'rgba(80,255,160,0.25)';
+            ctx2.lineWidth = 7;
+            ctx2.lineCap = 'round';
+            ctx2.stroke();
+            ctx2.beginPath();
+            ctx2.arc(sp.x, sp.y, r + 4, cStart, cEnd);
+            ctx2.strokeStyle = 'rgba(120,255,180,1.0)';
+            ctx2.lineWidth = 3;
+            ctx2.lineCap = 'round';
+            ctx2.stroke();
+            const cx2 = sp.x + (r+2) * Math.cos(-centre);
+            const cy2 = sp.y + (r+2) * Math.sin(-centre);
+            const ox = sp.x + (r+14) * Math.cos(-centre);
+            const oy = sp.y + (r+14) * Math.sin(-centre);
+            ctx2.beginPath(); ctx2.moveTo(cx2, cy2); ctx2.lineTo(ox, oy);
+            ctx2.strokeStyle = 'rgba(120,255,180,0.9)';
+            ctx2.lineWidth = 2; ctx2.stroke();
+          });
+          ctx2.lineCap = 'butt';
         });
-        ctx2.lineCap = 'butt';
       }
     }
     } catch(e) {
@@ -3721,63 +3740,70 @@ function _drawViewportNow(){
     }
   });
 
-  // ── Deferred front-cloud pass — globally Z-sorted across ALL bodies ──
-  _fcDeferred
-    .sort((a, b) => b.z - a.z)
-    .forEach(entry => {
+  if(_depthQueue){
+    // ── Accurate Depth Mode: global Z-sorted render across all bodies & layers ──
+    _depthQueue.sort((a, b) => (b.z - a.z) || (a.order - b.order));
+    for(let _di = 0; _di < _depthQueue.length; _di++){
       try {
-        if(!entry.scratch || !Number.isFinite(entry.x) || !Number.isFinite(entry.y) || !Number.isFinite(entry.size) || entry.size <= 0) return;
-        const dstX = Math.max(0, entry.x);
-        const dstY = Math.max(0, entry.y);
-        const dstW = Math.min(W, entry.x + entry.size) - dstX;
-        const dstH = Math.min(H, entry.y + entry.size) - dstY;
-        if(dstW <= 0 || dstH <= 0) return;
-        const texW = entry.scratch.width;
-        if(!texW) return;
-        const s = texW / entry.size;
-        const srcX = (dstX - entry.x) * s;
-        const srcY = (dstY - entry.y) * s;
-        const srcW = dstW * s;
-        const srcH = dstH * s;
-        if(srcW <= 0 || srcH <= 0) return;
-        ctx2.save();
-        ctx2.globalAlpha = entry.alpha;
-        ctx2.imageSmoothingEnabled = true;
-        ctx2.imageSmoothingQuality = _camSettled ? 'high' : 'low';
-        ctx2.drawImage(entry.scratch, srcX, srcY, srcW, srcH, dstX, dstY, dstW, dstH);
-        ctx2.restore();
+        _depthQueue[_di].fn();
       } catch(e) {
-        if(!_sfsDbgLogged['fc_err_'+(entry._dbgName||'')]){
-          _sfsDbgLogged['fc_err_'+(entry._dbgName||'')] = true;
-          console.error('[SFS|DRAW] Error compositing deferred front-clouds: '+e.message, e);
+        console.error('[SFS|DEPTH] Error in depth pass:', e);
+      }
+    }
+    if(_overlayQueue){
+      for(let _oi = 0; _oi < _overlayQueue.length; _oi++){
+        try {
+          _overlayQueue[_oi]();
+        } catch(e) {
+          console.error('[SFS|OVERLAY] Error in overlay pass:', e);
         }
       }
-    });
+    }
+  } else {
+    // ── Deferred front-cloud pass — globally Z-sorted across ALL bodies ──
+    _fcDeferred
+      .sort((a, b) => b.z - a.z)
+      .forEach(entry => {
+        try {
+          if(!entry.scratch || !Number.isFinite(entry.x) || !Number.isFinite(entry.y) || !Number.isFinite(entry.size) || entry.size <= 0) return;
+          const dstX = Math.max(0, entry.x);
+          const dstY = Math.max(0, entry.y);
+          const dstW = Math.min(W, entry.x + entry.size) - dstX;
+          const dstH = Math.min(H, entry.y + entry.size) - dstY;
+          if(dstW <= 0 || dstH <= 0) return;
+          const texW = entry.scratch.width;
+          if(!texW) return;
+          const s = texW / entry.size;
+          const srcX = (dstX - entry.x) * s;
+          const srcY = (dstY - entry.y) * s;
+          const srcW = dstW * s;
+          const srcH = dstH * s;
+          if(srcW <= 0 || srcH <= 0) return;
+          ctx2.save();
+          ctx2.globalAlpha = entry.alpha;
+          ctx2.imageSmoothingEnabled = true;
+          ctx2.imageSmoothingQuality = _zoomSettled ? 'high' : 'low';
+          ctx2.drawImage(entry.scratch, srcX, srcY, srcW, srcH, dstX, dstY, dstW, dstH);
+          ctx2.restore();
+        } catch(e) {
+          if(!_sfsDbgLogged['fc_err_'+(entry._dbgName||'')]){
+            _sfsDbgLogged['fc_err_'+(entry._dbgName||'')] = true;
+            console.error('[SFS|DRAW] Error compositing deferred front-clouds: '+e.message, e);
+          }
+        }
+      });
+  }
 
   // ── Front-cloud debug overlay ──
-  // Draws three rings per layer directly on the main canvas, in SCREEN space,
-  // using the exact same scratch→screen scale factor the real blit uses:
-  //   RED    = fcR_px, the intended outer disc edge (== scratch clip radius scr)
-  //   ORANGE = fadeOuterR mapped to screen — where the erase gradient reaches
-  //            alpha=1 (full erase). If the visible artifact ring sits at/near
-  //            this exact radius, the erase math isn't fully zeroing the AA rim.
-  //   CYAN   = fade-start radius mapped to screen — where the fade begins.
-  // If the artifact sits OUTSIDE the red ring, it isn't coming from this scratch
-  // canvas at all (rules out this whole code path). If it sits exactly ON the
-  // red/orange ring, it's the clip/erase boundary leaking through the final
-  // scaled drawImage. Also draws an unscaled 1:1 thumbnail of each scratch
-  // canvas (the raw mask BEFORE the scaled blit) in the top-left corner —
-  // if the ring is visible in the thumbnail, it's baked into the mask itself;
-  // if the thumbnail edge looks clean but the on-screen disc still shows a
-  // ring, the artifact is introduced by drawImage's scaling/resampling.
-  if(FC_DEBUG && _fcDeferred.length){
+  const _dbgFcList = _fcDebugItems.length ? _fcDebugItems : _fcDeferred;
+  if(FC_DEBUG && _dbgFcList.length){
     ctx2.save();
-    _fcDeferred.forEach(entry => {
+    _dbgFcList.forEach(entry => {
       if(entry._dbgFcR_px == null) return;
       const scaleFactor = entry._dbgScr > 0 ? (entry._dbgFcR_px / entry._dbgScr) : 0;
-      const rOuter = entry._dbgFcR_px;                                   // red
-      const rFadeOuter = entry._dbgFadeOuterR * scaleFactor;             // orange
-      const rFadeStart = (entry._dbgFadeOuterR - entry._dbgFadeZoneSc) * scaleFactor; // cyan
+      const rOuter = entry._dbgFcR_px;
+      const rFadeOuter = entry._dbgFadeOuterR * scaleFactor;
+      const rFadeStart = (entry._dbgFadeOuterR - entry._dbgFadeZoneSc) * scaleFactor;
 
       const ring = (radius, color) => {
         ctx2.beginPath();
@@ -3800,15 +3826,10 @@ function _drawViewportNow(){
       );
     });
 
-    // Unscaled raw-mask thumbnails, stacked top-left, capped at 160px so large
-    // scratch canvases (up to 2048) don't blow past the visible area — this
-    // thumbnail blit is itself a SEPARATE scale step from the real one, so
-    // don't read the on-screen thumbnail edge as identical to the real edge;
-    // it only tells you whether the ring exists in the mask's raw pixels at all.
     const THUMB = 160;
     let ty = 8;
     const seenScratch = new Set();
-    _fcDeferred.forEach(entry => {
+    _dbgFcList.forEach(entry => {
       if(!entry.scratch || seenScratch.has(entry.scratch)) return;
       seenScratch.add(entry.scratch);
       ctx2.save();
@@ -3826,13 +3847,6 @@ function _drawViewportNow(){
     });
     ctx2.restore();
   }
-
-  bodyScreenPos = {};
-  names.forEach(name => {
-    const wp = bodyWorldPos[name] || {x:0, y:0};
-    const sp = worldToScreen(wp.x, wp.y);
-    bodyScreenPos[name] = sp; // always store for hit-test
-  });
 
   // ── Post-processing: find the relevant body's PP key once ──
   // Prefer system center PP keys; fall back to any body that has keys.
@@ -3910,6 +3924,7 @@ function _drawViewportNow(){
     names.forEach(name => {
       const b = bodies[name];
       if(b.isCenter || !b.data.ORBIT_DATA) return;
+      if(!bodyVisible[name] && selectedBody !== name) return;
 
       const soiR_m = computeSOI_m(name);
       if(!soiR_m || soiR_m <= 0) return;
@@ -4492,33 +4507,25 @@ function _applyWaterDepression(heights, angles_rad, maskPixels, maskSZ, oceanDep
 // space, so no wrapping is needed or correct here.
 function _applyFlatZones(heights, angles_rad, flatZones, radius_m, depressions) {
   if (!flatZones || !flatZones.length) return;
+  const TWO_PI = Math.PI * 2;
   for (const fz of flatZones) {
     // Game: num2 = (width + transition) / radius / 2
     const halfFull  = (fz.width + fz.transition) / radius_m / 2;  // outer half-angle (rad)
     const halfInner = fz.width / radius_m / 2;                     // inner half-angle (rad)
     const angleCenter = fz.angle; // radians — stored directly from JSON
-    const zoneMin = angleCenter - halfFull;   // num3
-    const zoneMax = angleCenter + halfFull;   // num4
-    const innerMin = angleCenter - halfInner; // b
-    const innerMax = angleCenter + halfInner; // b2
 
-    // Game skips the whole zone if it is entirely outside the chunk's angle range.
-    // In the editor we always process all angles, so skip the start/end guard.
     for (let i = 0; i < angles_rad.length; i++) {
-      const a = angles_rad[i]; // raw angle, no wrapping
-      // Game: value3 = Min(InverseLerp(num3, b, a), InverseLerp(num4, b2, a))
-      // Left ramp:  0 at outer edge (zoneMin), 1 at inner edge (innerMin)
-      // Right ramp: 0 at outer edge (zoneMax), 1 at inner edge (innerMax)
-      const tLeft  = halfFull === halfInner ? 0 : (a - zoneMin)  / (innerMin - zoneMin);
-      const tRight = halfFull === halfInner ? 0 : (a - zoneMax)  / (innerMax - zoneMax);
-      const tc = Math.max(0, Math.min(1, Math.min(tLeft, tRight)));
+      // Wrap angular delta into [-pi, pi] so arc-culled ranges near 0/2pi match flatzones accurately
+      let da = (angles_rad[i] - angleCenter) % TWO_PI;
+      if (da > Math.PI) da -= TWO_PI;
+      else if (da < -Math.PI) da += TWO_PI;
+      const dist = Math.abs(da);
+      if (dist >= halfFull) continue;
+      const tc = halfFull === halfInner
+        ? (dist <= halfInner ? 1 : 0)
+        : Math.max(0, Math.min(1, (halfFull - dist) / (halfFull - halfInner)));
       if (tc > 0) {
         heights[i] = heights[i] * (1 - tc) + fz.height * tc;
-        // Proportionally remove water tint wherever a flatzone raises terrain
-        // that water depression had lowered — matches the game's own order
-        // (flatzones applied AFTER water depression, so they can fully or
-        // partially override it). A fully-flattened point (tc=1) should show
-        // no sand/floor tint at all, since it's no longer underwater.
         if (depressions) depressions[i] *= (1 - tc);
       }
     }
@@ -4536,115 +4543,42 @@ function _applyFlatZones(heights, angles_rad, flatZones, radius_m, depressions) 
 // _computeVisibleArcBinarySearch below, was built and A/B tested against a
 // close-zoom silhouette bug that has since been fixed elsewhere — edge-
 // intersection remains the one actually used.)
-function _computeVisibleArc(sp, physR_px, vpW, vpH) {
-  return _computeVisibleArcEdgeIntersect(sp, physR_px, vpW, vpH);
+function _computeVisibleArc(sp, physR_px, vpW, vpH, minR_px) {
+  return _computeVisibleArcEdgeIntersect(sp, physR_px, vpW, vpH, minR_px);
 }
 
-// ── NEW: binary-search-based visible-arc computation ───────────────────────
-// The edge-intersection method below computes disc = r^2 - d^2 where r can
-// be in the millions (physR_px at rover-scale close zoom) — subtracting two
-// very large, nearly-equal floats is a textbook catastrophic-cancellation
-// setup, and independently, near-tangent/grazing viewing angles (looking
-// toward the horizon on a huge body) produce candidate angles that cluster
-// within a fraction of a degree of each other, making the min/max selection
-// sensitive to tiny numerical differences. Both effects are plausible
-// contributors to the close-zoom silhouette bug that survived three rounds
-// of fixes to the edge-intersection method's margin/quantization.
-//
-// This method never computes anything at physR_px^2 scale — every check
-// inside onScreenAtAngle() works with screen-scale coordinates only (vpW,
-// vpH, sp.x/y, which are screen positions, not radius-scale numbers), so it
-// sidesteps both issues by construction rather than by patching symptoms.
-//
-// Approach: find a confirmed on-screen seed angle (checking the direction
-// toward the viewport's center and its 4 corners), then binary-search
-// outward from that seed in both directions to find exactly where the
-// circle's silhouette point crosses off-screen. ~80 cos/sin evaluations
-// total per call — benchmarked at under 1 microsecond, negligible next to
-// the terrain sampling/rendering work this result feeds into.
-//
-// Returns null if no seed angle can be confirmed on-screen (the circle may
-// only graze a corner in a way none of the 5 seed directions catch) — the
-// dispatcher above falls back to the edge-intersection method in that case.
-function _computeVisibleArcBinarySearch(sp, physR_px, vpW, vpH) {
-  const onScreenAtAngle = (a) => {
-    const px = sp.x + Math.cos(a) * physR_px;
-    const py = sp.y - Math.sin(a) * physR_px;
-    return px >= 0 && px <= vpW && py >= 0 && py <= vpH;
-  };
-
-  const seedCandidates = [
-    [vpW / 2, vpH / 2], // viewport center — usual case
-    [0, 0], [vpW, 0], [0, vpH], [vpW, vpH], // corners — covers off-center/grazing cases
-  ];
-  let seedAngle = null;
-  for (const [cx, cy] of seedCandidates) {
-    const a = Math.atan2(-(cy - sp.y), cx - sp.x);
-    if (onScreenAtAngle(a)) { seedAngle = a; break; }
-  }
-  if (seedAngle == null) return null;
-
-  const BISECT_ITERS = 40; // more than enough for sub-arcsecond precision
-  let loP = 0, hiP = Math.PI;
-  for (let i = 0; i < BISECT_ITERS; i++) {
-    const mid = (loP + hiP) / 2;
-    if (onScreenAtAngle(seedAngle + mid)) loP = mid; else hiP = mid;
-  }
-  let loN = 0, hiN = Math.PI;
-  for (let i = 0; i < BISECT_ITERS; i++) {
-    const mid = (loN + hiN) / 2;
-    if (onScreenAtAngle(seedAngle - mid)) loN = mid; else hiN = mid;
-  }
-
+// ── Exact analytical visible-arc computation over terrain annulus [minR, maxR] ──
+// Partitions [0, 2π) at every viewport-edge intersection of both rMin and rMax
+// (plus the 4 corner rays), tests each elementary interval's midpoint via exact
+// radial-segment-vs-AABB intersection (Liang-Barsky), merges adjacent runs, and
+// omits ONLY the single largest verified-hidden interval. This never confuses a
+// wide on-screen limb for a hidden gap (which happened on landscape PC screens
+// when corner projections were mixed with maxGap), handles simultaneous left+right
+// visible edges cleanly, and protects low/ocean terrain down to minR_px.
+function _computeVisibleArcEdgeIntersect(sp, physR_px, vpW, vpH, minR_px) {
   const TWO_PI = Math.PI * 2;
-  const arcSpan = loN + loP;
-  if (arcSpan >= TWO_PI * (355 / 360)) {
+  const rMax = physR_px;
+  const rMin = (minR_px != null && minR_px > 0 && minR_px <= rMax) ? minR_px : rMax;
+
+  // 1. Planet fits completely inside the viewport → full circle
+  if (sp.x - rMax >= 0 && sp.x + rMax <= vpW &&
+      sp.y - rMax >= 0 && sp.y + rMax <= vpH) {
     return { fullCircle: true, arcStart: 0, arcEnd: TWO_PI };
   }
 
-  // Same proportional margin as the edge-intersection method, for parity.
-  const ANGLE_MARGIN = Math.min(0.05, Math.max(0.002, arcSpan * 0.08));
-  return {
-    fullCircle: false,
-    arcStart: seedAngle - loN - ANGLE_MARGIN,
-    arcEnd:   seedAngle + loP + ANGLE_MARGIN,
-  };
-}
+  const MARGIN = 4;
+  const xMin = -MARGIN, xMax = vpW + MARGIN;
+  const yMin = -MARGIN, yMax = vpH + MARGIN;
+  const corners = [[xMin, yMin], [xMax, yMin], [xMin, yMax], [xMax, yMax]];
 
-// ── OLD: edge-intersection-based visible-arc computation (untouched, kept
-// as the default and as the binary-search method's fallback) ──────────────
-function _computeVisibleArcEdgeIntersect(sp, physR_px, vpW, vpH) {
-  // If the planet is small enough to fit fully on screen → full circle
-  if (sp.x - physR_px >= 0 && sp.x + physR_px <= vpW &&
-      sp.y - physR_px >= 0 && sp.y + physR_px <= vpH) {
-    return { fullCircle: true, arcStart: 0, arcEnd: Math.PI * 2 };
-  }
-
-  // If the entire viewport is inside the planet disc, the disc's silhouette
-  // edge is entirely OFF-screen in every direction — there is no boundary
-  // crossing to find below, so the generic edge-intersection logic falls
-  // through to its own "visible.length < 2" fallback and returns fullCircle.
-  // That was the actual bug: this is the deepest-zoom case (camera essentially
-  // on the surface, planet fills the whole canvas), and it was silently
-  // building and filling the ENTIRE circumference — tens of thousands of
-  // vertices for a large planet — every time the cache rebuilt, instead of
-  // culling to just the small angular patch actually on screen. This was
-  // the dominant cost of "still lags after arc culling", since it's exactly
-  // the zoom level where culling matters most.
-  //
-  // Fix: when fully inside the disc, find the angular range (as seen from
-  // the disc centre, sp) that covers the visible canvas rectangle's corners.
-  // That's the actual visible slice of the sphere's near side.
-  const corners = [[0,0],[vpW,0],[0,vpH],[vpW,vpH]];
-  const r2 = physR_px * physR_px;
-  if (corners.every(([cx,cy]) => (cx-sp.x)**2 + (cy-sp.y)**2 <= r2)) {
-    const TWO_PI = Math.PI * 2;
+  // 2. Entire viewport lies strictly inside rMin (deep underground zoom) →
+  //    4-corner smallest containing sector (back arc encloses whole viewport)
+  const rMin2 = rMin * rMin;
+  if (corners.every(([cx, cy]) => (cx - sp.x) ** 2 + (cy - sp.y) ** 2 <= rMin2)) {
     const cornerAngles = corners.map(([cx, cy]) =>
       ((Math.atan2(-(cy - sp.y), cx - sp.x) % TWO_PI) + TWO_PI) % TWO_PI
     );
     const sorted = [...cornerAngles].sort((a, b) => a - b);
-    // Smallest arc that contains all 4 corner angles — same "largest gap is
-    // the hidden side" logic used below for the boundary-crossing case.
     let maxGap = 0, gapAfter = 0;
     for (let i = 0; i < sorted.length; i++) {
       const next = sorted[(i + 1) % sorted.length];
@@ -4655,31 +4589,13 @@ function _computeVisibleArcEdgeIntersect(sp, physR_px, vpW, vpH) {
     const arcEndRaw = sorted[gapAfter];
     const arcEnd = arcEndRaw < arcStart ? arcEndRaw + TWO_PI : arcEndRaw;
     const arcSpan = arcEnd - arcStart;
-
-    // If the 4 corners still span nearly the full circle (camera very close
-    // to the surface, wide FOV relative to radius), culling wouldn't help
-    // much anyway — fall back to full circle rather than risk a degenerate
-    // near-360° "slice".
     if (arcSpan >= TWO_PI * (355 / 360)) {
       return { fullCircle: true, arcStart: 0, arcEnd: TWO_PI };
     }
-
-    // Margin used to be a FIXED 0.05 rad (~2.86°) regardless of arc size.
-    // At rover-scale close zoom the true visible arc can be well under 1°
-    // (a single crater filling the screen) — a fixed ~2.86° margin on each
-    // side there doesn't just pad the edges, it inflates a e.g. 0.5° arc
-    // into ~6.2°, over 12x wider than what's actually visible. The extra
-    // vertex BUDGET that unlocks (since _vsMaxN scales with arc span) is
-    // real, but it's spread across a mostly off-screen range — only a small,
-    // shifting fraction of those vertices ever land in the true visible
-    // window, and which fraction shifts as physR_px/arcSpan change slightly
-    // between frames. That reads exactly as "shape changes as you keep
-    // zooming in" even though nothing about the underlying terrain data
-    // changed — this was the actual cause of the close-zoom crater/hill
-    // flattening-and-shifting bug (confirmed by A/B testing arc culling
-    // on/off). Scale the margin to a fraction of the arc's own span instead,
-    // with a small fixed floor/ceiling so it stays sane at both extremes.
-    const ANGLE_MARGIN = Math.min(0.05, Math.max(0.002, arcSpan * 0.08));
+    const ANGLE_MARGIN = Math.min(0.05, Math.max(0.004, arcSpan * 0.08));
+    if (arcSpan + 2 * ANGLE_MARGIN >= TWO_PI * (355 / 360)) {
+      return { fullCircle: true, arcStart: 0, arcEnd: TWO_PI };
+    }
     return {
       fullCircle: false,
       arcStart: arcStart - ANGLE_MARGIN,
@@ -4687,82 +4603,125 @@ function _computeVisibleArcEdgeIntersect(sp, physR_px, vpW, vpH) {
     };
   }
 
-  // Collect candidate angles: where the planet disc edge intersects each
-  // viewport edge (top, bottom, left, right).  Also include planet-centre
-  // angles toward each screen corner so we never miss a partially visible arc.
-  const angles = [];
+  // Exact ray-segment [rMin, rMax] vs padded viewport [xMin,xMax]×[yMin,yMax]
+  const segIntersectsRect = (theta) => {
+    const ux = Math.cos(theta);
+    const uy = -Math.sin(theta);
+    let t0 = rMin, t1 = rMax;
+    if (Math.abs(ux) < 1e-12) {
+      if (sp.x < xMin || sp.x > xMax) return false;
+    } else {
+      const tx0 = (xMin - sp.x) / ux;
+      const tx1 = (xMax - sp.x) / ux;
+      t0 = Math.max(t0, Math.min(tx0, tx1));
+      t1 = Math.min(t1, Math.max(tx0, tx1));
+      if (t0 > t1) return false;
+    }
+    if (Math.abs(uy) < 1e-12) {
+      if (sp.y < yMin || sp.y > yMax) return false;
+    } else {
+      const ty0 = (yMin - sp.y) / uy;
+      const ty1 = (yMax - sp.y) / uy;
+      t0 = Math.max(t0, Math.min(ty0, ty1));
+      t1 = Math.min(t1, Math.max(ty0, ty1));
+      if (t0 > t1) return false;
+    }
+    return t0 <= t1;
+  };
 
-  // Planet-centre → corner angles (always include even if outside disc)
+  // Collect exact critical angles where segment visibility can change
+  const rawEvents = [];
   for (const [cx, cy] of corners) {
-    angles.push(Math.atan2(-(cy - sp.y), cx - sp.x)); // canvas Y-down → negate for trig
+    rawEvents.push(Math.atan2(-(cy - sp.y), cx - sp.x));
   }
-
-  // Intersections of planet disc with horizontal lines y = 0 and y = vpH
-  for (const ey of [0, vpH]) {
-    const dy = -(ey - sp.y); // negate for canvas Y-down
-    const disc = r2 - dy * dy;
-    if (disc >= 0) {
-      const dx = Math.sqrt(disc);
-      angles.push(Math.atan2(dy,  dx));
-      angles.push(Math.atan2(dy, -dx));
+  const radii = (rMax - rMin > 0.5) ? [rMin, rMax] : [rMax];
+  for (const rad of radii) {
+    for (const ey of [yMin, yMax]) {
+      const dy = -(ey - sp.y);
+      const ady = Math.abs(dy);
+      if (ady <= rad) {
+        // Difference-of-squares factored to avoid float cancellation at huge rad
+        const dx = Math.sqrt((rad - ady) * (rad + ady));
+        rawEvents.push(Math.atan2(dy, dx), Math.atan2(dy, -dx));
+      }
+    }
+    for (const ex of [xMin, xMax]) {
+      const dx = ex - sp.x;
+      const adx = Math.abs(dx);
+      if (adx <= rad) {
+        const dy = Math.sqrt((rad - adx) * (rad + adx));
+        rawEvents.push(Math.atan2(dy, dx), Math.atan2(-dy, dx));
+      }
     }
   }
-  // Intersections with vertical lines x = 0 and x = vpW
-  for (const ex of [0, vpW]) {
-    const dx = ex - sp.x;
-    const disc = r2 - dx * dx;
-    if (disc >= 0) {
-      const dy = Math.sqrt(disc);
-      angles.push(Math.atan2( dy, dx));
-      angles.push(Math.atan2(-dy, dx));
+
+  const sorted = rawEvents.map(a => ((a % TWO_PI) + TWO_PI) % TWO_PI).sort((a, b) => a - b);
+  const events = [];
+  for (let i = 0; i < sorted.length; i++) {
+    if (events.length === 0 || sorted[i] - events[events.length - 1] > 1e-9) {
+      events.push(sorted[i]);
     }
   }
-
-  // Normalise angles to [0, 2π)
-  const TWO_PI = Math.PI * 2;
-  const norm = angles.map(a => ((a % TWO_PI) + TWO_PI) % TWO_PI);
-
-  // Filter to angles where that point on the disc is actually inside the viewport
-  const MARGIN = 2; // 2px tolerance
-  const visible = norm.filter(a => {
-    const px = sp.x + Math.cos(a) * physR_px;
-    const py = sp.y - Math.sin(a) * physR_px;
-    return px >= -MARGIN && px <= vpW + MARGIN && py >= -MARGIN && py <= vpH + MARGIN;
-  });
-
-  if (visible.length < 2) {
-    // Disc intersects screen but we couldn't find endpoints → full circle fallback
+  if (events.length > 1 && (events[0] + TWO_PI - events[events.length - 1]) <= 1e-9) {
+    events.pop();
+  }
+  if (events.length < 2) {
     return { fullCircle: true, arcStart: 0, arcEnd: TWO_PI };
   }
 
-  // Find the min and max angle of the visible set, but we need the smallest arc
-  // that contains all visible angles — handle wrap-around by choosing the
-  // complement arc if it's smaller.
-  const sorted = [...visible].sort((a, b) => a - b);
-  // Largest gap between consecutive angles (mod circle) tells us the hidden arc
-  let maxGap = 0, gapAfter = 0;
-  for (let i = 0; i < sorted.length; i++) {
-    const next = sorted[(i + 1) % sorted.length];
-    const gap = i + 1 < sorted.length ? next - sorted[i] : sorted[0] + TWO_PI - sorted[i];
-    if (gap > maxGap) { maxGap = gap; gapAfter = i; }
+  // Classify each elementary interval by its midpoint, then merge consecutive equal-state intervals
+  const runs = [];
+  for (let i = 0; i < events.length; i++) {
+    const a0 = events[i];
+    const a1 = (i + 1 < events.length) ? events[i + 1] : (events[0] + TWO_PI);
+    const vis = segIntersectsRect((a0 + a1) * 0.5);
+    if (runs.length && runs[runs.length - 1].vis === vis) {
+      runs[runs.length - 1].end = a1;
+    } else {
+      runs.push({ start: a0, end: a1, vis });
+    }
   }
-  // The visible arc is everything EXCEPT the largest gap
-  const arcStart = sorted[(gapAfter + 1) % sorted.length];
-  const arcEndRaw = sorted[gapAfter];
-  const arcEnd   = arcEndRaw < arcStart ? arcEndRaw + TWO_PI : arcEndRaw;
-  const arcSpan  = arcEnd - arcStart;
+  if (runs.length > 1 && runs[0].vis === runs[runs.length - 1].vis) {
+    const last = runs.pop();
+    runs[0].start = last.start - TWO_PI;
+  }
+
+  // Single merged run around full circle
+  if (runs.length === 1) {
+    if (runs[0].vis) return { fullCircle: true, arcStart: 0, arcEnd: TWO_PI };
+    return { fullCircle: false, offscreen: true, arcStart: 0, arcEnd: 0 };
+  }
+
+  // Pick the largest verified-hidden run; its complement covers 100% of visible terrain
+  let bestHidden = null;
+  let bestHiddenSpan = -1;
+  for (let i = 0; i < runs.length; i++) {
+    if (!runs[i].vis) {
+      const span = runs[i].end - runs[i].start;
+      if (span > bestHiddenSpan) {
+        bestHiddenSpan = span;
+        bestHidden = runs[i];
+      }
+    }
+  }
+  if (!bestHidden || bestHiddenSpan <= 0) {
+    return { fullCircle: true, arcStart: 0, arcEnd: TWO_PI };
+  }
+
+  let arcStart = bestHidden.end;
+  let arcEnd   = bestHidden.start + TWO_PI;
+  while (arcStart < 0) { arcStart += TWO_PI; arcEnd += TWO_PI; }
+  while (arcStart >= TWO_PI) { arcStart -= TWO_PI; arcEnd -= TWO_PI; }
+  const arcSpan = arcEnd - arcStart;
 
   if (arcSpan >= TWO_PI * (355 / 360)) {
     return { fullCircle: true, arcStart: 0, arcEnd: TWO_PI };
   }
 
-
-  // Margin used to be a fixed ~3° (0.05 rad) regardless of arc size — same
-  // issue as the fully-inside-disc branch above: at close zoom this can
-  // inflate a small arc many times over, diluting effective on-screen
-  // vertex density right when it matters most. Scale to a fraction of the
-  // arc's own span instead (see full explanation above).
-  const ANGLE_MARGIN = Math.min(0.05, Math.max(0.002, arcSpan * 0.08));
+  const ANGLE_MARGIN = Math.min(0.05, Math.max(0.004, arcSpan * 0.08));
+  if (arcSpan + 2 * ANGLE_MARGIN >= TWO_PI * (355 / 360)) {
+    return { fullCircle: true, arcStart: 0, arcEnd: TWO_PI };
+  }
   return {
     fullCircle: false,
     arcStart: arcStart - ANGLE_MARGIN,
@@ -4776,12 +4735,12 @@ const _terrainSampleCache = {};
 // ── Max terrain height (mirrors Planet.cs: maxTerrainHeight = TerrainModule.
 //    GetMaxTerrainHeight(planet) + 200) ─────────────────────────────────────
 const _maxTerrainHeightCache = {};
-function _getMaxTerrainHeight(bodyName, b, radius_m) {
+function _getTerrainHeightBounds(bodyName, b, radius_m) {
   const TD = b.data.TERRAIN_DATA;
-  if (!TD) return 0;
+  if (!TD) return { minH: 0, maxH: 0 };
   const tfd = TD.terrainFormulaDifficulties;
   const formula = (tfd && (tfd[viewDiffKey] || tfd[viewDifficulty] || tfd['Normal'] || tfd['normal'])) || TD.terrainFormula;
-  if (!formula || !formula.length) return 0;
+  if (!formula || !formula.length) return { minH: 0, maxH: 0 };
 
   const fHash = formula.join('§');
   const key = `${bodyName}|${radius_m.toFixed(0)}|${viewDiffKey}|${fHash}`;
@@ -4791,7 +4750,7 @@ function _getMaxTerrainHeight(bodyName, b, radius_m) {
   const angles = new Float64Array(N);
   for (let i = 0; i < N; i++) angles[i] = (Math.PI / 500) * i;
   const heights = _evalTerrainFormula(formula, angles, radius_m);
-  if (!heights) return 0;
+  if (!heights) return { minH: 0, maxH: 0 };
 
   const depressions = new Float64Array(N);
   _applyWaterDepressionIfNeeded(b, TD, heights, angles, depressions);
@@ -4799,14 +4758,20 @@ function _getMaxTerrainHeight(bodyName, b, radius_m) {
   const flatZones = (fzd && (fzd[viewDiffKey] || fzd['Normal'])) || TD.flatZones || [];
   _applyFlatZones(heights, angles, flatZones, radius_m, depressions);
 
-  let maxH = 0;
-  for (let i = 0; i < N; i++) if (heights[i] > maxH) maxH = heights[i];
-  const result = maxH + 200;
+  let maxH = 0, minH = 0;
+  for (let i = 0; i < N; i++) {
+    if (heights[i] > maxH) maxH = heights[i];
+    if (heights[i] < minH) minH = heights[i];
+  }
+  const result = { minH: minH - 200, maxH: maxH + 200 };
 
   const keys = Object.keys(_maxTerrainHeightCache);
   if (keys.length >= 100) delete _maxTerrainHeightCache[keys[0]];
   _maxTerrainHeightCache[key] = result;
   return result;
+}
+function _getMaxTerrainHeight(bodyName, b, radius_m) {
+  return _getTerrainHeightBounds(bodyName, b, radius_m).maxH;
 }
 
 // Terrain silhouette path cache — paths are built in UNIT-RADIUS local space
@@ -4894,7 +4859,7 @@ function _getTerrainSamples(bodyName, b, radius_m, N, arcInfo) {
   const TWO_PI = Math.PI * 2;
 
   // Arc culling is only worthwhile at high N with a partial arc visible
-  const useArcCull = arcInfo && !arcInfo.fullCircle && N > 180;
+  const useArcCull = arcInfo && !arcInfo.fullCircle && !arcInfo.offscreen && N > 180;
 
   if (!useArcCull) {
     // ── Full-circle path ──────────────────────────────────────────────────
@@ -4941,8 +4906,9 @@ function _getTerrainSamples(bodyName, b, radius_m, N, arcInfo) {
   // sane floor so we don't over-fragment the cache on tiny sub-pixel jitter).
   const arcSpanForSnap = arcInfo.arcEnd - arcInfo.arcStart;
   const DEG2 = Math.min(TWO_PI / 180, Math.max(TWO_PI / 3600, arcSpanForSnap * 0.02));
-  const snapS = Math.round(arcInfo.arcStart / DEG2) * DEG2;
-  const snapE = Math.round(arcInfo.arcEnd   / DEG2) * DEG2;
+  // Always snap OUTWARD (floor start, ceil end) so snapping never shrinks a visible boundary
+  const snapS = Math.floor(arcInfo.arcStart / DEG2) * DEG2;
+  const snapE = Math.ceil(arcInfo.arcEnd   / DEG2) * DEG2;
 
   const arcKey = `${bodyName}|${radius_m.toFixed(0)}|${viewDiffKey}|arc|${N}|${snapS.toFixed(4)}|${snapE.toFixed(4)}|${fHash}`;
   if (_terrainSampleCache[arcKey]) return _terrainSampleCache[arcKey];
@@ -5119,6 +5085,7 @@ function _buildTerrainPathUnit(ctx_or_p, result, radius_m) {
 // so _terrainClipPath can reuse it directly — guaranteeing clip == polygon, same frame.
 function drawTerrainBody(ctx, b, bodyName, sp, physR_px, radius_m, mapColor, N, arcInfo, texImg) {
   if (!b.data.TERRAIN_DATA) return false;
+  if (arcInfo && arcInfo.offscreen) return true;
   if (!N) N = physR_px < 10 ? 90 : physR_px < 40 ? 180 : 360;
 
   // Kick off a full-circle N=360 request so it's cached for _terrainClipPath's
@@ -5237,13 +5204,14 @@ function drawTerrainBody(ctx, b, bodyName, sp, physR_px, radius_m, mapColor, N, 
     // texture (drawn next) will fully cover the viewport — the edge-disk is
     // only needed to colour the heightmap bumps beyond the texture boundary,
     // which are sub-pixel when the body exceeds ~4× the viewport diagonal.
-    const _diagPx2 = Math.sqrt(ctx.canvas.width * ctx.canvas.width + ctx.canvas.height * ctx.canvas.height);
-    if (physR_px <= _diagPx2 * 4) {
+    const _vw2 = ctx.canvas.width, _vh2 = ctx.canvas.height;
+    const _diagPx2 = Math.sqrt(_vw2 * _vw2 + _vh2 * _vh2);
+    if (physR_px <= _diagPx2 * 4 || !_circleCoversVP(sp, physR_px, _vw2, _vh2, _diagPx2)) {
       // Clamp destination rect to viewport so the GPU only blits visible pixels.
       const fullL = sp.x - physR_px, fullT = sp.y - physR_px, fullS = physR_px * 2;
       const dstX = Math.max(0, fullL), dstY = Math.max(0, fullT);
-      const dstR = Math.min(ctx.canvas.width,  fullL + fullS);
-      const dstB = Math.min(ctx.canvas.height, fullT + fullS);
+      const dstR = Math.min(_vw2, fullL + fullS);
+      const dstB = Math.min(_vh2, fullT + fullS);
       const dstW = dstR - dstX, dstH = dstB - dstY;
       if (dstW > 0 && dstH > 0) {
         const SZ = texImg._edgePat.width;
