@@ -820,49 +820,55 @@
   });
 
   // ── Hook selectBody: request the lock whenever a session is active ──
-  const _origSelectBody = selectBody;
-  selectBody = function(name){
-    const myRole = Collab.isActive() ? Collab.getMyInfo().role : 'manager';
-    if(Collab.isActive() && selectedBody && selectedBody !== name && myRole !== 'visitor' && !Collab.isLockedByOther(selectedBody)){
-      Collab.releaseLock(selectedBody);
-    }
-    _origSelectBody(name);
-    if(Collab.isActive()){
-      if(myRole !== 'visitor') Collab.requestLock(name); // visitors never hold a lock — no point asking, host would reject it anyway
-      _refreshLockUI();
-      // Covers "add a body, immediately select it" — without this, a
-      // brand-new body wouldn't reach the other side until the next 1.2s
-      // poll tick, and any edits made in the meantime would be silently
-      // dropped on their end since they don't have the body yet at all.
-      _checkStructuralChange();
-    }
-  };
+  if(typeof selectBody === 'function'){
+    const _origSelectBody = selectBody;
+    selectBody = function(name){
+      const myRole = Collab.isActive() ? Collab.getMyInfo().role : 'manager';
+      if(Collab.isActive() && selectedBody && selectedBody !== name && myRole !== 'visitor' && !Collab.isLockedByOther(selectedBody)){
+        Collab.releaseLock(selectedBody);
+      }
+      _origSelectBody(name);
+      if(Collab.isActive()){
+        if(myRole !== 'visitor') Collab.requestLock(name); // visitors never hold a lock — no point asking, host would reject it anyway
+        _refreshLockUI();
+        // Covers "add a body, immediately select it" — without this, a
+        // brand-new body wouldn't reach the other side until the next 1.2s
+        // poll tick, and any edits made in the meantime would be silently
+        // dropped on their end since they don't have the body yet at all.
+        _checkStructuralChange();
+      }
+    };
+  }
 
   // ── Hook closeSidebar: release whatever lock we're holding ──
-  const _origCloseSidebar = closeSidebar;
-  closeSidebar = function(){
-    const myRole = Collab.isActive() ? Collab.getMyInfo().role : 'manager';
-    if(Collab.isActive() && selectedBody && myRole !== 'visitor' && !Collab.isLockedByOther(selectedBody)){
-      Collab.releaseLock(selectedBody);
-    }
-    _origCloseSidebar();
-    // Covers delete specifically — confirmDeleteBody() always closes the
-    // sidebar right after removing the body (and its satellites), so this
-    // makes deletion propagate immediately instead of waiting on the poll.
-    if(Collab.isActive()) _checkStructuralChange();
-  };
+  if(typeof closeSidebar === 'function'){
+    const _origCloseSidebar = closeSidebar;
+    closeSidebar = function(){
+      const myRole = Collab.isActive() ? Collab.getMyInfo().role : 'manager';
+      if(Collab.isActive() && selectedBody && myRole !== 'visitor' && !Collab.isLockedByOther(selectedBody)){
+        Collab.releaseLock(selectedBody);
+      }
+      _origCloseSidebar();
+      // Covers delete specifically — confirmDeleteBody() always closes the
+      // sidebar right after removing the body (and its satellites), so this
+      // makes deletion propagate immediately instead of waiting on the poll.
+      if(Collab.isActive()) _checkStructuralChange();
+    };
+  }
 
   // ── Hook _liveSyncNow: broadcast the freshly-rebuilt body data ──
-  const _origLiveSyncNow = _liveSyncNow;
-  _liveSyncNow = function(){
-    _origLiveSyncNow();
-    if(applyingRemote) return; // we're the one applying an incoming edit right now — don't echo it back
-    if(!Collab.isActive() || !selectedBody) return;
-    if(Collab.isLockedByOther(selectedBody)) return; // UI already blocks input here, but never trust that alone
-    const b = bodies[selectedBody];
-    if(!b) return;
-    Collab.broadcastEdit(selectedBody, JSON.parse(JSON.stringify(b.data)));
-  };
+  if(typeof _liveSyncNow === 'function'){
+    const _origLiveSyncNow = _liveSyncNow;
+    _liveSyncNow = function(){
+      _origLiveSyncNow();
+      if(applyingRemote) return; // we're the one applying an incoming edit right now — don't echo it back
+      if(!Collab.isActive() || !selectedBody) return;
+      if(Collab.isLockedByOther(selectedBody)) return; // UI already blocks input here, but never trust that alone
+      const b = bodies[selectedBody];
+      if(!b) return;
+      Collab.broadcastEdit(selectedBody, JSON.parse(JSON.stringify(b.data)));
+    };
+  }
 
   // ── Client-side permission guards ──
   // Host-side enforcement in collab.js is the REAL security boundary (a

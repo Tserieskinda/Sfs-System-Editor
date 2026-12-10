@@ -406,7 +406,7 @@ function resizeViewport(){
   const botH  = isMobile ? 44 : 28;
   const w = window.innerWidth;
   const h = window.innerHeight - topH - botH;
-  if(w > 0 && h > 0){ vp.width = w; vp.height = h; }
+  if(w > 0 && h > 0 && (vp.width !== w || vp.height !== h)){ vp.width = w; vp.height = h; }
   drawViewport();
 }
 
@@ -1137,16 +1137,17 @@ function isDayNightCarrier(n){
 // couple of property reads and a comparison) rather than doing anything
 // expensive here.
 function _effectiveDetailFrac(name){
-  // Priority applies to whichever body the user is actually focused on right
-  // now: the sidebar-selected body normally, or — during a double-click zoom
-  // transition specifically — the zoom target, even before selectBody() (if
-  // ever) catches up to it. Both cases mean "this is the one body the user
-  // is looking at/about to look at", so both get full detail.
-  if(typeof selectedBody !== 'undefined' && name === selectedBody) return 1;
-  if(window._zoomTransitionFocus === name) return 1;
   const manual = (typeof window !== 'undefined' && window.terrainDetail != null)
     ? window.terrainDetail / 100 : 1;
   const adaptive = (drawViewport._adaptiveDetail != null) ? drawViewport._adaptiveDetail : 1;
+  // Keep focused/selected body at full detail on capable hardware, while still
+  // backing off gracefully on struggling low-mid devices so selecting never stalls FPS.
+  const isFocused = (typeof selectedBody !== 'undefined' && name === selectedBody) ||
+                    window._zoomTransitionFocus === name;
+  if(isFocused){
+    const focusedAdaptive = adaptive >= 0.75 ? 1 : Math.max(0.35, adaptive / 0.75);
+    return manual * focusedAdaptive;
+  }
   return manual * adaptive;
 }
 
@@ -1832,6 +1833,7 @@ function _drawViewportNow(){
   const _fcDeferred = [];
   const _fcDebugItems = [];
   const _depthQueue = _accurateDepthMode ? [] : null;
+  let _depthSeq = 0;
   const _overlayQueue = _accurateDepthMode ? [] : null;
   // Screen-space discs drawn so far this frame, used by the icon-overlap cull
   // below to keep bigger bodies visually on top of smaller ones.
@@ -1844,9 +1846,8 @@ function _drawViewportNow(){
   // Coarse spatial hash of label anchor points already placed this frame.
   const _labelGrid = new Set();
   const _LABEL_CELL_W = 64, _LABEL_CELL_H = 14;
-  drawOrder.forEach((name, _bodyIdx) => {
+  drawOrder.forEach((name) => {
     try {
-    const _baseOrder = _bodyIdx * 100;
     const b = bodies[name];
     const wp = bodyWorldPos[name] || {x:0, y:0};
     const sp = worldToScreen(wp.x, wp.y);
@@ -1934,19 +1935,33 @@ function _drawViewportNow(){
 
     const bodyFadeA  = bodyFadeVal[name]  ?? 1;
     const labelFadeA = labelFadeVal[name] ?? 1;
+    // SFS SortingLayers (ProjectSettings/TagManager.asset):
+    //   layer 0 = "Back"    (sortingOrder 0: Atmosphere GRADIENT+CLOUDS, Rings)
+    //   layer 1 = "Default" (sortingOrder 10: Terrain/Water/Body disc, sortingOrder 200: FrontClouds)
     const _runDepth = _depthQueue
-      ? (z, order, fn) => {
+      ? (layer, order, z, sub, fn) => {
           const _fadeA = bodyFadeA;
-          _depthQueue.push({ z, order, fn: () => {
+          _depthQueue.push({ layer, order, z, sub, seq: _depthSeq++, fn: () => {
             ctx2.save();
             ctx2.globalAlpha = _fadeA;
             try { fn(); } finally { ctx2.restore(); }
           }});
         }
-      : (_z, _o, fn) => fn();
+      : (_l, _o, _z, _s, fn) => fn();
     const _emitOverlay = _overlayQueue
       ? (fn) => { _overlayQueue.push(fn); }
       : (fn) => fn();
+
+    // Difficulty-scaled SFS Z positions (mirrors Difficulty.ScalePlanetData):
+    //   GRADIENT.positionZ (default -1)  *= atmoMult
+    //   RINGS.positionZ    (default  0)  *= radiusMult
+    //   FRONT_CLOUDS.positionZ (default -5000) *= atmoMult
+    const _atmoMultDepth = getAtmoDifficultyMult(b.data);
+    const _gradZRaw = b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT?.positionZ;
+    const _atmoGradZ = (typeof _gradZRaw === 'number' ? _gradZRaw : -1) * _atmoMultDepth;
+    const _isPureVfxCarrier = !_effectiveHasTerrain && !b.data.ATMOSPHERE_PHYSICS_DATA &&
+      (!b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT?.texture || b.data.ATMOSPHERE_VISUALS_DATA.GRADIENT.texture === 'None') &&
+      !!(b.data.FRONT_CLOUDS_DATA || (b.data.ATMOSPHERE_VISUALS_DATA?.CLOUDS?.texture && b.data.ATMOSPHERE_VISUALS_DATA.CLOUDS.texture !== 'None'));
 
     // -- Fast path for plain icon bodies in large scenes --------------------------
     if(_fastMode && r <= iconR && physR_px <= iconR && selectedBody !== name &&
@@ -1960,7 +1975,7 @@ function _drawViewportNow(){
       const _fb = Math.max(0, (_mc ? Math.min(255, Math.round(_mc.b * 255)) : 204) - 20);
       const _iconFade = Math.max(0, Math.min(1, 1 - (physR_px - 8) / 22));
       if(_iconFade > 0){
-        _runDepth(0, _baseOrder + 5, () => {
+        _runDepth(1, 10, 0, 0, () => {
           ctx2.globalAlpha = _fA * _iconFade;
           ctx2.fillStyle = `rgb(${_fr},${_fg},${_fb})`;
           ctx2.beginPath(); ctx2.arc(sp.x, sp.y, r, 0, Math.PI*2); ctx2.fill();
@@ -2071,8 +2086,7 @@ function _drawViewportNow(){
       }
       const glowR = Math.min(r * (isBH ? 5 : 4), diagPx * 1.5);
       if(Number.isFinite(glowR) && glowR > 0){
-        const _glowZ = Math.max(0, Number(b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT?.positionZ) || 0) + 0.01;
-        _runDepth(_glowZ, _baseOrder + 1, () => {
+        _runDepth(0, 0, _atmoGradZ + 0.01, 0, () => {
           const grd = ctx2.createRadialGradient(sp.x, sp.y, 0, sp.x, sp.y, glowR);
           if(isBH){
             grd.addColorStop(0,    `rgba(0,0,0,1)`);
@@ -2131,8 +2145,8 @@ function _drawViewportNow(){
                 drawViewport._ringStopCache[ringStopKey] = stops;
               }
               const stops = drawViewport._ringStopCache[ringStopKey];
-              const _ringZ = (typeof RD.positionZ === 'number') ? RD.positionZ : 0.5;
-              _runDepth(_ringZ, _baseOrder + 2, () => {
+              const _ringZ = ((typeof RD.positionZ === 'number') ? RD.positionZ : 0) * radiusMult;
+              _runDepth(0, 0, _ringZ, 4, () => {
                 const grad = ctx2.createRadialGradient(sp.x, sp.y, safeInner, sp.x, sp.y, safeOuter);
                 for(const [t, col] of stops) grad.addColorStop(t, col);
                 ctx2.save();
@@ -2220,9 +2234,7 @@ function _drawViewportNow(){
         let fr0 = 255, fg0 = 255, fb0 = 255;
         const apx0 = texPixelCache[atmoTex0 + '_atmos'];
         if(apx0){ fr0 = apx0[63*4]; fg0 = apx0[63*4+1]; fb0 = apx0[63*4+2]; }
-        const _surfZ = (typeof b.data.ATMOSPHERE_VISUALS_DATA.GRADIENT.positionZ === 'number')
-          ? b.data.ATMOSPHERE_VISUALS_DATA.GRADIENT.positionZ : 0;
-        _runDepth(_surfZ, _baseOrder + 3, () => {
+        _runDepth(0, 0, _atmoGradZ, 1, () => {
           ctx2.save();
           ctx2.globalAlpha = atmoFade;
           ctx2.globalCompositeOperation = 'source-over';
@@ -2247,7 +2259,7 @@ function _drawViewportNow(){
       const atmosH_m = (APD.height || 0) * getAtmoDifficultyMult(b.data);
       const gradH_m  = _gradH_m;
       const atmoTex  = GRD.texture;
-      const _gradZ   = (typeof GRD.positionZ === 'number') ? GRD.positionZ : 0;
+      const _gradZ   = _atmoGradZ;
 
       if((atmosH_m > 0 || _gradOnly) && atmoTex && atmoTex !== 'None'){
         const srcImg = textureCache[atmoTex];
@@ -2289,7 +2301,7 @@ function _drawViewportNow(){
 
               if(!hasTerrain && innerFrac >= 0.998){
                 if(inner_a > 0){
-                  _runDepth(_gradZ, _baseOrder + 4, () => {
+                  _runDepth(0, 0, _gradZ, 2, () => {
                     ctx2.save();
                     ctx2.globalAlpha *= atmoFade;
                     ctx2.globalCompositeOperation = 'lighter';
@@ -2353,7 +2365,7 @@ function _drawViewportNow(){
                 }
 
                 // ── Draw the polar disc — viewport-cropped ──
-                _runDepth(_gradZ, _baseOrder + 4, () => {
+                _runDepth(0, 0, _gradZ, 2, () => {
                   ctx2.save();
                   ctx2.globalAlpha *= atmoFade;
                   ctx2.globalCompositeOperation = hasTerrain ? 'source-over' : 'lighter';
@@ -2474,7 +2486,10 @@ function _drawViewportNow(){
     // been stable for >120ms, resolve to the FULL precise N — this fires
     // once, reliably, shortly after the gesture ends, rather than depending
     // on hitting an exact single quiet frame.
-    const _rawScreenN = Math.ceil(2 * Math.PI * physR_px);
+    const _arcSpanEff = (_arcInfo && !_arcInfo.fullCircle && !_arcInfo.offscreen)
+      ? Math.min(Math.PI * 2, Math.max(0.01, _arcInfo.arcEnd - _arcInfo.arcStart) * 2)
+      : Math.PI * 2;
+    const _rawScreenN = Math.ceil(_arcSpanEff * physR_px);
     const _qStep = physR_px > 500 ? 720 : 180; // widened from 360/90 — fewer boundaries crossed per zoom
     const _detailMult = Math.max(0.01, _effectiveDetailFrac(name));
 
@@ -2512,8 +2527,8 @@ function _drawViewportNow(){
                         && b.data.WATER_DATA.oceanMaskTexture !== 'None');
     const terrainDrawThreshold = hasWater ? 80 : 6;
 
-    if(!(_accurateDepthMode && (_gradOnly || _isVfxZero) && !_effectiveHasTerrain)){
-    _runDepth(0, _baseOrder + 5, () => {
+    if(!(_accurateDepthMode && (_gradOnly || _isVfxZero || _isPureVfxCarrier) && !_effectiveHasTerrain)){
+    _runDepth(1, 10, 0, 0, () => {
     // ── Step 1: Base fill — terrain polygon or icon gradient ─────────────────
     {
       const mc_disc = b.data.BASE_DATA?.mapColor;
@@ -3091,8 +3106,10 @@ function _drawViewportNow(){
         }
       }
     }
+    }); // end _runDepth(1, 10, 0, 0) body terrain/surface/water pass
+    }
 
-    // ── Cloud texture band — gated on outer_px threshold, independent of atmoFade ──
+    // ── Cloud texture band — SFS Atmosphere.cs renders CLOUDS + GRADIENT on SortingLayer "Back" at GRADIENT.positionZ ──
     if(envFlags.clouds && !envFlags.heightmaps){
       const CLD = b.data.ATMOSPHERE_VISUALS_DATA?.CLOUDS;
       if(CLD && CLD.texture && CLD.texture !== 'None'){
@@ -3246,16 +3263,18 @@ function _drawViewportNow(){
                 const dstW = Math.min(W, discL + fullD) - dstX;
                 const dstH = Math.min(H, discT + fullD) - dstY;
                 if(dstW > 0 && dstH > 0){
-                  const scaleC = wc.width / fullD;
-                  ctx2.save();
-                  ctx2.globalAlpha *= baseAlpha;
-                  ctx2.imageSmoothingEnabled = true;
-                  ctx2.imageSmoothingQuality = _zoomSettled ? 'high' : 'low';
-                  ctx2.globalCompositeOperation = 'lighter';
-                  ctx2.drawImage(wc,
-                    (dstX - discL) * scaleC, (dstY - discT) * scaleC, dstW * scaleC, dstH * scaleC,
-                    dstX, dstY, dstW, dstH);
-                  ctx2.restore();
+                  _runDepth(0, 0, _atmoGradZ, 3, () => {
+                    const scaleC = wc.width / fullD;
+                    ctx2.save();
+                    ctx2.globalAlpha *= baseAlpha;
+                    ctx2.imageSmoothingEnabled = true;
+                    ctx2.imageSmoothingQuality = _zoomSettled ? 'high' : 'low';
+                    ctx2.globalCompositeOperation = 'lighter';
+                    ctx2.drawImage(wc,
+                      (dstX - discL) * scaleC, (dstY - discT) * scaleC, dstW * scaleC, dstH * scaleC,
+                      dstX, dstY, dstW, dstH);
+                    ctx2.restore();
+                  });
                 }
               }
             }
@@ -3264,7 +3283,7 @@ function _drawViewportNow(){
       }
     }
 
-    // ── FOG overlay ────────────────────────────────────────────────────────
+    // ── FOG overlay (terrain/water material property on "Default" order 10) ──
     if(envFlags.fog && !envFlags.heightmaps && atmoFade > 0 && b.data.TERRAIN_DATA && b.data.ATMOSPHERE_VISUALS_DATA?.FOG?.keys){
       const fogKeys = b.data.ATMOSPHERE_VISUALS_DATA.FOG.keys;
       if(fogKeys.length >= 1){
@@ -3314,20 +3333,20 @@ function _drawViewportNow(){
           const dstW = Math.min(W, discL + fullD) - dstX;
           const dstH = Math.min(H, discT + fullD) - dstY;
           if(dstW > 0 && dstH > 0){
-            ctx2.save();
-            ctx2.globalAlpha = 1;
-            ctx2.globalCompositeOperation = 'source-over';
-            _clipCircleFast(ctx2, sp, fogR_px, W, H, diagPx);
-            const scaleF = fogCanvas.width / fullD;
-            ctx2.drawImage(fogCanvas,
-              (dstX - discL) * scaleF, (dstY - discT) * scaleF, dstW * scaleF, dstH * scaleF,
-              dstX, dstY, dstW, dstH);
-            ctx2.restore();
+            _runDepth(1, 10, 0, 1, () => {
+              ctx2.save();
+              ctx2.globalAlpha = 1;
+              ctx2.globalCompositeOperation = 'source-over';
+              _clipCircleFast(ctx2, sp, fogR_px, W, H, diagPx);
+              const scaleF = fogCanvas.width / fullD;
+              ctx2.drawImage(fogCanvas,
+                (dstX - discL) * scaleF, (dstY - discT) * scaleF, dstW * scaleF, dstH * scaleF,
+                dstX, dstY, dstW, dstH);
+              ctx2.restore();
+            });
           }
         }
       }
-    }
-    }); // end _runDepth(0, _baseOrder + 5) body surface/terrain/water/clouds/fog pass
     }
 
     // ── Front Clouds overlay (FRONT_CLOUDS_DATA) ──
@@ -3467,7 +3486,8 @@ function _drawViewportNow(){
           };
           if(FC_DEBUG) _fcDebugItems.push(_fcEntry);
           if(_depthQueue){
-            _runDepth(_fcEntry.z, _baseOrder + 6, () => {
+            const _fcZDepth = ((typeof FCD.positionZ === 'number') ? FCD.positionZ : -5000) * fcAtmoMult;
+            _runDepth(1, 200, _fcZDepth, 0, () => {
               const dstX = Math.max(0, _fcEntry.x);
               const dstY = Math.max(0, _fcEntry.y);
               const dstW = Math.min(W, _fcEntry.x + _fcEntry.size) - dstX;
@@ -3497,7 +3517,27 @@ function _drawViewportNow(){
     // Lazily resolved so bodies without selection rings/labels skip unnecessary 360-pt lookups.
     let _terrRes360 = undefined;
     const _terrRadius_m = bodyRadius_m * radiusMult;
+    const _ringTerrArc = (envFlags.heightmaps && _effectiveHasTerrain && physR_px > terrainDrawThreshold && _arcInfo && !_arcInfo.fullCircle)
+      ? _getTerrainSamples(name, b, _terrRadius_m, terrN, _arcInfo)
+      : null;
     function _surfaceRpx(rad) {
+      if(_ringTerrArc && _ringTerrArc.heights){
+        const TWO_PI = Math.PI * 2;
+        let a = rad;
+        while(a < _ringTerrArc.arcStart) a += TWO_PI;
+        while(a > _ringTerrArc.arcEnd)   a -= TWO_PI;
+        if(a >= _ringTerrArc.arcStart && a <= _ringTerrArc.arcEnd){
+          const span = _ringTerrArc.arcEnd - _ringTerrArc.arcStart;
+          const t = span > 0 ? (a - _ringTerrArc.arcStart) / span : 0;
+          const hN = _ringTerrArc.heights.length;
+          const hIdx = t * (hN - 1);
+          const hLo = Math.max(0, Math.min(hN - 1, Math.floor(hIdx)));
+          const hHi = Math.min(hN - 1, hLo + 1);
+          const hFrac = hIdx - hLo;
+          const h = _ringTerrArc.heights[hLo] * (1 - hFrac) + _ringTerrArc.heights[hHi] * hFrac;
+          return Math.max(r, physR_px * (1 + h / _terrRadius_m));
+        }
+      }
       if(_terrRes360 === undefined){
         _terrRes360 = (envFlags.heightmaps && _effectiveHasTerrain && physR_px > terrainDrawThreshold)
           ? _getTerrainSamples(name, b, _terrRadius_m, 360, null)
@@ -3515,45 +3555,63 @@ function _drawViewportNow(){
       return r;
     }
 
-    // ── Selection ring + Group-select ring ──
+    // ── Selection ring + Group-select ring (visible-arc tessellated at close zoom) ──
     const _hasSelRing = selectedBody === name;
     const _hasGrpRing = typeof groupSelectMode !== 'undefined' && groupSelectMode &&
                         typeof groupSelected !== 'undefined' && groupSelected.has(name);
     if(_hasSelRing || _hasGrpRing){
-      _emitOverlay(() => {
-        ctx2.save();
-        ctx2.globalAlpha = bodyFadeA;
-        if(_hasSelRing){
-          const RING_GAP = 6;
+      const _ringHBounds = (envFlags.heightmaps && _effectiveHasTerrain && physR_px > terrainDrawThreshold)
+        ? _getTerrainHeightBounds(name, b, _terrRadius_m)
+        : null;
+      const _ringRefR = (_accurateDepthMode && (_gradOnly || _isVfxZero) && _atmoOuterPx > r)
+        ? Math.min(_atmoOuterPx, diagPx * 0.45)
+        : r;
+      const _strokeRing = (gap, color, width) => {
+        const minR = _ringHBounds
+          ? Math.max(1, physR_px * (1 + _ringHBounds.minH / _terrRadius_m) + gap)
+          : (_ringRefR + gap);
+        const maxR = _ringHBounds
+          ? Math.max(minR, physR_px * (1 + _ringHBounds.maxH / _terrRadius_m) + gap)
+          : (_ringRefR + gap);
+        if(maxR > diagPx * 0.5){
+          const toVX = W * 0.5 - sp.x, toVY = H * 0.5 - sp.y;
+          const distC = Math.hypot(toVX, toVY);
+          const halfDiag = diagPx * 0.55;
+          if(distC + halfDiag < minR || distC - halfDiag > maxR) return;
+          const baseAngle = Math.atan2(-toVY, toVX);
+          const halfAngle = Math.min(Math.PI, (diagPx * 2.4) / Math.max(1, minR));
+          const ringSteps = 128;
+          const startA = halfAngle < Math.PI - 1e-4 ? (baseAngle - halfAngle) : 0;
+          const spanA  = halfAngle < Math.PI - 1e-4 ? (halfAngle * 2) : Math.PI * 2;
+          ctx2.beginPath();
+          for(let _si = 0; _si <= ringSteps; _si++){
+            const rad = startA + (_si / ringSteps) * spanA;
+            const rPx = _surfaceRpx(rad) + gap;
+            const px = sp.x + rPx * Math.cos(rad);
+            const py = sp.y - rPx * Math.sin(rad);
+            _si === 0 ? ctx2.moveTo(px, py) : ctx2.lineTo(px, py);
+          }
+          if(halfAngle >= Math.PI - 1e-4) ctx2.closePath();
+        } else {
           const ringSteps = 128;
           ctx2.beginPath();
           for(let _si = 0; _si <= ringSteps; _si++){
             const rad = (_si / ringSteps) * Math.PI * 2;
-            const rPx = _surfaceRpx(rad) + RING_GAP;
+            const rPx = _surfaceRpx(rad) + gap;
             const px = sp.x + rPx * Math.cos(rad);
             const py = sp.y - rPx * Math.sin(rad);
             _si === 0 ? ctx2.moveTo(px, py) : ctx2.lineTo(px, py);
           }
           ctx2.closePath();
-          ctx2.strokeStyle='rgba(80,180,255,0.75)'; ctx2.lineWidth=1.5;
-          ctx2.setLineDash([4,4]); ctx2.stroke(); ctx2.setLineDash([]);
         }
-        if(_hasGrpRing){
-          const GS_GAP = _hasSelRing ? 10 : 6;
-          const ringSteps2 = 128;
-          ctx2.beginPath();
-          for(let _si = 0; _si <= ringSteps2; _si++){
-            const rad = (_si / ringSteps2) * Math.PI * 2;
-            const rPx = _surfaceRpx(rad) + GS_GAP;
-            const px = sp.x + rPx * Math.cos(rad);
-            const py = sp.y - rPx * Math.sin(rad);
-            _si === 0 ? ctx2.moveTo(px, py) : ctx2.lineTo(px, py);
-          }
-          ctx2.closePath();
-          ctx2.strokeStyle = 'rgba(255,155,40,0.9)';
-          ctx2.lineWidth = 2;
-          ctx2.setLineDash([4,4]); ctx2.stroke(); ctx2.setLineDash([]);
-        }
+        ctx2.strokeStyle = color; ctx2.lineWidth = width;
+        ctx2.setLineDash([4,4]); ctx2.stroke(); ctx2.setLineDash([]);
+      };
+      _emitOverlay(() => {
+        ctx2.save();
+        ctx2.globalAlpha = bodyFadeA;
+        if(_hasSelRing) _strokeRing(6, 'rgba(80,180,255,0.75)', 1.5);
+        if(_hasGrpRing) _strokeRing(_hasSelRing ? 10 : 6, 'rgba(255,155,40,0.9)', 2);
         ctx2.restore();
       });
     }
@@ -3741,8 +3799,8 @@ function _drawViewportNow(){
   });
 
   if(_depthQueue){
-    // ── Accurate Depth Mode: global Z-sorted render across all bodies & layers ──
-    _depthQueue.sort((a, b) => (b.z - a.z) || (a.order - b.order));
+    // ── Accurate Depth Mode: SFS-exact SortingLayer -> sortingOrder -> positionZ descending ──
+    _depthQueue.sort((a, b) => (a.layer - b.layer) || (a.order - b.order) || (b.z - a.z) || (a.sub - b.sub) || (a.seq - b.seq));
     for(let _di = 0; _di < _depthQueue.length; _di++){
       try {
         _depthQueue[_di].fn();

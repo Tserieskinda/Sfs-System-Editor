@@ -1405,7 +1405,6 @@ function toggleOrbitHas(){
   document.getElementById('or-has').classList.toggle('on');
   toggleOrbit();
 }
-function toggleRings(){ const on=tog('rng-has'); document.getElementById('rings-fields').style.opacity=on?'1':'0.35'; document.getElementById('rings-fields').style.pointerEvents=on?'all':'none'; }
 function toggleWater(){ const on=tog('wt-has'); document.getElementById('water-fields').style.opacity=on?'1':'0.35'; document.getElementById('water-fields').style.pointerEvents=on?'all':'none'; }
 function toggleTerrain(){
   const on = tog('ter-has');
