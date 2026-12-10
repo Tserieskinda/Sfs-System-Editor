@@ -1,0 +1,5 @@
+{
+  "name": "SFS System Editor",
+  "description": "Interactive planetary system editor for Spaceflight Simulator with orbital viewport, texture generators, heightmap tools, and featured system packs.",
+  "requestFramePermissions": []
+}

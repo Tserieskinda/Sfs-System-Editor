@@ -1,11 +1,19 @@
 // PERF: starfield/aurora are time-based (not per-frame-stepped), so cap them at ~30fps.
 // Halves the full-screen canvas raster + compositor commit cost that competes with the viewport render.
 let _bgLastT = 0;
+let _bgHasDrawn = false;
 let animId = 0; // shared by _bgGate and the background IIFE so cancelAnimationFrame cancels the live loop
 function _bgGate(fn){
   return function g(t){
-    if(t - _bgLastT < 32){ animId = requestAnimationFrame(g); return; }
-    _bgLastT = t; fn(t);
+    // Pause background repaints while the main orbital viewport is actively panning/zooming
+    // so compositor commits don't compete with heavy planet rendering.
+    if(t - _bgLastT < 32 || (_bgHasDrawn && performance.now() - (window._lastViewportDrawMs || 0) < 160)){
+      animId = requestAnimationFrame(g);
+      return;
+    }
+    _bgLastT = t;
+    _bgHasDrawn = true;
+    fn(t);
   };
 }
 // ════════════════════════════════ BACKGROUND THEMES ════════════════════════════════
@@ -166,13 +174,12 @@ function perlin2D(x, y){
         // code, since it's serialized Editor data, not in the .cs source).
         const baseR = 0.3 + Math.pow(sizeRoll, 3) * 2.0;
         const colRoll = Math.random();
-        const col = colRoll > 0.85 ? 'rgba(255,235,205,'
-                  : colRoll > 0.70 ? 'rgba(200,220,255,'
-                  :                  'rgba(255,255,255,';
+        const col = colRoll > 0.85 ? '#ffebcd'
+                  : colRoll > 0.70 ? '#c8dcff'
+                  :                  '#ffffff';
         particles.push({ x, y, baseR, col, noiseI: i });
       }
       function draw(t){
-        x.clearRect(0,0,c.width,c.height);
         x.fillStyle = '#000';
         x.fillRect(0,0,c.width,c.height);
         // Global star-intensity multiplier — mirrors the game's own mechanism
@@ -183,17 +190,25 @@ function perlin2D(x, y){
         const starIntensity = (typeof window._sfsBgStarIntensity === 'number')
           ? Math.max(0, Math.min(1, window._sfsBgStarIntensity)) : 1;
         if(starIntensity > 0.002){
-          particles.forEach(s=>{
+          for(let i = 0; i < particles.length; i++){
+            const s = particles[i];
             // Mirrors Stars.cs: Mathf.LerpUnclamped(0.6, 1.8, PerlinNoise(t*0.3, i))
             const pulse = 0.6 + 1.2 * perlin2D(t*0.0003, s.noiseI*0.7);
             const r = s.baseR * pulse;
             const a = Math.max(0, Math.min(1, 0.55 + 0.35*(pulse-1))) * starIntensity;
-            x.beginPath(); x.arc(s.x, s.y, r, 0, Math.PI*2);
-            x.fillStyle = s.col + a + ')'; x.fill();
-          });
+            x.globalAlpha = a;
+            x.fillStyle = s.col;
+            if(r < 1.0){
+              x.fillRect(s.x - r, s.y - r, r * 2, r * 2);
+            } else {
+              x.beginPath(); x.arc(s.x, s.y, r, 0, Math.PI*2); x.fill();
+            }
+          }
+          x.globalAlpha = 1;
         }
         animId = requestAnimationFrame(_bgGate(draw));
       }
+      _bgHasDrawn = false;
       animId = requestAnimationFrame(_bgGate(draw));
 
     } else if(bgTheme === 'nebula'){
@@ -232,9 +247,10 @@ function perlin2D(x, y){
           x.beginPath(); x.arc(s.x,s.y,s.r,0,Math.PI*2);
           x.fillStyle=`rgba(220,235,255,${a})`; x.fill();
         });
-        animId = requestAnimationFrame(draw);
+        animId = requestAnimationFrame(_bgGate(draw));
       }
-      animId = requestAnimationFrame(draw);
+      _bgHasDrawn = false;
+      animId = requestAnimationFrame(_bgGate(draw));
 
     } else if(bgTheme === 'matrix'){
       // Aurora Borealis — horizontal light curtains: tall vertical linear gradients, gently swaying

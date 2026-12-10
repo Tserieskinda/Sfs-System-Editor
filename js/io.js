@@ -808,6 +808,7 @@ async function loadZipFile(file){
     // Clear heightmap + terrain caches so entries from this system are re-parsed fresh.
     if(typeof _hmCache !== 'undefined') Object.keys(_hmCache).forEach(k => delete _hmCache[k]);
     if(typeof invalidateTerrainCache === 'function') invalidateTerrainCache('*');
+    if(typeof clearViewportRenderCaches === 'function') clearViewportRenderCaches();
     // Clear textureCache so stale textures from a previous load don't linger,
     // then immediately restore the asset-zip textures.
     Object.keys(textureCache).forEach(k => delete textureCache[k]);

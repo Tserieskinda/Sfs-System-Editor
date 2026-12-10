@@ -21,6 +21,74 @@ let dragging = false, dragSX, dragSY;
 let _imgConsumedDown = false; // true when imgMouseDown consumed the last mousedown — suppresses the click handler
 const BODY_PX = { star:28, planet:16, gasgiant:22, ringedgiant:22, marslike:14, mercurylike:12, moon:11, asteroid:7, blackhole:18, barycentre:5 };
 
+// Bounded plain-object LRU cache helpers — keeps VRAM usage safe on integrated GPUs
+// while remaining compatible with tools.js / sidebar.js resetting caches to `{}`.
+function _objCacheGet(cache, key){
+  if(!cache) return undefined;
+  const v = cache[key];
+  if(v !== undefined){ delete cache[key]; cache[key] = v; }
+  return v;
+}
+function _objCacheSet(cache, key, val, maxEntries){
+  if(!cache) return;
+  if(cache[key] !== undefined) delete cache[key];
+  cache[key] = val;
+  const keys = Object.keys(cache);
+  while(keys.length > maxEntries){
+    const oldKey = keys.shift();
+    const oldVal = cache[oldKey];
+    delete cache[oldKey];
+    if(oldVal && typeof HTMLCanvasElement !== 'undefined' && oldVal instanceof HTMLCanvasElement){
+      oldVal.width = 0; oldVal.height = 0;
+    }
+  }
+}
+function _disposeCanvasCache(cache){
+  if(!cache) return;
+  for(const k of Object.keys(cache)){
+    const v = cache[k];
+    if(v && typeof HTMLCanvasElement !== 'undefined' && v instanceof HTMLCanvasElement){
+      v.width = 0; v.height = 0;
+    }
+  }
+}
+function clearViewportRenderCaches(){
+  if(typeof drawViewport !== 'function') return;
+  _disposeCanvasCache(drawViewport._atmoPolarCache);
+  _disposeCanvasCache(drawViewport._cloudCache);
+  _disposeCanvasCache(drawViewport._waterCache);
+  _disposeCanvasCache(drawViewport._fogCache);
+  _disposeCanvasCache(drawViewport._tcDownCache);
+  _disposeCanvasCache(drawViewport._surfCache);
+  _disposeCanvasCache(drawViewport._fcTexCache);
+  _disposeCanvasCache(drawViewport._fcCompCache);
+  if(Array.isArray(drawViewport._fcScratchPool)){
+    for(const c of drawViewport._fcScratchPool){
+      if(c && typeof HTMLCanvasElement !== 'undefined' && c instanceof HTMLCanvasElement){
+        c.width = 0; c.height = 0;
+      }
+    }
+  }
+  drawViewport._atmoPolarCache = {};
+  drawViewport._atmoSrcCache   = {};
+  drawViewport._cloudCache     = {};
+  drawViewport._cloudSrcCache  = {};
+  drawViewport._waterCache     = {};
+  drawViewport._waterMaskPx    = {};
+  drawViewport._fogCache       = {};
+  drawViewport._tcDownCache    = {};
+  drawViewport._surfCache      = {};
+  drawViewport._surfCacheOrder = [];
+  drawViewport._fcTexCache     = {};
+  drawViewport._fcCompCache    = {};
+  drawViewport._fcScratchPool  = [];
+  drawViewport._orbitRGBCache  = {};
+  drawViewport._glowRGBCache   = {};
+  drawViewport._iconColCache   = {};
+  drawViewport._atmoStopCache  = {};
+  drawViewport._ringStopCache  = {};
+}
+
 // Draw a high-sided polygon approximating a circle — avoids the per-frame bezier
 // tessellation cost of ctx.arc() when the radius is large on screen.
 function polygonCircle(ctx, cx, cy, r, sides){
@@ -38,32 +106,43 @@ function getSMAScale(){
   let maxSMA = 0;
   names.forEach(n=>{
     const od = bodies[n].data.ORBIT_DATA;
-    if(od && effectiveSMA(od) > maxSMA) maxSMA = effectiveSMA(od);
+    const sma = od ? effectiveSMA(od) : 0;
+    if(Number.isFinite(sma) && sma > maxSMA) maxSMA = sma;
   });
-  const halfW = (vp.width || window.innerWidth) / 2;
+  const halfW = (vp.width || window.innerWidth || 800) / 2;
   let result;
-  if(maxSMA === 0){
+  if(maxSMA <= 0){
     const centerName = names.find(n => bodies[n].isCenter);
-    const centerR = centerName ? ((bodies[centerName].data.BASE_DATA||{}).radius || 1) : 1;
+    const rawR = centerName ? Number((bodies[centerName].data.BASE_DATA||{}).radius) : 1;
+    const centerR = (Number.isFinite(rawR) && rawR > 0 && rawR < 1e30) ? rawR : 1;
     result = 20 / centerR;
   } else {
     result = (halfW * SMA_SCALE_TARGET) / maxSMA;
   }
+  if(!Number.isFinite(result) || result <= 0) result = 1e-6;
   _cachedSMAScale = result;
   return result;
 }
 
 // Convert SMA (metres) → pixels given current scale
-function smaToPixels(sma){ return sma * getSMAScale(); }
+function smaToPixels(sma){
+  const s = Number.isFinite(sma) ? sma * getSMAScale() : 0;
+  return Number.isFinite(s) ? s : 0;
+}
 
 // Returns SMA scaled for the current viewDifficulty, matching game's SmaScale(planet).
 // Files store the Normal-mode SMA. Default multipliers: Normal=1, Hard=2, Realistic=20.
 // Per-body smaDifficultyScale overrides the default entirely (same as game behaviour).
 function effectiveSMA(od){
   if(!od) return 0;
+  const raw = Number(od.semiMajorAxis);
+  // Treat missing/non-finite/negative or Unity Infinity sentinel (1e38) safely as 0
+  if(!Number.isFinite(raw) || raw <= 0 || raw >= 1e30) return 0;
   const scale = od.smaDifficultyScale;
-  const mult = (scale && scale[viewDiffKey] != null) ? scale[viewDiffKey] : (_DEF_SMA_SCALE[viewDiffKey] ?? 1);
-  return od.semiMajorAxis * mult;
+  const rawMult = (scale && scale[viewDiffKey] != null) ? Number(scale[viewDiffKey]) : (_DEF_SMA_SCALE[viewDiffKey] ?? 1);
+  const mult = (Number.isFinite(rawMult) && rawMult >= 0 && rawMult < 1e30) ? rawMult : (_DEF_SMA_SCALE[viewDiffKey] ?? 1);
+  const res = raw * mult;
+  return Number.isFinite(res) ? res : 0;
 }
 
 // Default SMA difficulty multipliers — matches game's defaultDistanceScales: Normal=1, Hard=2, Realistic=20.
@@ -73,10 +152,14 @@ const _DEF_SMA_SCALE = { Normal: 1, Hard: 2, Realistic: 20 };
 // Mirrors Difficulty.RadiusScale() — defaultPlanetScales: Normal=1, Hard=2, Realistic=20
 const _DEF_RADIUS_SCALE = { normal: 1.0, hard: 2.0, realistic: 20.0 };
 function getRadiusDifficultyMult(bd){
-  if(!bd) return 1;
+  const def = _DEF_RADIUS_SCALE[viewDifficulty] ?? 1;
+  if(!bd) return def;
   const s = bd.radiusDifficultyScale;
-  if(s && s[viewDiffKey] != null) return s[viewDiffKey];
-  return _DEF_RADIUS_SCALE[viewDifficulty] ?? 1;
+  if(s && s[viewDiffKey] != null){
+    const v = Number(s[viewDiffKey]);
+    if(Number.isFinite(v) && v > 0 && v < 1e30) return v;
+  }
+  return def;
 }
 
 // Mirrors Difficulty.AtmosphereScale():
@@ -85,12 +168,19 @@ function getRadiusDifficultyMult(bd){
 //   3. DefaultAtmoHeightScale: Normal=1.0, Hard=1.6667, Realistic=3.3333
 const _DEF_ATMO_SCALE = { normal: 1.0, hard: 1.6666667, realistic: 3.3333333 };
 function getAtmoDifficultyMult(bd){
-  if(!bd) return 1;
+  const def = _DEF_ATMO_SCALE[viewDifficulty] ?? 1;
+  if(!bd) return def;
   const physScale = bd.ATMOSPHERE_PHYSICS_DATA?.heightDifficultyScale;
-  if(physScale && physScale[viewDiffKey] != null) return physScale[viewDiffKey];
+  if(physScale && physScale[viewDiffKey] != null){
+    const v = Number(physScale[viewDiffKey]);
+    if(Number.isFinite(v) && v >= 0 && v < 1e30) return v;
+  }
   const gradScale = bd.ATMOSPHERE_VISUALS_DATA?.GRADIENT?.heightDifficultyScale;
-  if(gradScale && gradScale[viewDiffKey] != null) return gradScale[viewDiffKey];
-  return _DEF_ATMO_SCALE[viewDifficulty] ?? 1;
+  if(gradScale && gradScale[viewDiffKey] != null){
+    const v = Number(gradScale[viewDiffKey]);
+    if(Number.isFinite(v) && v >= 0 && v < 1e30) return v;
+  }
+  return def;
 }
 
 function cycleDifficulty(){
@@ -248,6 +338,11 @@ function _distRingsReset(){
 // Keplerian: given SMA(px), ecc, argPeriapsis, return {cx,cy,rx,ry,angle, bodyX, bodyY}
 // In SFS, argument of periapsis rotates the ellipse. Body is placed at periapsis (true anomaly=0).
 function orbitGeometry(smaPx, ecc, aopDeg, parentCX, parentCY){
+  smaPx    = Number.isFinite(smaPx) && smaPx >= 0 ? smaPx : 0;
+  ecc      = Number.isFinite(ecc) ? Math.max(0, Math.min(0.999, ecc)) : 0;
+  aopDeg   = Number.isFinite(aopDeg) ? aopDeg : 0;
+  parentCX = Number.isFinite(parentCX) ? parentCX : 0;
+  parentCY = Number.isFinite(parentCY) ? parentCY : 0;
   const aop = aopDeg * Math.PI / 180;
   const rx = smaPx;                   // semi-major
   const ry = smaPx * Math.sqrt(1 - ecc*ecc);  // semi-minor
@@ -423,7 +518,8 @@ function computeSOI_m(name){
   const soiMult  = (od.multiplierSOI ?? 1.0) * soiDiff;
 
   // Core formula: SOI = sma × (mass_body / mass_parent)^0.4 × multiplierSOI
-  return sma_eff * Math.pow(mass_b / mass_p, 0.4) * soiMult;
+  const soi = sma_eff * Math.pow(mass_b / mass_p, 0.4) * soiMult;
+  return Number.isFinite(soi) ? soi : null;
 }
 
 function _fmtSOI_m(m){
@@ -1029,6 +1125,11 @@ function _isPlainIconBody(b){
 // everything else in the vanilla library stays deferred to the idle sweep.
 function _promoteReferencedTextures(){
   if(typeof ensureTextureDecoded !== 'function') return;
+  if(typeof _lazyTexRegistry !== 'undefined'){
+    let _hasLazy = false;
+    for(const _k in _lazyTexRegistry){ _hasLazy = true; break; }
+    if(!_hasLazy) return;
+  }
   for(const name in bodies){
     const d = bodies[name]?.data;
     if(!d) continue;
@@ -1052,6 +1153,28 @@ function _promoteReferencedTextures(){
 
 function _drawViewportNow(){
   _promoteReferencedTextures();
+  // Track global camera motion (both pan and zoom) once per frame so heavy
+  // offscreen rebuilds (atmospheres, front clouds, terrain, high-tap smoothing)
+  // stay fast during active interaction and refine ~140ms after motion stops.
+  const _camNow = performance.now();
+  const _vpMoved = (
+    drawViewport._lastVpZ == null ||
+    Math.abs(vpZ - drawViewport._lastVpZ) > drawViewport._lastVpZ * 0.005 ||
+    Math.abs(vpOffX - (drawViewport._lastVpOffX ?? vpOffX)) * vpZ > 0.5 ||
+    Math.abs(vpOffY - (drawViewport._lastVpOffY ?? vpOffY)) * vpZ > 0.5
+  );
+  if(_vpMoved) drawViewport._lastCamMoveT = _camNow;
+  drawViewport._lastVpZ = vpZ;
+  drawViewport._lastVpOffX = vpOffX;
+  drawViewport._lastVpOffY = vpOffY;
+  const _camSettled = (_camNow - (drawViewport._lastCamMoveT || 0)) > 120;
+  window._lastViewportDrawMs = _camNow;
+  if(!_camSettled){
+    clearTimeout(drawViewport._settleTimer);
+    drawViewport._settleTimer = setTimeout(() => {
+      if(typeof drawViewport === 'function') drawViewport();
+    }, 140);
+  }
   // ── Adaptive detail: measure real frame-to-frame time and back off the
   // shared detail baseline when frames are coming in slow, recover when
   // they're fast again. Only samples while draws are actually happening
@@ -1155,20 +1278,34 @@ function _drawViewportNow(){
     if(par && !bodies[par]) bodyWorldPos[par] = {x:0, y:0};
   });
 
-  // Up to 5 passes to resolve nested parents
-  for(let pass=0; pass<5; pass++){
-    names.forEach(name => {
-      if(bodyWorldPos[name]) return;
+  // Resolve nested parents to arbitrary depth, with cycle fallback
+  let _resolvedProgress = true;
+  while(_resolvedProgress){
+    _resolvedProgress = false;
+    for(let _ni = 0; _ni < names.length; _ni++){
+      const name = names[_ni];
+      if(bodyWorldPos[name]) continue;
       const od = bodies[name].data.ORBIT_DATA;
-      if(!od) return;
+      if(!od){ bodyWorldPos[name] = {x:0, y:0}; _resolvedProgress = true; continue; }
       const parentPos = bodyWorldPos[od.parent];
-      if(!parentPos) return; // parent not yet resolved
+      if(!parentPos) continue; // parent not yet resolved
       const smaPx = smaToPixels(effectiveSMA(od));
-      const ecc = Math.min(od.eccentricity||0, 0.999);
-      const aop = od.argumentOfPeriapsis||0;
+      const rawEcc = Number(od.eccentricity);
+      const ecc = Number.isFinite(rawEcc) ? Math.max(0, Math.min(0.999, rawEcc)) : 0;
+      const rawAop = Number(od.argumentOfPeriapsis);
+      const aop = Number.isFinite(rawAop) ? rawAop : 0;
       const g = orbitGeometry(smaPx, ecc, aop, parentPos.x, parentPos.y);
-      bodyWorldPos[name] = {x: g.bodyX, y: g.bodyY};
-    });
+      bodyWorldPos[name] = {
+        x: Number.isFinite(g.bodyX) ? g.bodyX : parentPos.x,
+        y: Number.isFinite(g.bodyY) ? g.bodyY : parentPos.y
+      };
+      _resolvedProgress = true;
+    }
+  }
+  // Anchor any remaining unresolved bodies (e.g. parent cycles) safely at origin
+  for(let _ni = 0; _ni < names.length; _ni++){
+    const name = names[_ni];
+    if(!bodyWorldPos[name]) bodyWorldPos[name] = {x:0, y:0};
   }
 
   // ── STEP 3: compute LOD visibility/fade, then draw bodies ──
@@ -1295,14 +1432,17 @@ function _drawViewportNow(){
 
     const smaPx = smaToPixels(effectiveSMA(od));
     const rxS = smaPx * vpZ;
-    if(rxS < 0.5) return; // sub-pixel — skip
+    if(!Number.isFinite(rxS) || rxS < 0.5) return; // sub-pixel or invalid — skip
 
-    const ecc = Math.min(od.eccentricity||0, 0.999);
-    const aop = od.argumentOfPeriapsis||0;
+    const rawEcc = Number(od.eccentricity);
+    const ecc = Number.isFinite(rawEcc) ? Math.max(0, Math.min(0.999, rawEcc)) : 0;
+    const rawAop = Number(od.argumentOfPeriapsis);
+    const aop = Number.isFinite(rawAop) ? rawAop : 0;
     const parentPos = bodyWorldPos[od.parent] || {x:0,y:0};
     const g = orbitGeometry(smaPx, ecc, aop, parentPos.x, parentPos.y);
     const sc = worldToScreen(g.ellCX, g.ellCY);
     const ryS = g.ry * vpZ;
+    if(!Number.isFinite(sc.x) || !Number.isFinite(sc.y) || !Number.isFinite(ryS) || ryS < 0) return;
 
     // Off-screen cull: ellipse bounding box vs viewport (with margin)
     const margin = 4;
@@ -1399,9 +1539,10 @@ function _drawViewportNow(){
       ctx2.setLineDash([4, 6]);
       ctx2.lineWidth = 0.7;
 
+      if(Number.isFinite(_cSP.x) && Number.isFinite(_cSP.y))
       for(const {m, label} of _RINGS){
         const _rpx = m * _smaScl * vpZ;
-        if(_rpx < 20 || _rpx > _diagPx2 * 4) continue;
+        if(!Number.isFinite(_rpx) || _rpx < 20 || _rpx > _diagPx2 * 4) continue;
 
         const _fadeIn    = Math.min(1, (_rpx - 20) / 20);
         const _coverage  = Math.min(1, _diagPx2 / _rpx);
@@ -1474,7 +1615,7 @@ function _drawViewportNow(){
       const _coldEdgePx = _outerPx + _bandWidth * 1.4;
 
       const _diagPx3 = Math.hypot(vp.width, vp.height);
-      if(_coldEdgePx > 8 && _hotEdgePx < _diagPx3 * 3){
+      if(Number.isFinite(_hzSP.x) && Number.isFinite(_hzSP.y) && Number.isFinite(_coldEdgePx) && _coldEdgePx > 8 && _hotEdgePx < _diagPx3 * 3){
         ctx2.save();
         // Fade the whole overlay in as it grows on-screen, same shape as the
         // distance-rings fade, so it doesn't pop in harshly when zooming.
@@ -1628,7 +1769,8 @@ function _drawViewportNow(){
       return; // LOD cull
     }
 
-    const bodyRadius_m = (b.data.BASE_DATA||{}).radius || 1;
+    const _rawRadius = Number((b.data.BASE_DATA||{}).radius);
+    const bodyRadius_m = (Number.isFinite(_rawRadius) && _rawRadius > 0 && _rawRadius < 1e30) ? _rawRadius : 1;
 
     // Fixed icon sizes — always the same pixel size regardless of zoom.
     // physR_px grows as you zoom in; once it exceeds the icon, the icon takes over.
@@ -1653,21 +1795,25 @@ function _drawViewportNow(){
     // removing it lets the planet fill and exceed the screen when zoomed in,
     // and keeps atmosphere/clouds proportional at all zoom levels.
     const r = Math.max(iconR, physR_px);
+    if(!Number.isFinite(sp.x) || !Number.isFinite(sp.y) || !Number.isFinite(physR_px) || !Number.isFinite(r) || r <= 0) return;
 
     // Screen-space cull: use atmosphere outer radius so atmo doesn't flicker
     // when the planet disc goes off-screen but the halo is still visible.
     // Also extend for rings — physR_px * (endRadius/bodyRadius) is the physical ring outer extent.
     let _cullR = r;
-    if(b.data.ATMOSPHERE_PHYSICS_DATA && b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT){
+    if((b.data.ATMOSPHERE_PHYSICS_DATA || !b.data.TERRAIN_DATA) && b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT){
       const _GRD = b.data.ATMOSPHERE_VISUALS_DATA.GRADIENT;
-      const _outerM = (b.data.ATMOSPHERE_PHYSICS_DATA.height || 0) +
-                      (_GRD.positionZ || 0) + (_GRD.height || 0);
-      if(_outerM > 0) _cullR = Math.max(r, r * (bodyRadius_m + _outerM) / bodyRadius_m);
+      const _cAtmoMult = getAtmoDifficultyMult(b.data);
+      const _outerM = ((b.data.ATMOSPHERE_PHYSICS_DATA?.height || 0) + (_GRD.height || 0)) * _cAtmoMult;
+      if(Number.isFinite(_outerM) && _outerM > 0){
+        const _cReff = Math.max(1e-6, bodyRadius_m * radiusMult);
+        _cullR = Math.max(_cullR, Math.max(r, physR_px * (_cReff + _outerM) / _cReff));
+      }
     }
     if(b.data.RINGS_DATA && b.data.RINGS_DATA.endRadius){
       // Use r (display-clamped radius) times the ring ratio for cull — safe and bounded
-      const _ringRatio = b.data.RINGS_DATA.endRadius / ((b.data.BASE_DATA||{}).radius || 1);
-      _cullR = Math.max(_cullR, r * _ringRatio);
+      const _ringRatio = b.data.RINGS_DATA.endRadius / bodyRadius_m;
+      if(Number.isFinite(_ringRatio) && _ringRatio > 0) _cullR = Math.max(_cullR, r * _ringRatio);
     }
     // Extend for FRONT_CLOUDS_DATA too — same reasoning as atmosphere above, but this
     // one matters far more in practice: the "invisible carrier" pattern (a near-zero-
@@ -1766,6 +1912,7 @@ function _drawViewportNow(){
     const [c1, c2] = (b.color || '#aaaaaa,#555555').split(',');
 
     ctx2.save();
+    try {
     ctx2.globalAlpha = bodyFadeA;
 
     // ── Barycentre: small cross marker ──
@@ -1794,12 +1941,11 @@ function _drawViewportNow(){
                                  b.data.RINGS_DATA || b.data.TERRAIN_DATA ||
                                  (b.data.LANDMARKS && b.data.LANDMARKS.length));
       if(!_hasOwnVisuals){
-        ctx2.restore(); // must restore before early return
-        return;
+        return; // finally block below restores ctx2
       }
       // fall through, deliberately NOT restoring — the rest of the per-body
       // pipeline expects ctx2 to still be in the bodyFadeA-applied save state
-      // (it's balanced by the "end bodyFadeA globalAlpha" restore further down).
+      // (it's balanced by the finally block at the end of the body pass).
     }
 
     // ── Star / black hole glow ──
@@ -1839,30 +1985,32 @@ function _drawViewportNow(){
       // Multi-stop exponential glow: tight bright core + wide diffuse bloom
       // Inner radius = 0 so the disc centre is always filled (no black hole at large radii).
       const glowR = Math.min(r * (isBH ? 5 : 4), diagPx * 1.5);
-      const grd = ctx2.createRadialGradient(sp.x, sp.y, 0, sp.x, sp.y, glowR);
-      if(isBH){
-        // Black hole: dark centre, electric blue/purple ring
-        grd.addColorStop(0,    `rgba(0,0,0,1)`);
-        grd.addColorStop(0.08, `rgba(${sr},${sg},${sb},0.9)`);
-        grd.addColorStop(0.18, `rgba(${sr},${sg},${sb},0.4)`);
-        grd.addColorStop(0.35, `rgba(${sr},${sg},${sb},0.12)`);
-        grd.addColorStop(1,    `rgba(${sr},${sg},${sb},0)`);
-      } else {
-        // Star: blinding white core fading through surface colour to transparent bloom
-        grd.addColorStop(0,    `rgba(255,255,255,0.95)`);  // white hot centre
-        grd.addColorStop(0.04, `rgba(255,255,255,0.9)`);   // keep white across core
-        grd.addColorStop(0.12, `rgba(${sr},${sg},${sb},0.85)`); // transition to surface colour
-        grd.addColorStop(0.25, `rgba(${sr},${sg},${sb},0.45)`);
-        grd.addColorStop(0.45, `rgba(${sr},${sg},${sb},0.15)`);
-        grd.addColorStop(0.7,  `rgba(${sr},${sg},${sb},0.04)`);
-        grd.addColorStop(1,    `rgba(${sr},${sg},${sb},0)`);
+      if(Number.isFinite(glowR) && glowR > 0){
+        const grd = ctx2.createRadialGradient(sp.x, sp.y, 0, sp.x, sp.y, glowR);
+        if(isBH){
+          // Black hole: dark centre, electric blue/purple ring
+          grd.addColorStop(0,    `rgba(0,0,0,1)`);
+          grd.addColorStop(0.08, `rgba(${sr},${sg},${sb},0.9)`);
+          grd.addColorStop(0.18, `rgba(${sr},${sg},${sb},0.4)`);
+          grd.addColorStop(0.35, `rgba(${sr},${sg},${sb},0.12)`);
+          grd.addColorStop(1,    `rgba(${sr},${sg},${sb},0)`);
+        } else {
+          // Star: blinding white core fading through surface colour to transparent bloom
+          grd.addColorStop(0,    `rgba(255,255,255,0.95)`);  // white hot centre
+          grd.addColorStop(0.04, `rgba(255,255,255,0.9)`);   // keep white across core
+          grd.addColorStop(0.12, `rgba(${sr},${sg},${sb},0.85)`); // transition to surface colour
+          grd.addColorStop(0.25, `rgba(${sr},${sg},${sb},0.45)`);
+          grd.addColorStop(0.45, `rgba(${sr},${sg},${sb},0.15)`);
+          grd.addColorStop(0.7,  `rgba(${sr},${sg},${sb},0.04)`);
+          grd.addColorStop(1,    `rgba(${sr},${sg},${sb},0)`);
+        }
+        ctx2.save();
+        ctx2.globalAlpha *= glowSuppressFade;
+        ctx2.globalCompositeOperation = 'lighter';
+        ctx2.beginPath(); ctx2.arc(sp.x, sp.y, glowR, 0, Math.PI*2);
+        ctx2.fillStyle = grd; ctx2.fill();
+        ctx2.restore();
       }
-      ctx2.save();
-      ctx2.globalAlpha *= glowSuppressFade;
-      ctx2.globalCompositeOperation = 'lighter';
-      ctx2.beginPath(); ctx2.arc(sp.x, sp.y, glowR, 0, Math.PI*2);
-      ctx2.fillStyle = grd; ctx2.fill();
-      ctx2.restore();
     }
 
     // ── Rings (RINGS_DATA) — drawn behind planet disc ──
@@ -1890,22 +2038,10 @@ function _drawViewportNow(){
           if(ringFade > 0.01){
             const safeOuter  = Math.min(outer_px, diagPx * 4);
             const safeInner  = Math.min(inner_px, safeOuter * 0.9999);
-            if(safeOuter > 0.5 && safeOuter > safeInner){
+            if(Number.isFinite(safeInner) && Number.isFinite(safeOuter) && safeOuter > 0.5 && safeOuter > safeInner){
               // Cache ring stop strings per body+ringFade (colour-only, position-independent)
               if(!drawViewport._ringStopCache) drawViewport._ringStopCache = {};
               // ── Ground truth from decompiled source + RenderDoc capture ──
-              // 1) Radial mapping: Rings.cs builds the ring mesh with vertex UV magnitude hardcoded to 1 at
-              //    the inner edge and 2 at the outer edge (array2[i*2]=vector, array2[i*2+1]=vector*2f),
-              //    REGARDLESS of the true endRadius/startRadius ratio. The GPU linearly interpolates that
-              //    UV between the two vertex rings, so at fraction s (0=inner,1=outer) magnitude = (1+s).
-              //    Shader: texU = length(v1.xy) - 1 = s. So texU is simply the ring's own 0..1 width
-              //    fraction — confirmed via RenderDoc mesh viewer (TEXCOORD0 1.00 -> 2.00). Matches the
-              //    original t=i/N mapping below; no ring-ratio correction needed.
-              // 2) Colour: Planet.cs CreateRingsMaterial() only calls material.SetTexture("_RingsTex", ...)
-              //    — mapColor is NEVER sent to this shader (it's only read in MapEnvironment.cs for the flat
-              //    2D map-view dot, a different render entirely). The cb0[2]=(1,0.95,1.2,0) seen in RenderDoc
-              //    is an unset material default, and only .x is read (broadcast, no-op at 1.0). So the real
-              //    planet-view ring colour is just the ramp texture's own RGBA, unmodified.
               const ringStopKey = ringTex + '|' + ringFade.toFixed(3);
               if(!drawViewport._ringStopCache[ringStopKey]){
                 const N = 64;
@@ -2033,7 +2169,8 @@ function _drawViewportNow(){
     // bleeds through at the disc limb where the arc clip anti-aliases and where the
     // atmosphere texture bottom row is semi-transparent, producing a 1-2px dark ring.
     // Draw the surface colour as a solid disc here so the limb is always opaque.
-    if(atmoFade > 0 && !b.data.TERRAIN_DATA && b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT){
+    if(atmoFade > 0 && !b.data.TERRAIN_DATA && b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT &&
+       physR_px > 0 && sp.x + physR_px > 0 && sp.x - physR_px < W && sp.y + physR_px > 0 && sp.y - physR_px < H){
       const atmoTex0 = b.data.ATMOSPHERE_VISUALS_DATA.GRADIENT.texture;
       if(atmoTex0 && atmoTex0 !== 'None'){
         // Derive surface colour from the cached innermost texture row (same source
@@ -2044,9 +2181,17 @@ function _drawViewportNow(){
         ctx2.save();
         ctx2.globalAlpha = atmoFade;
         ctx2.globalCompositeOperation = 'source-over';
-        ctx2.beginPath(); ctx2.arc(sp.x, sp.y, physR_px, 0, Math.PI*2);
         ctx2.fillStyle = `rgb(${fr0},${fg0},${fb0})`;
-        ctx2.fill();
+        const _pR2 = physR_px * physR_px;
+        const _surfCoversVP = physR_px > diagPx * 0.5 &&
+          (sp.x*sp.x + sp.y*sp.y <= _pR2) && ((W-sp.x)*(W-sp.x) + sp.y*sp.y <= _pR2) &&
+          (sp.x*sp.x + (H-sp.y)*(H-sp.y) <= _pR2) && ((W-sp.x)*(W-sp.x) + (H-sp.y)*(H-sp.y) <= _pR2);
+        if(_surfCoversVP){
+          ctx2.fillRect(0, 0, W, H);
+        } else {
+          ctx2.beginPath(); ctx2.arc(sp.x, sp.y, physR_px, 0, Math.PI*2);
+          ctx2.fill();
+        }
         ctx2.restore();
       }
     }
@@ -2061,171 +2206,144 @@ function _drawViewportNow(){
       if((atmosH_m > 0 || _gradOnly) && atmoTex && atmoTex !== 'None'){
         const srcImg = textureCache[atmoTex];
         if(srcImg && srcImg.complete && srcImg.naturalWidth > 0){
-          // Always use physR_px (true physical pixel radius) for atmosphere sizing,
-          // NOT the display-clamped r — the atmosphere must stay at its real physical
-          // size regardless of the icon floor or zoom level.
-          // Denominator MUST be the radiusMult-scaled body radius (R_eff_px), not raw
-          // bodyRadius_m: physR_px already has radiusMult baked in (physR_px =
-          // bodyRadius_m*radiusMult*scale*vpZ), so dividing by unscaled bodyRadius_m
-          // lets radiusMult leak into the atmosphere-height term too. In-game, radius
-          // and atmosphere height are scaled by two INDEPENDENT difficulty multipliers
-          // (RadiusScale vs AtmosphereScale/atmoMult) — gradH_m below is already
-          // atmoMult-scaled, so the ratio must only re-apply radiusMult to the radius
-          // part. On Normal (radiusMult=1) this was invisible; on Hard/Realistic it
-          // made the halo balloon outward past its correct outer edge.
-          const R_eff_px_atmo = bodyRadius_m * radiusMult;
+          const R_eff_px_atmo = Math.max(1e-6, bodyRadius_m * radiusMult);
           const outer_r_px = physR_px * (R_eff_px_atmo + gradH_m) / R_eff_px_atmo;
-          if(outer_r_px > 0.5){
+          if(Number.isFinite(outer_r_px) && outer_r_px > 0.5 &&
+             sp.x + outer_r_px > 0 && sp.x - outer_r_px < W && sp.y + outer_r_px > 0 && sp.y - outer_r_px < H){
             const hasTerrain = !!b.data.TERRAIN_DATA;
-            // When the atmosphere outer edge exceeds the viewport diagonal, the planet
-            // disc has zoomed past the screen edge — only the surface is visible, not
-            // the halo ring. Skip the polar warp entirely in this case; it would produce
-            // a misaligned ring artifact at the limb because drawR clamping breaks the
-            // innerFrac/clip relationship.
-            // For non-terrain bodies (stars) the atmosphere fills inward so still render.
             const drawR = Math.min(outer_r_px, diagPx * 2);
             const innerFrac = physR_px / drawR; // physical ratio: planet disc / atmo outer
             if(hasTerrain && innerFrac >= 1.0){
               // Planet disc fills/exceeds viewport — nothing to draw
             } else {
-            const innerFracClamped = Math.min(0.999, innerFrac);
-
-            // ── Build or retrieve polar disc canvas ──
-            // Quantise innerFrac to 0.025 steps (~40 buckets) so the cache doesn't
-            // rebuild on every zoom tick. Previously .toFixed(4) caused a fresh
-            // 512k-pixel rebuild every frame while zooming, causing severe lag.
-            const innerFracQ = (Math.round(innerFracClamped / 0.025) * 0.025).toFixed(3);
-            if(!drawViewport._atmoPolarCache) drawViewport._atmoPolarCache = {};
-            const cacheKey = atmoTex + '|' + innerFracQ;
-            let polarCanvas = drawViewport._atmoPolarCache[cacheKey];
-
-            if(!polarCanvas){
-              // Build source pixel buffer once per texture
+              // Ensure source pixel buffer + precomputed inner-row mean RGBA
               if(!drawViewport._atmoSrcCache) drawViewport._atmoSrcCache = {};
-              if(!drawViewport._atmoSrcCache[atmoTex]){
+              let _atmoSrc = _objCacheGet(drawViewport._atmoSrcCache, atmoTex);
+              if(!_atmoSrc){
                 const sc = document.createElement('canvas');
                 sc.width = srcImg.naturalWidth; sc.height = srcImg.naturalHeight;
                 sc.getContext('2d').drawImage(srcImg, 0, 0);
-                drawViewport._atmoSrcCache[atmoTex] = {
-                  data: sc.getContext('2d').getImageData(0,0,sc.width,sc.height).data,
-                  w: sc.width, h: sc.height
+                const srcD = sc.getContext('2d').getImageData(0,0,sc.width,sc.height).data;
+                const innerRow = sc.height - 1;
+                let rSum=0,gSum=0,bSum=0,aSum=0;
+                for(let ix=0;ix<sc.width;ix++){
+                  const ii=(innerRow*sc.width+ix)*4;
+                  rSum+=srcD[ii]; gSum+=srcD[ii+1]; bSum+=srcD[ii+2]; aSum+=srcD[ii+3];
+                }
+                const cnt = Math.max(1, sc.width);
+                _atmoSrc = {
+                  data: srcD, w: sc.width, h: sc.height,
+                  innerRGBA: [rSum/cnt+.5|0, gSum/cnt+.5|0, bSum/cnt+.5|0, aSum/cnt+.5|0]
                 };
+                _objCacheSet(drawViewport._atmoSrcCache, atmoTex, _atmoSrc, 32);
               }
-              const {data: srcD, w: SW, h: SH} = drawViewport._atmoSrcCache[atmoTex];
+              const {data: srcD, w: SW, h: SH, innerRGBA} = _atmoSrc;
+              const [inner_r, inner_g, inner_b, inner_a] = innerRGBA;
 
-              // Use higher resolution for thin atmospheres (small innerFrac gap)
-              // or large bodies (physR_px already big on screen), so each texture
-              // row maps to enough polar-canvas pixels and the limb stays sharp.
-              const atmoBandFrac = 1 - innerFracClamped;
-              const SZ = (atmoBandFrac < 0.15 || physR_px > 120) ? 1024 : 512;
-              polarCanvas = document.createElement('canvas');
-              polarCanvas.width = SZ; polarCanvas.height = SZ;
-              const pCtx = polarCanvas.getContext('2d');
-              const outD = pCtx.createImageData(SZ, SZ);
-              const od = outD.data;
-              const half = SZ / 2;
+              const _drawR2 = drawR * drawR;
+              const _atmoCoversVP = drawR > diagPx * 0.5 &&
+                (sp.x*sp.x + sp.y*sp.y <= _drawR2) && ((W-sp.x)*(W-sp.x) + sp.y*sp.y <= _drawR2) &&
+                (sp.x*sp.x + (H-sp.y)*(H-sp.y) <= _drawR2) && ((W-sp.x)*(W-sp.x) + (H-sp.y)*(H-sp.y) <= _drawR2);
 
-              // Pre-sample the innermost texture row (bottom of atmosphere = planet surface colour)
-              // so pixels inside innerFracClamped can be filled solid instead of left transparent.
-              // Transparent inner pixels composite as black over the canvas → dark gap ring.
-              let inner_r = 255, inner_g = 255, inner_b = 255, inner_a = 255;
-              {
-                const innerRow = SH - 1; // bottom row = planet surface
-                let rSum=0,gSum=0,bSum=0,aSum=0, cnt=0;
-                for(let ix=0;ix<SW;ix++){
-                  const ii=(innerRow*SW+ix)*4;
-                  rSum+=srcD[ii]; gSum+=srcD[ii+1]; bSum+=srcD[ii+2]; aSum+=srcD[ii+3]; cnt++;
-                }
-                inner_r=rSum/cnt+.5|0; inner_g=gSum/cnt+.5|0;
-                inner_b=bSum/cnt+.5|0; inner_a=aSum/cnt+.5|0;
-              }
-
-              const _lut = _getPolarLUT(SZ), _lutRad = _lut.rad, _lutU = _lut.uu;
-              const _invBand = 1 / (1 - innerFracClamped);
-              for(let py = 0; py < SZ; py++){
-                for(let ppx = 0; ppx < SZ; ppx++){
-                  const li = py*SZ + ppx;
-                  const radFrac = _lutRad[li];
-                  const oi = li*4;
-
-                  if(radFrac > 1.0){ od[oi+3]=0; continue; }
-
-                  // Pixels inside the planet disc: fill with innermost atmosphere colour
-                  // (fully opaque) so there is no transparent zone that composites as black.
-                  if(radFrac <= innerFracClamped){
-                    od[oi]=inner_r; od[oi+1]=inner_g; od[oi+2]=inner_b; od[oi+3]=inner_a;
-                    continue;
+              // Fast path: non-terrain body zoomed close enough that the solid inner colour
+              // fills >= 99.8% of drawR — identical pixels without building a polar canvas!
+              if(!hasTerrain && innerFrac >= 0.998){
+                if(inner_a > 0){
+                  ctx2.save();
+                  ctx2.globalAlpha = atmoFade;
+                  ctx2.globalCompositeOperation = 'lighter';
+                  ctx2.fillStyle = `rgba(${inner_r},${inner_g},${inner_b},${(inner_a/255).toFixed(3)})`;
+                  if(_atmoCoversVP){
+                    ctx2.fillRect(0, 0, W, H);
+                  } else {
+                    ctx2.beginPath();
+                    ctx2.arc(sp.x, sp.y, drawR, 0, Math.PI*2);
+                    ctx2.fill();
                   }
-
-                  const u = _lutU[li];
-
-                  const t = (radFrac - innerFracClamped) * _invBand;
-                  const texRowF = (1 - t) * (SH - 1);
-                  const sx = Math.min(SW-1, Math.max(0, Math.round(u * (SW-1))));
-                  // Bilinear interpolation along Y to avoid hard row-quantisation rings
-                  const sy0 = Math.min(SH-1, Math.max(0, Math.floor(texRowF)));
-                  const sy1 = Math.min(SH-1, sy0 + 1);
-                  const fy  = texRowF - sy0;
-                  const si0 = (sy0 * SW + sx) * 4;
-                  const si1 = (sy1 * SW + sx) * 4;
-                  od[oi]   = srcD[si0]   + (srcD[si1]   - srcD[si0])   * fy + 0.5 | 0;
-                  od[oi+1] = srcD[si0+1] + (srcD[si1+1] - srcD[si0+1]) * fy + 0.5 | 0;
-                  od[oi+2] = srcD[si0+2] + (srcD[si1+2] - srcD[si0+2]) * fy + 0.5 | 0;
-                  od[oi+3] = srcD[si0+3] + (srcD[si1+3] - srcD[si0+3]) * fy + 0.5 | 0;
+                  ctx2.restore();
                 }
-              }
-              pCtx.putImageData(outD, 0, 0);
-              drawViewport._atmoPolarCache[cacheKey] = polarCanvas;
-            }
+              } else {
+                const innerFracClamped = Math.min(0.999, innerFrac);
+                const innerFracQ = (Math.round(innerFracClamped / 0.025) * 0.025).toFixed(3);
+                const atmoBandFrac = 1 - innerFracClamped;
+                const targetSZ = (atmoBandFrac < 0.15 || physR_px > 120) ? 1024 : 512;
+                // Cap polar canvas rebuild resolution while panning/zooming, then refine when settled
+                const SZ = _camSettled ? targetSZ : Math.min(512, targetSZ);
 
-            // ── Draw the polar disc — viewport-cropped ──
-            // When drawR is huge (large star atmosphere zoomed in) the full-disc
-            // drawImage scales a 512px canvas to thousands of screen pixels, forcing
-            // the GPU to process an enormous blit even though only a small viewport
-            // slice is visible. Instead we compute exactly which portion of the polar
-            // canvas maps onto the current viewport and only blit that rectangle.
-            // The arc clip below then masks it to the correct disc/ring shape.
-            ctx2.save();
-            ctx2.globalAlpha = atmoFade;
-            ctx2.globalCompositeOperation = hasTerrain ? 'source-over' : 'lighter';
+                if(!drawViewport._atmoPolarCache) drawViewport._atmoPolarCache = {};
+                const cacheKey = atmoTex + '|' + innerFracQ + '|' + SZ;
+                let polarCanvas = _objCacheGet(drawViewport._atmoPolarCache, cacheKey);
 
-            if(hasTerrain){
-              ctx2.beginPath();
-              ctx2.arc(sp.x, sp.y, drawR, 0, Math.PI*2);
-              ctx2.clip();
-            } else {
-              ctx2.beginPath();
-              ctx2.arc(sp.x, sp.y, drawR, 0, Math.PI*2);
-              ctx2.clip();
-            }
+                if(!polarCanvas){
+                  polarCanvas = document.createElement('canvas');
+                  polarCanvas.width = SZ; polarCanvas.height = SZ;
+                  const pCtx = polarCanvas.getContext('2d');
+                  const outD = pCtx.createImageData(SZ, SZ);
+                  const od = outD.data;
+                  const _lut = _getPolarLUT(SZ), _lutRad = _lut.rad, _lutU = _lut.uu;
+                  const _invBand = 1 / (1 - innerFracClamped);
+                  const totalPx = SZ * SZ;
+                  for(let li = 0; li < totalPx; li++){
+                    const radFrac = _lutRad[li];
+                    if(radFrac > 1.0) continue; // outD starts zeroed
+                    const oi = li * 4;
+                    if(radFrac <= innerFracClamped){
+                      od[oi]=inner_r; od[oi+1]=inner_g; od[oi+2]=inner_b; od[oi+3]=inner_a;
+                      continue;
+                    }
+                    const t = (radFrac - innerFracClamped) * _invBand;
+                    const texRowF = (1 - t) * (SH - 1);
+                    const sx = Math.min(SW-1, Math.max(0, Math.round(_lutU[li] * (SW-1))));
+                    const sy0 = Math.min(SH-1, Math.max(0, Math.floor(texRowF)));
+                    const sy1 = Math.min(SH-1, sy0 + 1);
+                    const fy  = texRowF - sy0;
+                    const si0 = (sy0 * SW + sx) * 4;
+                    const si1 = (sy1 * SW + sx) * 4;
+                    od[oi]   = srcD[si0]   + (srcD[si1]   - srcD[si0])   * fy + 0.5 | 0;
+                    od[oi+1] = srcD[si0+1] + (srcD[si1+1] - srcD[si0+1]) * fy + 0.5 | 0;
+                    od[oi+2] = srcD[si0+2] + (srcD[si1+2] - srcD[si0+2]) * fy + 0.5 | 0;
+                    od[oi+3] = srcD[si0+3] + (srcD[si1+3] - srcD[si0+3]) * fy + 0.5 | 0;
+                  }
+                  pCtx.putImageData(outD, 0, 0);
+                  _objCacheSet(drawViewport._atmoPolarCache, cacheKey, polarCanvas, 36);
+                }
 
-            {
-              const SZ = polarCanvas.width; // 512
-              const fullD = drawR * 2;      // full disc diameter in screen px
+                // ── Draw the polar disc — viewport-cropped ──
+                ctx2.save();
+                ctx2.globalAlpha = atmoFade;
+                ctx2.globalCompositeOperation = hasTerrain ? 'source-over' : 'lighter';
 
-              // Destination rect: intersection of the full disc bounding box with viewport
-              const discL = sp.x - drawR, discT = sp.y - drawR;
-              const dstX = Math.max(0, discL);
-              const dstY = Math.max(0, discT);
-              const dstR = Math.min(W, discL + fullD);
-              const dstB = Math.min(H, discT + fullD);
-              const dstW = dstR - dstX;
-              const dstH = dstB - dstY;
+                if(!_atmoCoversVP){
+                  ctx2.beginPath();
+                  ctx2.arc(sp.x, sp.y, drawR, 0, Math.PI*2);
+                  ctx2.clip();
+                }
 
-              if(dstW > 0 && dstH > 0){
-                // Corresponding source rect in the 512×512 polar canvas
-                const scale = SZ / fullD; // polar-canvas px per screen px
-                const srcX = (dstX - discL) * scale;
-                const srcY = (dstY - discT) * scale;
-                const srcW = dstW * scale;
-                const srcH = dstH * scale;
-                ctx2.imageSmoothingEnabled = true;
-                ctx2.imageSmoothingQuality = 'high';
-                ctx2.drawImage(polarCanvas, srcX, srcY, srcW, srcH, dstX, dstY, dstW, dstH);
-              }
-            }
+                {
+                  const pSZ = polarCanvas.width;
+                  const fullD = drawR * 2;
+                  const discL = sp.x - drawR, discT = sp.y - drawR;
+                  const dstX = Math.max(0, discL);
+                  const dstY = Math.max(0, discT);
+                  const dstR = Math.min(W, discL + fullD);
+                  const dstB = Math.min(H, discT + fullD);
+                  const dstW = dstR - dstX;
+                  const dstH = dstB - dstY;
 
-            ctx2.restore();
+                  if(dstW > 0 && dstH > 0){
+                    const scaleP = pSZ / fullD;
+                    const srcX = (dstX - discL) * scaleP;
+                    const srcY = (dstY - discT) * scaleP;
+                    const srcW = dstW * scaleP;
+                    const srcH = dstH * scaleP;
+                    ctx2.imageSmoothingEnabled = true;
+                    ctx2.imageSmoothingQuality = _camSettled ? 'high' : 'low';
+                    ctx2.drawImage(polarCanvas, srcX, srcY, srcW, srcH, dstX, dstY, dstW, dstH);
+                  }
+                }
+
+                ctx2.restore();
+              } // end polar-canvas branch
             } // end else (innerFrac < 1.0)
           }
         }
@@ -2322,21 +2440,15 @@ function _drawViewportNow(){
 
     if (!drawViewport._lastPhysR) drawViewport._lastPhysR = {};
     if (!drawViewport._lastMoveT) drawViewport._lastMoveT = {};
-    const _now = performance.now();
+    const _now = _camNow;
     const _prevPhysR = drawViewport._lastPhysR[name];
     const _movedNow = _prevPhysR != null && Math.abs(physR_px - _prevPhysR) > _prevPhysR * 0.015;
     if (_movedNow || _prevPhysR == null) drawViewport._lastMoveT[name] = _now;
     drawViewport._lastPhysR[name] = physR_px;
 
     const SETTLE_MS = 120;
-    const _settled = (_now - (drawViewport._lastMoveT[name] || 0)) > SETTLE_MS;
-    // drawViewport() is event-driven (called from pan/zoom input handlers
-    // elsewhere) — nothing else guarantees a frame fires ~120ms after the
-    // LAST zoom tick to actually cross the settle threshold and resolve full
-    // LOD. Schedule that follow-up frame ourselves so max detail reliably
-    // arrives shortly after the gesture ends instead of only whenever the
-    // next unrelated redraw happens to occur (which may be never).
-    if (!_settled) {
+    const _settled = _camSettled && ((_now - (drawViewport._lastMoveT[name] || 0)) > SETTLE_MS);
+    if (!_settled && _camSettled) {
       clearTimeout(drawViewport._settleTimer);
       drawViewport._settleTimer = setTimeout(() => {
         if (typeof drawViewport === 'function') drawViewport();
@@ -2411,13 +2523,13 @@ function _drawViewportNow(){
         const iconFade = b.data.TERRAIN_DATA
           ? 1
           : Math.max(0, Math.min(1, 1 - (physR_px - 8) / 22));
-        if(iconFade > 0){
-          ctx2.save();
-          ctx2.globalAlpha *= iconFade;
+        if(iconFade > 0 && Number.isFinite(sp.x) && Number.isFinite(sp.y) && Number.isFinite(r) && r > 0){
           const grad = ctx2.createRadialGradient(sp.x-r*.25, sp.y-r*.25, r*.1, sp.x, sp.y, r);
           grad.addColorStop(0,    hi);
           grad.addColorStop(0.45, mid);
           grad.addColorStop(1,    lo);
+          ctx2.save();
+          ctx2.globalAlpha *= iconFade;
           ctx2.beginPath(); ctx2.arc(sp.x, sp.y, r, 0, Math.PI*2);
           ctx2.fillStyle = grad; ctx2.fill();
           ctx2.restore();
@@ -2777,7 +2889,7 @@ function _drawViewportNow(){
           ctx2.globalAlpha *= surfFade;
           ctx2.globalCompositeOperation = 'multiply';
           ctx2.imageSmoothingEnabled = true;
-          ctx2.imageSmoothingQuality = 'high';
+          ctx2.imageSmoothingQuality = _camSettled ? 'high' : 'low';
           ctx2.drawImage(surfOff,
             sp.x - _surfCx, sp.y - _surfCy, _surfSZ, _surfSZ);
           ctx2.restore();
@@ -2790,9 +2902,6 @@ function _drawViewportNow(){
       const maskTex = WD.oceanMaskTexture;
       const maskImg = maskTex && maskTex !== 'None' && textureCache[maskTex];
       if(maskImg && maskImg.complete && maskImg.naturalWidth > 0){
-        // Build or reuse a water overlay canvas keyed on the mask + colour state.
-        // FIX (Bug 3): include colour alpha values in cache key — previously alpha
-        // wasn't hashed so different shallow/sand alpha settings shared the same canvas.
         const sandC   = WD.sand    || {r:.9, g:.86,b:.81,a:1};
         const shalC   = WD.shallow || {r:.1, g:.68,b:1,  a:.4};
         const deepC   = WD.deep    || {r:.1, g:.15,b:.55,a:1};
@@ -2800,7 +2909,7 @@ function _drawViewportNow(){
           + [sandC.r,sandC.g,sandC.b,sandC.a,shalC.r,shalC.g,shalC.b,shalC.a,
              deepC.r,deepC.g,deepC.b,deepC.a].map(v=>v.toFixed(3)).join(',');
         if(!drawViewport._waterCache) drawViewport._waterCache = {};
-        let wCanvas = drawViewport._waterCache[cacheKey];
+        let wCanvas = _objCacheGet(drawViewport._waterCache, cacheKey);
         if(!wCanvas){
           const SZ = _surfaceSZ();
           wCanvas = document.createElement('canvas');
@@ -2863,12 +2972,8 @@ function _drawViewportNow(){
             }
           }
           wx2.putImageData(oData, 0, 0);
-          drawViewport._waterCache[cacheKey] = wCanvas;
+          _objCacheSet(drawViewport._waterCache, cacheKey, wCanvas, 24);
         }
-        // Draw water overlay clipped to planet disc.
-        // FIX (Bug 1): apply the same planetTextureRotation and planetTextureCutout
-        // transforms used when drawing the surface texture so the ocean mask aligns
-        // with the terrain beneath it.  Read live from sidebar when this body is selected.
         let wtCutout = b.data.TERRAIN_DATA?.TERRAIN_TEXTURE_DATA?.planetTextureCutout  ?? 1;
         let wtRotDeg = b.data.TERRAIN_DATA?.TERRAIN_TEXTURE_DATA?.planetTextureRotation ?? 0;
         if(selectedBody === name && !liveSync._filling){
@@ -2877,32 +2982,32 @@ function _drawViewportNow(){
           if(cutEl && cutEl.value !== '') wtCutout = parseFloat(cutEl.value) || 1;
           if(rotEl && rotEl.value !== '') wtRotDeg  = parseFloat(rotEl.value) || 0;
         }
-        // wtCutoutAbs drives drawHalf sizing — sign of cutout has no visual effect in the editor.
         const wtCutoutAbs = Math.max(0.01, Math.min(1, Math.abs(wtCutout !== 0 ? wtCutout : 1.0)));
         const wtDrawHalf = r / wtCutoutAbs;
         const wtRotRad   = -wtRotDeg * Math.PI / 180;
-        // atmoFade gates rendering (same as clouds) — on Titan the thick atmo naturally
-        // tints the layer via the atmosphere renderer drawn on top.
-        // opacity_Surface controls base transparency.
         const waterAlpha = Math.min(1, (WD.opacity_Surface ?? 0.8));
-        ctx2.save();
-        // Water clips to plain disc (NOT terrain polygon) — water fills the depressed areas
-        // that were cut from the terrain polygon, so clipping to terrain would hide all water.
-        ctx2.beginPath();
-        ctx2.arc(sp.x, sp.y, Math.max(r, physR_px), 0, Math.PI * 2);
-        ctx2.clip();
-        ctx2.globalAlpha *= waterAlpha;
-        ctx2.translate(sp.x, sp.y);
-        ctx2.rotate(wtRotRad);
-        ctx2.drawImage(wCanvas, -wtDrawHalf, -wtDrawHalf, wtDrawHalf*2, wtDrawHalf*2);
-        ctx2.restore();
+        const wtClipR = Math.max(r, physR_px);
+        if(sp.x + wtClipR > 0 && sp.x - wtClipR < W && sp.y + wtClipR > 0 && sp.y - wtClipR < H){
+          ctx2.save();
+          const _wtR2 = wtClipR * wtClipR;
+          const _wtCoversVP = wtClipR > diagPx * 0.5 &&
+            (sp.x*sp.x + sp.y*sp.y <= _wtR2) && ((W-sp.x)*(W-sp.x) + sp.y*sp.y <= _wtR2) &&
+            (sp.x*sp.x + (H-sp.y)*(H-sp.y) <= _wtR2) && ((W-sp.x)*(W-sp.x) + (H-sp.y)*(H-sp.y) <= _wtR2);
+          if(!_wtCoversVP){
+            ctx2.beginPath();
+            ctx2.arc(sp.x, sp.y, wtClipR, 0, Math.PI * 2);
+            ctx2.clip();
+          }
+          ctx2.globalAlpha *= waterAlpha;
+          ctx2.translate(sp.x, sp.y);
+          ctx2.rotate(wtRotRad);
+          ctx2.drawImage(wCanvas, -wtDrawHalf, -wtDrawHalf, wtDrawHalf*2, wtDrawHalf*2);
+          ctx2.restore();
+        }
       }
     }
 
     // ── Terrain Texture C — tiled close-up detail overlay ──────────────────
-    // terrainTexture_C is a repeating texture tiled in world-space over the
-    // surface at surfaceTextureSize_C.x × surfaceTextureSize_C.y metres per tile.
-    // It is only meaningful close-up; we fade it in when physR_px > 80px.
     if(envFlags.surface && b.data.TERRAIN_DATA){
       const TTD = b.data.TERRAIN_DATA.TERRAIN_TEXTURE_DATA;
       const tcName = TTD?.terrainTexture_C;
@@ -2911,27 +3016,20 @@ function _drawViewportNow(){
                      textureCache[tcName] && textureCache[tcName].complete &&
                      textureCache[tcName].naturalWidth > 0
                      ? textureCache[tcName] : null;
-      // Per-texture LOD threshold for C. surfaceLOD_C overrides the default 80px fade-in.
       const _lodC = (TTD?.surfaceLOD_C != null && TTD.surfaceLOD_C >= 0) ? TTD.surfaceLOD_C : 80;
       if(tcImg && physR_px > _lodC){
-        // Negative sizes are valid SFS sentinels (-1 = default ~100m); use abs for tiling.
         const tcSzX = tcSize && tcSize.x !== 0 ? Math.abs(tcSize.x) : 100;
         const tcSzY = tcSize && tcSize.y !== 0 ? Math.abs(tcSize.y) : 100;
         const tileW_px = (tcSzX / (bodyRadius_m * radiusMult)) * physR_px;
         const tileH_px = (tcSzY / (bodyRadius_m * radiusMult)) * physR_px;
         if(tileW_px >= 0.5 && tileH_px >= 0.5){
-          // Fade: 0 at lodC threshold, full 120px later
           const tcAlpha = Math.min(1, (physR_px - _lodC) / 120) * 0.55;
           ctx2.save();
-          // Clip to terrain shape (or disc fallback)
           const _tccp = envFlags.heightmaps && physR_px > terrainDrawThreshold && _terrainClipPath(b, name, sp, Math.max(r, physR_px), bodyRadius_m * radiusMult, terrN, _arcInfo);
           if(_tccp){ _applyTerrainClip(ctx2, _tccp, sp, Math.max(r, physR_px)); }
           else { ctx2.beginPath(); ctx2.arc(sp.x, sp.y, Math.max(r, physR_px), 0, Math.PI*2); ctx2.clip(); }
-          // Tile the texture in a pattern centred on the body
           ctx2.globalAlpha *= tcAlpha;
           ctx2.globalCompositeOperation = 'multiply';
-          // Scale down the source image for texture C when detail < 100 —
-          // lower detail → smaller internal canvas → coarser tiling quality.
           const _detailFracC = Math.max(0.05, _effectiveDetailFrac(name));
           const _tcSrc = (() => {
             if(_detailFracC >= 1) return tcImg;
@@ -2939,17 +3037,17 @@ function _drawViewportNow(){
             const _tcSzH = Math.max(4, Math.round(tcImg.naturalHeight * _detailFracC));
             const _ckC = `tcDown|${tcName}|${_tcSz}|${_tcSzH}`;
             if(!drawViewport._tcDownCache) drawViewport._tcDownCache = {};
-            if(!drawViewport._tcDownCache[_ckC]){
-              const _dc = document.createElement('canvas');
+            let _dc = _objCacheGet(drawViewport._tcDownCache, _ckC);
+            if(!_dc){
+              _dc = document.createElement('canvas');
               _dc.width = _tcSz; _dc.height = _tcSzH;
               _dc.getContext('2d').drawImage(tcImg, 0, 0, _tcSz, _tcSzH);
-              drawViewport._tcDownCache[_ckC] = _dc;
+              _objCacheSet(drawViewport._tcDownCache, _ckC, _dc, 32);
             }
-            return drawViewport._tcDownCache[_ckC];
+            return _dc;
           })();
           const pat = ctx2.createPattern(_tcSrc, 'repeat');
           if(pat){
-            // Scale the pattern to tileW_px × tileH_px, anchored at sp
             const mx = new DOMMatrix();
             mx.a = tileW_px / _tcSrc.width;
             mx.d = tileH_px / _tcSrc.height;
@@ -2957,11 +3055,6 @@ function _drawViewportNow(){
             mx.f = sp.y % tileH_px;
             pat.setTransform(mx);
             ctx2.fillStyle = pat;
-            // Use the terrain-aware max radius so the fillRect covers the full
-            // heightmap silhouette. When the heightmap extends beyond physR_px
-            // (e.g. large terrain bumps), using plain `r` leaves the pattern
-            // short of the terrain polygon edges, making the square rect boundary
-            // visible as a box artifact against the bumpy silhouette.
             const _tcSamp = envFlags.heightmaps && _getTerrainSamples(name, b, bodyRadius_m * radiusMult, terrN, _arcInfo);
             let _tcMaxR = Math.max(r, physR_px);
             if(_tcSamp){
@@ -2972,8 +3065,13 @@ function _drawViewportNow(){
                 if(_tcR > _tcMaxR) _tcMaxR = _tcR;
               }
             }
-            ctx2.fillRect(sp.x - _tcMaxR - tileW_px, sp.y - _tcMaxR - tileH_px,
-                          (_tcMaxR + tileW_px) * 2, (_tcMaxR + tileH_px) * 2);
+            const _fx0 = Math.max(0, sp.x - _tcMaxR - tileW_px);
+            const _fy0 = Math.max(0, sp.y - _tcMaxR - tileH_px);
+            const _fx1 = Math.min(W, sp.x + _tcMaxR + tileW_px);
+            const _fy1 = Math.min(H, sp.y + _tcMaxR + tileH_px);
+            if(_fx1 > _fx0 && _fy1 > _fy0){
+              ctx2.fillRect(_fx0, _fy0, _fx1 - _fx0, _fy1 - _fy0);
+            }
           }
           ctx2.restore();
         }
@@ -3010,26 +3108,20 @@ function _drawViewportNow(){
             const outer_px    = atmoDisk_px;
 
             const cldThr = 2;
-            if(atmoDisk_px >= cldThr){
+            if(Number.isFinite(atmoDisk_px) && atmoDisk_px >= cldThr &&
+               sp.x + outer_px > 0 && sp.x - outer_px < W && sp.y + outer_px > 0 && sp.y - outer_px < H){
               const cldFade = Math.max(0, Math.min(1, (atmoDisk_px - cldThr) / Math.max(cldThr, 0.01)));
               if(cldFade > 0){
                 const baseAlpha = Math.min(rawAlpha, 1) * cldFade;
-
-                // _CloudSizeX = ceil((R + startH) * 2π / width)  — Planet.cs line 429
-                // Epsilon subtracted before ceil: when the ratio lands a hair above a
-                // clean integer (e.g. 1.0000000003) purely from float rounding — which
-                // happens whenever an edit nudges R_eff_px by a tiny amount — ceil()
-                // was flipping numTiles from 1 to 2, tiling the texture twice around
-                // the disc and producing a second, duplicate ring.
                 const numTiles = Math.max(1, Math.ceil((R_eff_px + startH_m) * 6.283185307 / widthM - 1e-6));
-                // _CloudSizeY = (R + gradH) / cloudH  — Planet.cs line 428
                 const cloudSizeY = (R_eff_px + gradH_cld) / cloudH_m;
-                // _CloudStartY = (R + startH + gradH) / gradH - 1  — Planet.cs line 427
                 const cloudStartY_val = (R_eff_px + startH_m + gradH_cld) / gradH_cld - 1;
 
                 if(!drawViewport._cldDbg) drawViewport._cldDbg = {};
                 if(!drawViewport._cldDbg[name]){ drawViewport._cldDbg[name]=true; console.log(`[CLD] ${name}: R=${R_eff_px}, startH=${startH_m}, cloudH=${cloudH_m}, gradH=${gradH_cld}, numTiles=${numTiles}, cloudSizeY=${cloudSizeY.toFixed(3)}, cloudStartY=${cloudStartY_val.toFixed(3)} | PIXELS: physR_px=${physR_px.toFixed(2)}, atmoDisk_px=${atmoDisk_px.toFixed(2)}, outer/inner ratio=${(atmoDisk_px/physR_px).toFixed(4)} (theoretical (R+gradH)/R=${(atmoOuter_m/R_eff_px).toFixed(4)})`); }
 
+                const targetCldSZ = _surfaceSZ();
+                const cldSZ = _camSettled ? targetCldSZ : Math.min(512, targetCldSZ);
                 const cacheKey = 'cld9:' + CLD.texture
                                 + '|' + R_eff_px.toFixed(1)
                                 + '|' + gradH_cld.toFixed(1)
@@ -3037,7 +3129,7 @@ function _drawViewportNow(){
                                 + '|' + cloudH_m.toFixed(1)
                                 + '|' + numTiles
                                 + '|' + cloudSizeY.toFixed(3)
-                                + '|' + _surfaceSZ()
+                                + '|' + cldSZ
                                 + '|' + window._cldDebug.radialFlip
                                 + '|' + window._cldDebug.vInputFlip
                                 + '|' + window._cldDebug.angularFlip
@@ -3046,186 +3138,111 @@ function _drawViewportNow(){
                                 + '|' + window._cldDebug.wrapMode
                                 + '|' + window._cldDebug.formulaMode;
                 if(!drawViewport._cloudCache) drawViewport._cloudCache = {};
-                let wc = drawViewport._cloudCache[cacheKey];
+                let wc = _objCacheGet(drawViewport._cloudCache, cacheKey);
                 if(!wc){
-                  const SZ = _surfaceSZ();
+                  const SZ = cldSZ;
                   wc = document.createElement('canvas');
                   wc.width = wc.height = SZ;
                   const wctx = wc.getContext('2d');
 
-                  const sc = document.createElement('canvas');
-                  sc.width = srcImg.naturalWidth; sc.height = srcImg.naturalHeight;
-                  sc.getContext('2d').drawImage(srcImg, 0, 0);
-                  const sd = sc.getContext('2d').getImageData(0, 0, sc.width, sc.height).data;
-                  const tw = sc.width, th = sc.height;
+                  if(!drawViewport._cloudSrcCache) drawViewport._cloudSrcCache = {};
+                  let cldSrc = _objCacheGet(drawViewport._cloudSrcCache, CLD.texture);
+                  if(!cldSrc){
+                    const sc = document.createElement('canvas');
+                    sc.width = srcImg.naturalWidth; sc.height = srcImg.naturalHeight;
+                    sc.getContext('2d').drawImage(srcImg, 0, 0);
+                    cldSrc = {
+                      sd: sc.getContext('2d').getImageData(0, 0, sc.width, sc.height).data,
+                      tw: sc.width, th: sc.height
+                    };
+                    _objCacheSet(drawViewport._cloudSrcCache, CLD.texture, cldSrc, 24);
+                  }
+                  const { sd, tw, th } = cldSrc;
 
                   const od = wctx.createImageData(SZ, SZ);
                   const out = od.data;
-                  const cx0 = SZ / 2, cy0 = SZ / 2;
-                  // outerN = half canvas = full gradient disc radius
                   const outerN = SZ / 2;
-                  // innerN = planet surface radius in canvas px
                   const innerN = outerN * (physR_px / atmoDisk_px);
-
                   const edgeFade = 1.5;
-                  for(let py = 0; py < SZ; py++){
-                    for(let px2 = 0; px2 < SZ; px2++){
-                      const dx = px2 - cx0, dy = py - cy0;
-                      const dist = Math.sqrt(dx * dx + dy * dy);
-                      if(dist < innerN - edgeFade || dist > outerN + edgeFade) continue;
-                      const innerAlpha = Math.min(1, (dist - (innerN - edgeFade)) / edgeFade);
-                      const outerAlpha = Math.min(1, ((outerN + edgeFade) - dist) / edgeFade);
-                      const edgeA = Math.min(innerAlpha, outerAlpha);
-                      // v_disc: 0 at atmo outer edge, 1 at planet surface — matches shader
-                      const v_disc = Math.max(0, Math.min(1, (outerN - dist) / (outerN - innerN)));
-                      // History: earlier attempts tried Math.max(1,cloudSizeY) clamps and
-                      // additive offset guesses on the WRONG formula shape — disproven by
-                      // Kōjin and others. A RenderDoc capture of the actual compiled
-                      // SFS/Atmosphere pixel shader (ps_4_0 disassembly) resolved this for
-                      // real: the true per-pixel radial coordinate is
-                      //   cloudV = _CloudSizeY * ( v1.y*(_CloudStartY+1) - _CloudStartY )
-                      // — not a simple offset+scale. That's now the default ('real' mode
-                      // below). 'legacy' (the old shape) stays selectable for comparison.
-                      // Earth_Clouds exception: this is the vanilla, hardcoded texture —
-                      // in-game it is fixed/authored to always render as a single
-                      // non-repeating pass, unlike a custom CLOUDS texture where the
-                      // (R+gradH)/cloudH ratio genuinely does tile the texture radially
-                      // (that's real engine behavior, faithfully reproduced above).
-                      // NOTE: cloudH_m/cloudSizeY must NOT be overridden to force this —
-                      // setting cloudH_mEff = (R+gradH) forces cloudSizeY to exactly 1,
-                      // which maps the full v_disc [0,1] range to one whole texture pass —
-                      // i.e. it stretches the single layer across the ENTIRE gradient disc
-                      // (planet surface to atmo outer edge), regardless of the texture's
-                      // real authored height. That's wrong: keep the real physical
-                      // cloudH_m/cloudSizeY (below) so the pass keeps its natural radial
-                      // size, and instead suppress repetition by clamping v_frac instead
-                      // of wrapping it (see wrapMode override a few lines down).
-                      const _isEarthCloudsExempt = (CLD.texture === 'Earth_Clouds');
-                      const cloudH_mEff = cloudH_m;
-                      const cloudSizeYEff = cloudSizeY;
-                      // Everything below reads from window._cldDebug, wired to the live
-                      // cloud debug panel (window.showCloudDebugPanel()) so these can be
-                      // experimented with in real time without editing code:
-                      //  - formulaMode: 'real' (default) = cloudSizeY*scaleY * ( v_disc*
-                      //                 (cloudStartY+offsetY+1) - (cloudStartY+offsetY) )
-                      //                 — the confirmed real shader shape (see above).
-                      //                 'legacy' = offsetY + v_disc*cloudSizeY*scaleY, the
-                      //                 old guessed shape, kept for comparison only.
-                      //                 offsetY adjusts _CloudStartY directly (additive);
-                      //                 scaleY multiplies _CloudSizeY. Same two sliders,
-                      //                 correctly combined for whichever shape is selected.
-                      //  - scaleY:      multiplies cloudSizeYEff
-                      //  - offsetY:     legacy: added directly to v_raw. real: added to
-                      //                 cloudStartY_val before it enters the real formula.
-                      //  - wrapMode:    'wrap' fracs the result (allows multi-layer
-                      //                 stacking), 'clamp' holds it at [0,1] (never
-                      //                 stacks, even if the scaled value exceeds 1)
-                      //  - radialFlip:  mirrors which end of the texture (outer edge vs
-                      //                 surface) reads which row — still relevant since
-                      //                 v1.y's orientation (0 at surface vs 0 at outer
-                      //                 edge) wasn't directly recoverable from the
-                      //                 disassembly alone
-                      //  - angularFlip: mirrors top/bottom (the -dy vs dy debate from
-                      //                 earlier in this conversation), independent axis
-                      const dbg = window._cldDebug;
-                      let v_raw;
-                      if(dbg.formulaMode === 'exact'){
-                        // Derived directly from a RenderDoc capture: the Mesh Viewer's
-                        // VS Output table showed TEXCOORD0 (= v1) is the atmosphere
-                        // mesh's own LOCAL radius — 0 at the planet's exact center, 1 at
-                        // the mesh's outer rim — NOT "0 at surface, 1 at outer edge" as
-                        // every earlier attempt assumed. The surface sits partway through
-                        // that range, at local radius R/(R+gradH), because the mesh is a
-                        // simple unit disc scaled out to R+gradH while still starting
-                        // from the true center. Substituting that into the *proven*
-                        // shader formula (confirmed against the actual constant buffer:
-                        // _CloudStartY=0.8255, _CloudSizeY=0.9127 for Somber, matching
-                        // this code's own computed values exactly) and simplifying
-                        // algebraically collapses everything to a clean linear closed
-                        // form — no offset/scale fudging needed, in principle:
-                        //   v_raw = [ (R+gradH) − v_disc·(R+startHeight+gradH) ] / cloudH
-                        // offsetY/scaleY below still apply on top in case this needs
-                        // fine correction, but should ideally be near 0/1 if this is
-                        // truly the whole picture.
-                        // v_raw is negated from the raw derivation (1 - ...) to bake in
-                        // a confirmed, permanent correction: Unity's texture V=0 row is
-                        // the opposite end of the image from what this code's row-index
-                        // math (texRowF = v_frac*(th-1)) treats as row 0 — a standard
-                        // OpenGL/Unity-vs-canvas texture-coordinate convention mismatch,
-                        // not a per-planet fudge. Confirmed by testing: without this, the
-                        // bright/structured part of the texture lands at the outer edge
-                        // and black lands at the surface — backwards from every in-game
-                        // reference screenshot in this conversation, which consistently
-                        // show bright content near the planet fading to black outward.
-                        const csY = dbg.scaleY;
-                        const num = (R_eff_px + gradH_cld) - v_disc * (R_eff_px + startH_m + gradH_cld);
-                        v_raw = dbg.offsetY + (1 - csY * (num / cloudH_mEff));
-                      } else if(dbg.formulaMode === 'real'){
-                      // v_disc_input: which physical end feeds the formula as "0". The
-                      // real formula is NOT symmetric (it's not simply mirrored by
-                      // flipping the OUTPUT), so whether v1.y in the actual mesh runs
-                      // surface->outer or outer->surface has to be tested by flipping
-                      // the INPUT, separately from radialFlip (which flips the result
-                      // afterward and is a different, weaker operation on this formula
-                      // shape). Cone meshes conventionally have V=0 at the apex — if the
-                      // apex is at the planet's center, v1.y=0 could mean "surface" (or
-                      // even inside it), the opposite of what v_disc assumes by default.
-                        const v_disc_input = dbg.vInputFlip ? (1 - v_disc) : v_disc;
-                        const csY = cloudSizeYEff * dbg.scaleY;
-                        const cStart = cloudStartY_val + dbg.offsetY;
-                        v_raw = csY * (v_disc_input * (cStart + 1) - cStart);
-                      } else {
-                        const v_disc_input = dbg.vInputFlip ? (1 - v_disc) : v_disc;
-                        v_raw = dbg.offsetY + v_disc_input * cloudSizeYEff * dbg.scaleY;
-                      }
-                      let v_frac = (_isEarthCloudsExempt || dbg.wrapMode === 'clamp')
-                        ? Math.max(0, Math.min(1, v_raw))
-                        : v_raw - Math.floor(v_raw);
-                      if(dbg.radialFlip) v_frac = 1 - v_frac;
-                      let ang = Math.atan2(dbg.angularFlip ? -dy : dy, dx) / (2 * Math.PI);
-                      if(ang < 0) ang += 1;
-                      const u = (ang * numTiles) % 1;
-                      const sx = Math.min(tw - 1, Math.floor(u * tw));
-                      const texRowF = v_frac * (th - 1);
-                      // Bilinear interpolation along Y — same fix the atmosphere polar
-                      // warp already applies (see _atmoPolarCache build above) and for
-                      // the same reason: nearest-neighbor row sampling stairsteps hard
-                      // when a texture's rows are meaningful radial/ring geometry rather
-                      // than generic tileable cloud noise, which is exactly the case the
-                      // "3D ring via clouds" trick relies on.
-                      const sy0 = Math.min(th - 1, Math.max(0, Math.floor(texRowF)));
-                      const sy1 = Math.min(th - 1, sy0 + 1);
-                      const fy  = texRowF - sy0;
-                      const si0 = (sy0 * tw + sx) * 4;
-                      const si1 = (sy1 * tw + sx) * 4;
-                      const oi = (py * SZ + px2) * 4;
-                      out[oi]     = sd[si0]     + (sd[si1]     - sd[si0])     * fy + 0.5 | 0;
-                      out[oi + 1] = sd[si0 + 1] + (sd[si1 + 1] - sd[si0 + 1]) * fy + 0.5 | 0;
-                      out[oi + 2] = sd[si0 + 2] + (sd[si1 + 2] - sd[si0 + 2]) * fy + 0.5 | 0;
-                      const a0 = sd[si0 + 3], a1 = sd[si1 + 3];
-                      out[oi + 3] = Math.round((a0 + (a1 - a0) * fy) * edgeA);
+                  const _lut = _getPolarLUT(SZ), _lutRad = _lut.rad, _lutU = _lut.uu;
+                  const dbg = window._cldDebug;
+                  const _isEarthCloudsExempt = (CLD.texture === 'Earth_Clouds');
+                  const cloudH_mEff = cloudH_m;
+                  const cloudSizeYEff = cloudSizeY;
+                  const _angFlip = dbg.angularFlip;
+                  const _radFlip = dbg.radialFlip;
+                  const _fMode = dbg.formulaMode;
+                  const _wMode = dbg.wrapMode;
+                  const _vInFlip = dbg.vInputFlip;
+                  const _dbgScaleY = dbg.scaleY;
+                  const _dbgOffsetY = dbg.offsetY;
+                  const _denomN = Math.max(1e-6, outerN - innerN);
+                  const _minDist = innerN - edgeFade;
+                  const _maxDist = outerN + edgeFade;
+                  const totalPx = SZ * SZ;
+
+                  for(let li = 0; li < totalPx; li++){
+                    const dist = _lutRad[li] * outerN;
+                    if(dist < _minDist || dist > _maxDist) continue;
+                    const innerAlpha = Math.min(1, (dist - _minDist) / edgeFade);
+                    const outerAlpha = Math.min(1, (_maxDist - dist) / edgeFade);
+                    const edgeA = Math.min(innerAlpha, outerAlpha);
+                    const v_disc = Math.max(0, Math.min(1, (outerN - dist) / _denomN));
+                    let v_raw;
+                    if(_fMode === 'exact'){
+                      const num = (R_eff_px + gradH_cld) - v_disc * (R_eff_px + startH_m + gradH_cld);
+                      v_raw = _dbgOffsetY + (1 - _dbgScaleY * (num / cloudH_mEff));
+                    } else if(_fMode === 'real'){
+                      const v_disc_input = _vInFlip ? (1 - v_disc) : v_disc;
+                      const csY = cloudSizeYEff * _dbgScaleY;
+                      const cStart = cloudStartY_val + _dbgOffsetY;
+                      v_raw = csY * (v_disc_input * (cStart + 1) - cStart);
+                    } else {
+                      const v_disc_input = _vInFlip ? (1 - v_disc) : v_disc;
+                      v_raw = _dbgOffsetY + v_disc_input * cloudSizeYEff * _dbgScaleY;
                     }
+                    let v_frac = (_isEarthCloudsExempt || _wMode === 'clamp')
+                      ? Math.max(0, Math.min(1, v_raw))
+                      : v_raw - Math.floor(v_raw);
+                    if(_radFlip) v_frac = 1 - v_frac;
+                    const ang = _angFlip ? _lutU[li] : ((1 - _lutU[li]) % 1);
+                    const u = (ang * numTiles) % 1;
+                    const sx = Math.min(tw - 1, Math.floor(u * tw));
+                    const texRowF = v_frac * (th - 1);
+                    const sy0 = Math.min(th - 1, Math.max(0, Math.floor(texRowF)));
+                    const sy1 = Math.min(th - 1, sy0 + 1);
+                    const fy  = texRowF - sy0;
+                    const si0 = (sy0 * tw + sx) * 4;
+                    const si1 = (sy1 * tw + sx) * 4;
+                    const oi = li * 4;
+                    out[oi]     = sd[si0]     + (sd[si1]     - sd[si0])     * fy + 0.5 | 0;
+                    out[oi + 1] = sd[si0 + 1] + (sd[si1 + 1] - sd[si0 + 1]) * fy + 0.5 | 0;
+                    out[oi + 2] = sd[si0 + 2] + (sd[si1 + 2] - sd[si0 + 2]) * fy + 0.5 | 0;
+                    const a0 = sd[si0 + 3], a1 = sd[si1 + 3];
+                    out[oi + 3] = Math.round((a0 + (a1 - a0) * fy) * edgeA);
                   }
                   wctx.putImageData(od, 0, 0);
-                  drawViewport._cloudCache[cacheKey] = wc;
+                  _objCacheSet(drawViewport._cloudCache, cacheKey, wc, 32);
                 }
-                ctx2.save();
-                ctx2.globalAlpha *= baseAlpha;
-                ctx2.imageSmoothingEnabled = true;
-                ctx2.imageSmoothingQuality = 'high';
-                // SFS convention: cloud/ring textures are unlit source art with NO
-                // alpha channel (most are opaque JPGs) — black pixels mean "nothing
-                // here" and blend additively/emissively in-game, same convention
-                // already used for GRADIENT above (see the 'lighter' composite
-                // branch around line 1355). Left at the default 'source-over',
-                // every near-black texel (the vast majority of a ring texture like
-                // Ring_Somber, which is mostly empty space around a thin ring band)
-                // gets painted as an OPAQUE dark-grey disc instead of staying
-                // invisible, producing the muddy, mismatched smear seen over the
-                // planet instead of a clean ring silhouette.
-                ctx2.globalCompositeOperation = 'lighter';
-                ctx2.drawImage(wc, sp.x - outer_px, sp.y - outer_px, outer_px * 2, outer_px * 2);
-                ctx2.restore();
+
+                // Viewport-crop the cloud disc blit so close-up views only rasterize visible pixels
+                const fullD = outer_px * 2;
+                const discL = sp.x - outer_px, discT = sp.y - outer_px;
+                const dstX = Math.max(0, discL), dstY = Math.max(0, discT);
+                const dstW = Math.min(W, discL + fullD) - dstX;
+                const dstH = Math.min(H, discT + fullD) - dstY;
+                if(dstW > 0 && dstH > 0){
+                  const scaleC = wc.width / fullD;
+                  ctx2.save();
+                  ctx2.globalAlpha *= baseAlpha;
+                  ctx2.imageSmoothingEnabled = true;
+                  ctx2.imageSmoothingQuality = _camSettled ? 'high' : 'low';
+                  ctx2.globalCompositeOperation = 'lighter';
+                  ctx2.drawImage(wc,
+                    (dstX - discL) * scaleC, (dstY - discT) * scaleC, dstW * scaleC, dstH * scaleC,
+                    dstX, dstY, dstW, dstH);
+                  ctx2.restore();
+                }
               }
             }
           }
@@ -3234,21 +3251,9 @@ function _drawViewportNow(){
     }
 
     // ── FOG overlay ────────────────────────────────────────────────────────
-    // In-game: FOG.Evaluate(viewDistance) returns a single Color that is set as
-    // a flat _Fog uniform on the terrain shader. The limb effect is produced by
-    // the 3D shader using surface normals. In 2D we approximate this as a radial
-    // gradient: fully transparent at the disc centre, full fog colour at the limb.
-    //
-    // FOG key `distance` = camera view distance in metres (Z from planet surface),
-    // NOT altitude. We evaluate the gradient at bodyRadius_m (typical map-view
-    // distance) to get the representative fog colour for the current zoom level,
-    // then apply it as a centre→limb radial, scaled by dbgFogOpacity.
-    // In-game FOG is a uniform on the TERRAIN shader only; bodies without TERRAIN_DATA (gas giants, VFX shells) never show it.
     if(envFlags.fog && !envFlags.heightmaps && atmoFade > 0 && b.data.TERRAIN_DATA && b.data.ATMOSPHERE_VISUALS_DATA?.FOG?.keys){
       const fogKeys = b.data.ATMOSPHERE_VISUALS_DATA.FOG.keys;
       if(fogKeys.length >= 1){
-        // ColorGradient.Evaluate — mirrors the C# implementation exactly:
-        // clamp below first key, clamp above last key, lerp between keys.
         const evalFog = (keys, dist) => {
           const sorted = keys.slice().sort((a,b) => a.distance - b.distance);
           if(dist <= sorted[0].distance) return sorted[0].color;
@@ -3264,31 +3269,22 @@ function _drawViewportNow(){
           }
           return last.color;
         };
-        // Evaluate at current view distance: physR_px encodes how zoomed we are,
-        // but fog should represent a fixed "from space" look — use bodyRadius_m.
         const fogColor = evalFog(fogKeys, bodyRadius_m);
         const {r:fr, g:fg, b:fb, a:fa} = fogColor;
         const fogAlpha = Math.min(1, fa * dbgFogOpacity);
-        if(fogAlpha > 0.005){
-          // ── Fog is rendered from a cached 256×256 offscreen canvas ──
-          // Previously ctx2.createRadialGradient used screen-space sp.x/sp.y/r, which
-          // changes every frame while zooming — a new gradient object was allocated on
-          // every draw call. Instead, build a fixed canvas once per fog colour+alpha
-          // combination and scale it with drawImage (same approach as water/clouds).
+        const fogR_px = physR_px;
+        if(fogAlpha > 0.005 && Number.isFinite(fogR_px) && fogR_px > 0.5 &&
+           sp.x + fogR_px > 0 && sp.x - fogR_px < W && sp.y + fogR_px > 0 && sp.y - fogR_px < H){
           const frI = Math.round(fr*255), fgI = Math.round(fg*255), fbI = Math.round(fb*255);
           const fogCacheKey = 'fog:' + frI + ',' + fgI + ',' + fbI + ',' + fogAlpha.toFixed(4);
           if(!drawViewport._fogCache) drawViewport._fogCache = {};
-          let fogCanvas = drawViewport._fogCache[fogCacheKey];
+          let fogCanvas = _objCacheGet(drawViewport._fogCache, fogCacheKey);
           if(!fogCanvas){
             const SZ = 256;
             fogCanvas = document.createElement('canvas');
             fogCanvas.width = fogCanvas.height = SZ;
             const fCtx = fogCanvas.getContext('2d');
             const half = SZ / 2;
-            // Gradient centre→limb. Full opacity is placed at stop 0.94 so the
-            // gradient is already at maximum density before reaching the canvas edge
-            // and the arc-clip anti-alias fringe. The last stop repeats that opacity
-            // all the way to the edge so no under-filled ring survives.
             const fogGrad = fCtx.createRadialGradient(half, half, 0, half, half, half);
             fogGrad.addColorStop(0,    `rgba(${frI},${fgI},${fbI},0)`);
             fogGrad.addColorStop(0.5,  `rgba(${frI},${fgI},${fbI},${(fogAlpha*0.25).toFixed(4)})`);
@@ -3296,25 +3292,35 @@ function _drawViewportNow(){
             fogGrad.addColorStop(1.0,  `rgba(${frI},${fgI},${fbI},${fogAlpha.toFixed(4)})`);
             fCtx.fillStyle = fogGrad;
             fCtx.fillRect(0, 0, SZ, SZ);
-            drawViewport._fogCache[fogCacheKey] = fogCanvas;
+            _objCacheSet(drawViewport._fogCache, fogCacheKey, fogCanvas, 24);
           }
-          const fogR_px = physR_px;
-          ctx2.save();
-          ctx2.globalAlpha = 1;
-          ctx2.globalCompositeOperation = 'source-over';
-          ctx2.beginPath(); ctx2.arc(sp.x, sp.y, fogR_px, 0, Math.PI*2); ctx2.clip();
-          ctx2.drawImage(fogCanvas, sp.x - fogR_px, sp.y - fogR_px, fogR_px * 2, fogR_px * 2);
-          ctx2.restore();
+          const fullD = fogR_px * 2;
+          const discL = sp.x - fogR_px, discT = sp.y - fogR_px;
+          const dstX = Math.max(0, discL), dstY = Math.max(0, discT);
+          const dstW = Math.min(W, discL + fullD) - dstX;
+          const dstH = Math.min(H, discT + fullD) - dstY;
+          if(dstW > 0 && dstH > 0){
+            ctx2.save();
+            ctx2.globalAlpha = 1;
+            ctx2.globalCompositeOperation = 'source-over';
+            const _fR2 = fogR_px * fogR_px;
+            const _fogCoversVP = fogR_px > diagPx * 0.5 &&
+              (sp.x*sp.x + sp.y*sp.y <= _fR2) && ((W-sp.x)*(W-sp.x) + sp.y*sp.y <= _fR2) &&
+              (sp.x*sp.x + (H-sp.y)*(H-sp.y) <= _fR2) && ((W-sp.x)*(W-sp.x) + (H-sp.y)*(H-sp.y) <= _fR2);
+            if(!_fogCoversVP){
+              ctx2.beginPath(); ctx2.arc(sp.x, sp.y, fogR_px, 0, Math.PI*2); ctx2.clip();
+            }
+            const scaleF = fogCanvas.width / fullD;
+            ctx2.drawImage(fogCanvas,
+              (dstX - discL) * scaleF, (dstY - discT) * scaleF, dstW * scaleF, dstH * scaleF,
+              dstX, dstY, dstW, dstH);
+            ctx2.restore();
+          }
         }
       }
     }
 
     // ── Front Clouds overlay (FRONT_CLOUDS_DATA) ──
-    // Game builds the mesh at radius = planet.Radius + frontClouds.height, so the
-    // cloud disc extends *beyond* the surface. Match that here.
-    // Soft edge fade: the game's FrontClouds shader uses a _FadeZoneM that fades
-    // alpha toward zero at the disc edge. We replicate this with a destination-out
-    // radial mask applied after drawing the image.
     if(envFlags.fclouds && !envFlags.heightmaps && b.data.FRONT_CLOUDS_DATA){
       const FCD = b.data.FRONT_CLOUDS_DATA;
       const fcTex = FCD.cloudsTexture;
@@ -3326,88 +3332,31 @@ function _drawViewportNow(){
           if(fcCutEl && fcCutEl.value !== '') fcCutout = parseFloat(fcCutEl.value) ?? fcCutout;
         }
         const fcCutClamped = Math.max(0, Math.min(1, fcCutout));
-        // Decompiled Front Clouds shader (hash d5d4dade-c536bd60-dcf5e788-7b8a0660): cb0[2].x
-        // (_TextureCutout) is used ONLY to rescale the sample UV before the texture lookup
-        // (step 2 — replicated below via the texture-cache zoom, dh = cx/fcCutClamped). The
-        // shader's final output alpha (steps 7-15) is radialFade * (sharpened) textureAlpha —
-        // _TextureCutout never re-enters as an overall opacity multiplier. Previously fcAlpha
-        // multiplied fcCutClamped in here too, silently dimming/fading front-cloud discs whose
-        // texture is deliberately cropped tight (cutout < 1) with no basis in the real shader.
-        //
-        // fcAlpha's LOD fade used to just be `atmoFade` — computed from the CARRIER body's
-        // own on-screen radius (physR_px), not from the cloud disc it actually draws. That's
-        // fine when the body and its clouds are comparable sizes, but it breaks the common
-        // "invisible carrier" pattern: a near-zero-radius dummy body (BASE_DATA.radius ~1,
-        // e.g. a moving shadow/terminator layer orbiting the real planet) whose entire visual
-        // footprint comes from a huge FRONT_CLOUDS_DATA.height. physR_px for a radius-1 body
-        // is always sub-pixel, so atmoFade permanently clamped to 0 (see its formula above:
-        // (physR_px - _atmoLod)/_atmoLod, floor _atmoLod=2px) and the disc never drew, no
-        // matter the zoom or the disc's own actual on-screen size. Fix: compute fcR_px (the
-        // disc's real screen radius) first, then derive ITS OWN LOD fade from that, mirroring
-        // the atmoFade formula above but keyed to the cloud disc's own physical outer size
-        // instead of the carrier body's.
-        //
-        // Difficulty.ScalePlanetData: frontClouds.height *= atmoMult;
-        // frontClouds.fadeZoneHeight *= atmoMult; — both were being read raw here,
-        // so front-cloud discs (shadow terminators, city lights, etc.) sat at the
-        // wrong altitude on anything but Normal difficulty. Apply atmoMult, and
-        // — same fix as the atmosphere halo above — use the radiusMult-scaled
-        // body radius (R_eff_px) as the ratio denominator, not raw bodyRadius_m,
-        // since physR_px already has radiusMult baked in and the two multipliers
-        // (radiusMult, atmoMult) are independent in-game.
         const fcAtmoMult  = getAtmoDifficultyMult(b.data);
         const R_eff_px_fc = bodyRadius_m * radiusMult;
-        // Clamp so a negative FRONT_CLOUDS_DATA.height (now reachable via the
-        // day/night SMA-offset slider) can never push the effective disc
-        // radius (R_eff_px_fc + fcHeight_m) to zero/negative — that would
-        // flip fcR_px negative and corrupt all the downstream circle math.
         const fcHeight_m  = Math.max(-R_eff_px_fc * 0.99, (FCD.height || 0) * fcAtmoMult);
-        // Screen radius of the cloud disc. Built from `scale * vpZ` (px-per-metre,
-        // same factors physR_px itself is built from — see its definition above)
-        // rather than "physR_px * ratio", so it stays correct even when the carrier
-        // body's own radius is ~0 (the ratio form divided by R_eff_px_fc and
-        // produced 0/0 = NaN for a true zero-radius carrier).
         const fcR_px      = (R_eff_px_fc + fcHeight_m) * scale * vpZ;
-        // Same LOD-fade shape as atmoFade (see _atmoLod/_atmoPhysOuter_m above), but
-        // driven by the cloud disc's own physical outer size, not the carrier body's.
-        const fcPhysOuter_m = R_eff_px_fc + fcHeight_m; // metres, unscaled
+        const fcPhysOuter_m = R_eff_px_fc + fcHeight_m;
         const fcLod = fcPhysOuter_m > 0
           ? Math.min(32, Math.max(2, 2 * Math.log10(Math.max(1, fcPhysOuter_m / 1e5))))
           : 2;
         const fcAlpha = Math.max(0, Math.min(1, (fcR_px - fcLod) / Math.max(fcLod, 0.01)));
-        if(fcAlpha > 0.01){
-          // Distinguish "explicitly set to 0" (true hard edge) from "field never
-          // set" (older planet files without this key at all) — both used to
-          // collapse to the same fcFadeZone_m===0 value below, which silently
-          // forced every hard-edge request into an 8% fallback fade instead.
+        if(fcAlpha > 0.01 && Number.isFinite(fcR_px) && fcR_px > 0 &&
+           sp.x + fcR_px > 0 && sp.x - fcR_px < W && sp.y + fcR_px > 0 && sp.y - fcR_px < H){
           const fcFadeZoneSpecified = FCD.fadeZoneHeight != null;
           const fcFadeZone_m = (FCD.fadeZoneHeight || 0) * fcAtmoMult;
-
-          // fadeZoneHeight is world-space — convert to a fraction of the cloud radius
-          // so it's zoom-independent (used in cache key and for rendering).
+          const fadeDenom = Math.max(1e-6, bodyRadius_m + fcHeight_m);
           const fadeZoneFrac = fcFadeZoneSpecified
-            ? Math.min(1, Math.max(0, fcFadeZone_m) / (bodyRadius_m + fcHeight_m))
-            : 0.08; // fallback: 8% of cloud radius only if the field was never set
+            ? Math.min(1, Math.max(0, fcFadeZone_m) / fadeDenom)
+            : 0.08;
 
-          // ── Front-cloud texture cache (image content only — no clip, no fade) ──
-          // The disc's circular clip AND its radial edge-fade are pure vector
-          // geometry, drawn natively on the main canvas below, so they're always
-          // crisp regardless of zoom. The texture itself is a different story:
-          // many front-cloud textures (e.g. a day/night terminator shading used
-          // for the "invisible moon" trick) bake a soft gradient INTO the image
-          // content, not just at the outer rim — and that gradient is genuine
-          // raster content, so caching it at a small fixed size (512/1024) and
-          // stretching it to a large on-screen disc (big radius, or zoomed in)
-          // pixelates that internal gradient even though the outer edge stays
-          // sharp. So: bucket the texture-cache resolution up to the nearest
-          // power of two that covers the actual on-screen diameter, same
-          // approach as the geometry fix, capped to avoid runaway memory use.
           const _fcTexNeeded = fcR_px * 2;
-          let fcTexSZ = _surfaceSZ();
-          while (fcTexSZ < _fcTexNeeded && fcTexSZ < 2048) fcTexSZ *= 2;
+          const _fcMaxSZ = _camSettled ? 2048 : 1024;
+          let fcTexSZ = _camSettled ? _surfaceSZ() : Math.min(512, _surfaceSZ());
+          while (fcTexSZ < _fcTexNeeded && fcTexSZ < _fcMaxSZ) fcTexSZ *= 2;
           const fcTexCacheKey = 'fctex:' + fcTex + '|' + fcCutClamped.toFixed(3) + '|' + fcTexSZ + '|' + (FCD.sharpenAlpha ? 1 : 0);
           if(!drawViewport._fcTexCache) drawViewport._fcTexCache = {};
-          let fcTexCanvas = drawViewport._fcTexCache[fcTexCacheKey];
+          let fcTexCanvas = _objCacheGet(drawViewport._fcTexCache, fcTexCacheKey);
           if(!fcTexCanvas){
             const SZ = fcTexSZ;
             fcTexCanvas = document.createElement('canvas');
@@ -3416,11 +3365,6 @@ function _drawViewportNow(){
             const cx = SZ / 2, cy = SZ / 2;
             const dh = fcCutClamped > 0 ? cx / fcCutClamped : cx;
             tCtx.drawImage(fcImg, cx - dh, cy - dh, dh*2, dh*2);
-            // Decompiled shader steps 9-13: when sharpenAlpha (_SharpenAlpha) is enabled, the
-            // TEXTURE's own alpha channel (not the disc's radial fade) is put through a hard
-            // cutout curve: alpha' = saturate((alpha - 0.25) * 1.5), instead of being used raw.
-            // This is a per-pixel op on the cached texture content, cached alongside it since
-            // it depends only on the source image + this flag, not per-frame state.
             if(FCD.sharpenAlpha){
               const id = tCtx.getImageData(0, 0, SZ, SZ);
               const d = id.data;
@@ -3430,108 +3374,49 @@ function _drawViewportNow(){
               }
               tCtx.putImageData(id, 0, 0);
             }
-            drawViewport._fcTexCache[fcTexCacheKey] = fcTexCanvas;
+            _objCacheSet(drawViewport._fcTexCache, fcTexCacheKey, fcTexCanvas, 32);
           }
 
-          // ── Composite: build in an isolated scratch canvas, then one normal draw ──
-          // The disc clip + edge fade must NOT be applied directly on ctx2: by the
-          // time we get here, the planet's own surface/terrain for this body has
-          // already been painted onto ctx2 earlier in this same per-body pass, and
-          // destination-out erases whatever pixels are already there — not just the
-          // cloud layer we just drew. Since the cloud disc radius (fcR_px, which
-          // includes cloud height) is larger than the planet's own visible radius,
-          // whenever the fade zone's inner edge dips inside the planet's actual
-          // surface it visibly eats a ring out of the surface itself. Building the
-          // texture + clip + fade in an isolated scratch canvas first (containing
-          // ONLY the cloud content, nothing else) and compositing that with a
-          // single normal source-over draw guarantees the fade can only ever
-          // affect the cloud layer. The scratch canvas is reused across frames and
-          // sized to the same bucketed resolution as the texture cache, so it only
-          // reallocates when crossing a bucket threshold, not every frame.
-          // Each deferred entry needs its OWN canvas that survives until the
-          // later global pass — a single shared scratch canvas would be
-          // overwritten by the next body in this same loop before the
-          // deferred draw for this body ever ran. Pool by index instead: the
-          // number of front-cloud layers per frame is small and stable, so
-          // this still reuses canvases across frames, just one per
-          // concurrent layer instead of one shared total.
-          if(!drawViewport._fcScratchPool) drawViewport._fcScratchPool = [];
-          const _fcPoolIdx = _fcDeferred.length;
-          let fcScratch = drawViewport._fcScratchPool[_fcPoolIdx];
-          if(!fcScratch){
-            fcScratch = document.createElement('canvas');
-            drawViewport._fcScratchPool[_fcPoolIdx] = fcScratch;
-          }
-          if(fcScratch.width !== fcTexSZ){ fcScratch.width = fcTexSZ; fcScratch.height = fcTexSZ; }
-          const sCtx = fcScratch.getContext('2d');
-          sCtx.clearRect(0, 0, fcTexSZ, fcTexSZ);
           const scx = fcTexSZ / 2, scy = fcTexSZ / 2, scr = fcTexSZ / 2;
-          // The circular clip is scoped ONLY to the image draw, then ended (restore())
-          // before the erase pass below. Previously the clip stayed active through the
-          // destination-out erase too — at partially-covered clip-AA pixels (coverage
-          // c, 0<c<1) that made the erase itself only c-strong (1*c instead of 1), so
-          // result = (image_alpha*c) * (1-c), which is NON-ZERO for any c strictly
-          // between 0 and 1 (peaks at c=0.5: a full quarter of the original alpha
-          // survives). That's a faint ring baked in at exactly the clip radius,
-          // wobbling in/out of the intended edge with sub-pixel rounding — visible
-          // even in the raw (pre-blit-scale) mask. Ending the clip first means the
-          // erase gradient's alpha=1 zone (r >= fadeOuterR) applies at FULL strength,
-          // uniformly, with no coverage multiplication of its own — cleanly zeroing
-          // any residual from the draw's clip AA regardless of where exactly it sits.
-          sCtx.save();
-          sCtx.beginPath(); sCtx.arc(scx, scy, scr, 0, Math.PI*2); sCtx.clip();
-          sCtx.drawImage(fcTexCanvas, 0, 0, fcTexSZ, fcTexSZ);
-          sCtx.restore();
-          // fadeZoneFrac is a FRACTION of body radius, set as an absolute km value
-          // in FRONT_CLOUDS_DATA (fadeZoneHeight). For very large bodies that
-          // fraction can be tiny (e.g. an 88km fade zone on a 76,000km-radius
-          // planet is ~0.1% of the radius) — at any normal on-screen size that
-          // converts to well under one screen pixel, and a gradient can't
-          // visually transition across less than a pixel: the rasterizer just
-          // snaps it to a hard, jagged-antialiased edge no matter how high-res
-          // the texture cache is. Convert the on-screen minimum (in real pixels)
-          // into scratch-space units via the scratch→screen stretch factor, and
-          // never let the fade go thinner than that — this is a small, deliberate
-          // deviation from literal physical accuracy, justified because a
-          // sub-pixel-wide "gradient" isn't perceivable as a gradient anyway, it
-          // just reads as noise; enforcing a visible minimum better honors the
-          // actual intent (a smooth edge) than exact-but-invisible precision.
           const MIN_FADE_SCREEN_PX = 2.5;
           const minFadeZone_sc = fcR_px > 0 ? MIN_FADE_SCREEN_PX * (scr / fcR_px) : 0;
           let fadeZone_sc = Math.max(scr * fadeZoneFrac, minFadeZone_sc);
           fadeZone_sc = Math.min(fadeZone_sc, scr);
-          // AA_MARGIN declared here (rather than only inside the if-block below) so it's
-          // always available for the debug snapshot even when fadeZone_sc rounds to ~0.
+          const fadeZoneQ = fadeZone_sc <= 0.01 ? 0 : (fadeZone_sc < 12 ? Math.round(fadeZone_sc * 2) / 2 : Math.round(fadeZone_sc));
           const AA_MARGIN = 1;
           const fadeOuterR = Math.max(0, scr - AA_MARGIN);
-          if(fadeZone_sc > 0.01){
+
+          // Cache the masked & edge-faded composite across frames so pan/zoom doesn't
+          // rebuild and erase 2048x2048 scratch canvases every frame.
+          if(!drawViewport._fcCompCache) drawViewport._fcCompCache = {};
+          const fcCompKey = fcTexCacheKey + '|' + fadeZoneQ;
+          let fcCompCanvas = _objCacheGet(drawViewport._fcCompCache, fcCompKey);
+          if(!fcCompCanvas){
+            fcCompCanvas = document.createElement('canvas');
+            fcCompCanvas.width = fcTexSZ;
+            fcCompCanvas.height = fcTexSZ;
+            const sCtx = fcCompCanvas.getContext('2d');
             sCtx.save();
-            sCtx.globalCompositeOperation = 'destination-out';
-            // Full-erase (alpha=1) must land strictly INSIDE the clip circle's edge,
-            // not exactly on it. sCtx.clip() anti-aliases the disc boundary over
-            // ~1px, giving that rim partial image coverage even with no fade at
-            // all. If the gradient's alpha=1 stop sits at the same radius as the
-            // clip (scr), that AA rim gets multiplied by an erase alpha that
-            // hasn't actually reached 1 yet at those sub-pixel positions — so a
-            // thin ring of leftover opacity survives right at the edge on every
-            // disc. Pulling the outer stop in by 1 scratch-px guarantees erasure
-            // is already complete by the time rendering reaches the AA rim.
-            // NOTE: this fillRect is intentionally UNCLIPPED (no arc/clip() active
-            // here — that clip already ended above) so the erase applies at full,
-            // uniform strength past fadeOuterR with no coverage-fraction multiplying
-            // against the image draw's own clip AA. See comment above the drawImage.
-            const fadeGrad = sCtx.createRadialGradient(scx, scy, Math.max(0, fadeOuterR - fadeZone_sc), scx, scy, fadeOuterR);
-            fadeGrad.addColorStop(0, 'rgba(0,0,0,0)');
-            fadeGrad.addColorStop(1, 'rgba(0,0,0,1)');
-            sCtx.fillStyle = fadeGrad;
-            sCtx.fillRect(0, 0, fcTexSZ, fcTexSZ);
+            sCtx.beginPath(); sCtx.arc(scx, scy, scr, 0, Math.PI*2); sCtx.clip();
+            sCtx.drawImage(fcTexCanvas, 0, 0, fcTexSZ, fcTexSZ);
             sCtx.restore();
+            if(fadeZoneQ > 0.01 && Number.isFinite(fadeOuterR) && fadeOuterR > 0){
+              sCtx.save();
+              sCtx.globalCompositeOperation = 'destination-out';
+              const innerEraseR = Math.max(0, fadeOuterR - fadeZoneQ);
+              const fadeGrad = sCtx.createRadialGradient(scx, scy, innerEraseR, scx, scy, fadeOuterR);
+              fadeGrad.addColorStop(0, 'rgba(0,0,0,0)');
+              fadeGrad.addColorStop(1, 'rgba(0,0,0,1)');
+              sCtx.fillStyle = fadeGrad;
+              sCtx.fillRect(0, 0, fcTexSZ, fcTexSZ);
+              sCtx.restore();
+            }
+            _objCacheSet(drawViewport._fcCompCache, fcCompKey, fcCompCanvas, 40);
           }
 
-          // ── Debug: log geometry once per unique parameter combo, per body ──
           if(FC_DEBUG){
             if(!drawViewport._fcDbgLogged) drawViewport._fcDbgLogged = {};
-            const _dbgKey = name + '|' + fcTexCacheKey + '|' + fadeZone_sc.toFixed(3) + '|' + fcR_px.toFixed(2);
+            const _dbgKey = name + '|' + fcTexCacheKey + '|' + fadeZoneQ + '|' + fcR_px.toFixed(2);
             if(drawViewport._fcDbgLogged[_dbgKey] !== true){
               drawViewport._fcDbgLogged[_dbgKey] = true;
               const scaleFactor = scr > 0 ? (fcR_px / scr) : 0;
@@ -3543,31 +3428,25 @@ function _drawViewportNow(){
                 `  scale factor (screen px / scratch px) = ${scaleFactor.toFixed(4)}\n` +
                 `  AA_MARGIN (scratch px)                = ${AA_MARGIN}  →  ${(AA_MARGIN*scaleFactor).toFixed(3)} screen px\n` +
                 `  fadeOuterR (scratch px, full-erase pt) = ${fadeOuterR.toFixed(2)}  →  screen radius ${(fadeOuterR*scaleFactor).toFixed(2)}\n` +
-                `  fadeZone_sc (scratch px, fade width)   = ${fadeZone_sc.toFixed(2)}  →  ${(fadeZone_sc*scaleFactor).toFixed(2)} screen px\n` +
+                `  fadeZone_sc (scratch px, fade width)   = ${fadeZoneQ.toFixed(2)}  →  ${(fadeZoneQ*scaleFactor).toFixed(2)} screen px\n` +
                 `  fadeZoneFrac (config)                  = ${fadeZoneFrac.toFixed(4)}\n` +
-                `  fade start screen radius               = ${((fadeOuterR-fadeZone_sc)*scaleFactor).toFixed(2)}\n` +
+                `  fade start screen radius               = ${((fadeOuterR-fadeZoneQ)*scaleFactor).toFixed(2)}\n` +
                 `  entry blit size (screen px)            = ${(fcR_px*2).toFixed(2)}  (source ${fcTexSZ}px → ${fcTexSZ===Math.round(fcR_px*2)?'1:1':'SCALED'})`
               );
             }
           }
 
-          // Defer the actual paint — see _fcDeferred comment above the loop start.
-          // Everything up to this point (texture cache, scratch composite, fade)
-          // is unchanged; only the final blit onto ctx2 moves to a later, globally
-          // Z-sorted pass so this layer can correctly darken/light ANY body's
-          // surface, not just bodies drawn later than it in hierarchy order.
           _fcDeferred.push({
             z: (typeof FCD.positionZ === 'number') ? FCD.positionZ : 0,
-            scratch: fcScratch,
+            scratch: fcCompCanvas,
             x: sp.x - fcR_px,
             y: sp.y - fcR_px,
             size: fcR_px * 2,
             alpha: fcAlpha,
-            // debug-only fields, cheap to always attach
             _dbgName: name,
             _dbgSpX: sp.x, _dbgSpY: sp.y,
             _dbgFcR_px: fcR_px, _dbgScr: scr,
-            _dbgFadeOuterR: fadeOuterR, _dbgFadeZoneSc: fadeZone_sc,
+            _dbgFadeOuterR: fadeOuterR, _dbgFadeZoneSc: fadeZoneQ,
             _dbgAaMargin: AA_MARGIN, _dbgFcTexSZ: fcTexSZ
           });
         }
@@ -3575,13 +3454,15 @@ function _drawViewportNow(){
     }
 
     // ── Terrain surface helper (mirrors _lmSurfaceXY from landmarks) ──
-    // Returns screen-space radius at a given trig angle (radians, CCW).
-    // Uses the exact same formula as landmark placement: physR_px * (1 + h / radius_m)
-    const _terrRes360 = (envFlags.heightmaps && b.data.TERRAIN_DATA && physR_px > terrainDrawThreshold)
-      ? _getTerrainSamples(name, b, bodyRadius_m * radiusMult, 360, null)
-      : null;
+    // Lazily resolved so bodies without selection rings/labels skip unnecessary 360-pt lookups.
+    let _terrRes360 = undefined;
     const _terrRadius_m = bodyRadius_m * radiusMult;
     function _surfaceRpx(rad) {
+      if(_terrRes360 === undefined){
+        _terrRes360 = (envFlags.heightmaps && b.data.TERRAIN_DATA && physR_px > terrainDrawThreshold)
+          ? _getTerrainSamples(name, b, _terrRadius_m, 360, null)
+          : null;
+      }
       if(_terrRes360 && _terrRes360.heights){
         const normAng = ((rad % (Math.PI*2)) + Math.PI*2) % (Math.PI*2);
         const idx = Math.round(normAng / (Math.PI*2) * _terrRes360.N) % _terrRes360.N;
@@ -3626,7 +3507,9 @@ function _drawViewportNow(){
       ctx2.setLineDash([4,4]); ctx2.stroke(); ctx2.setLineDash([]);
     }
 
-    ctx2.restore(); // end bodyFadeA globalAlpha
+    } finally {
+      ctx2.restore(); // always balances bodyFadeA save even on early return or error
+    }
 
     // ── Label — fades out earlier than the body ──
     // In large scenes, thin labels that would land in an already-claimed screen
@@ -3830,30 +3713,45 @@ function _drawViewportNow(){
         ctx2.lineCap = 'butt';
       }
     }
-    } catch(e) { console.error('[SFS|DRAW] Error drawing body "'+name+'": '+e.message, e); }
+    } catch(e) {
+      if(!_sfsDbgLogged['err_'+name]){
+        _sfsDbgLogged['err_'+name] = true;
+        console.error('[SFS|DRAW] Error drawing body "'+name+'": '+e.message, e);
+      }
+    }
   });
 
   // ── Deferred front-cloud pass — globally Z-sorted across ALL bodies ──
-  // Every body's surface/terrain/atmosphere is now fully painted (loop above).
-  // Draw the front-cloud composites collected during that loop here, sorted
-  // purely by positionZ (more-positive first/behind, more-negative last/in
-  // front) with no regard for hierarchy depth or draw order above. This is
-  // what lets a shadow body (near-zero Z) darken a planet's surface even
-  // when that planet's OWN front-cloud layer (e.g. city lights, very
-  // negative Z) was painted in the same per-body pass as its surface — the
-  // shadow now always gets a chance to composite onto that surface here,
-  // and anything with more-negative Z than the shadow still correctly
-  // layers back on top of it afterward, matching FrontClouds.cs where every
-  // layer shares one sortingOrder and only this flat Z ever decides order.
   _fcDeferred
     .sort((a, b) => b.z - a.z)
     .forEach(entry => {
       try {
+        if(!entry.scratch || !Number.isFinite(entry.x) || !Number.isFinite(entry.y) || !Number.isFinite(entry.size) || entry.size <= 0) return;
+        const dstX = Math.max(0, entry.x);
+        const dstY = Math.max(0, entry.y);
+        const dstW = Math.min(W, entry.x + entry.size) - dstX;
+        const dstH = Math.min(H, entry.y + entry.size) - dstY;
+        if(dstW <= 0 || dstH <= 0) return;
+        const texW = entry.scratch.width;
+        if(!texW) return;
+        const s = texW / entry.size;
+        const srcX = (dstX - entry.x) * s;
+        const srcY = (dstY - entry.y) * s;
+        const srcW = dstW * s;
+        const srcH = dstH * s;
+        if(srcW <= 0 || srcH <= 0) return;
         ctx2.save();
         ctx2.globalAlpha = entry.alpha;
-        ctx2.drawImage(entry.scratch, entry.x, entry.y, entry.size, entry.size);
+        ctx2.imageSmoothingEnabled = true;
+        ctx2.imageSmoothingQuality = _camSettled ? 'high' : 'low';
+        ctx2.drawImage(entry.scratch, srcX, srcY, srcW, srcH, dstX, dstY, dstW, dstH);
         ctx2.restore();
-      } catch(e) { console.error('[SFS|DRAW] Error compositing deferred front-clouds: '+e.message, e); }
+      } catch(e) {
+        if(!_sfsDbgLogged['fc_err_'+(entry._dbgName||'')]){
+          _sfsDbgLogged['fc_err_'+(entry._dbgName||'')] = true;
+          console.error('[SFS|DRAW] Error compositing deferred front-clouds: '+e.message, e);
+        }
+      }
     });
 
   // ── Front-cloud debug overlay ──
@@ -4020,6 +3918,7 @@ function _drawViewportNow(){
       const sp  = worldToScreen(wp.x, wp.y);
       const sc  = getSMAScale();
       const soiR_px = soiR_m * sc * vpZ;  // SOI radius in screen pixels
+      if(!Number.isFinite(soiR_px) || soiR_px <= 0 || !Number.isFinite(sp.x) || !Number.isFinite(sp.y)) return;
 
       // Cull: SOI circle entirely off-screen
       const W2 = vp.width, H2 = vp.height;

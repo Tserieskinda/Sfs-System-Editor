@@ -30,6 +30,8 @@ function toggleHighResSurface(){
   if(drawViewport._waterCache)    drawViewport._waterCache    = {};
   if(drawViewport._cloudCache)    drawViewport._cloudCache    = {};
   if(drawViewport._fcCache)       drawViewport._fcCache       = {};
+  if(drawViewport._fcTexCache)    drawViewport._fcTexCache    = {};
+  if(drawViewport._fcCompCache)   drawViewport._fcCompCache   = {};
   if(drawViewport._atmoPolarCache)drawViewport._atmoPolarCache= {};
   // Close the dropdown and redraw
   _toolsDropOpen = false;
