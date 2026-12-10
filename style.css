@@ -3645,3 +3645,24 @@ body.pseudo-fullscreen {
   #bg-asset-chip { bottom: 44px; padding: 5px 12px 0; }
   #bg-asset-chip .bgc-track { margin: 4px -12px 0; }
 }
+
+/* ═══════════ Start screen — desktop scroll + wide Create Textures grid ═══════════
+   Previously only ≤640px made #s-start scrollable, so on desktop a tall
+   sub-menu (Create Textures) was centred and clipped at top AND bottom with no
+   way to scroll, and .menu-list's 400px cap squeezed the card grid to 2 columns.
+   `safe center` centres short content but top-aligns (and scrolls) tall content. */
+@media (min-width: 641px) {
+  #s-start {
+    overflow-y: auto;
+    overflow-x: hidden;
+    justify-content: safe center;
+    padding: 32px 24px;
+    box-sizing: border-box;
+  }
+  #s-start > * { flex-shrink: 0; }
+  #s-start-create-nav {
+    width: min(820px, 100%);
+    max-width: none;
+    padding-bottom: 24px;
+  }
+}
