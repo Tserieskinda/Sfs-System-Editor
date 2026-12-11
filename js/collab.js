@@ -90,12 +90,21 @@ const Collab = (() => {
   let myName = null;
   let myColor = null;
   let myRole = 'manager'; // host is always effectively 'manager'; peers get their assigned role via state-sync/role-changed
+  let sessionCode = null;
+  let myRttMs = null;
+  let _pingTimer = null;
+  const PING_INTERVAL_MS = 4000;
+  const CURSOR_THROTTLE_MS = 90;
+  let _cursorTimer = null;
+  let _pendingCursor = null;
+  let _lastCursorSent = null;
 
   // Host-only:
   const hostConns = new Map();      // peerId -> DataConnection (host's view of all peers)
   const locks = new Map();          // bodyName -> { peerId, ts }
   const roster = new Map();         // peerId -> { name, color }
   const peerRoles = new Map();      // peerId -> 'manager' | 'member' | 'visitor' — default assigned on join is 'member'
+  const peerRtts = new Map();       // peerId -> RTT in ms
   const bannedPeerIds = new Set();  // peerId -> banned for the remainder of THIS hosting session (see setRole/kickPeer/banPeer for the honest caveat: peer IDs aren't a persistent identity, so this doesn't survive the banned person just reconnecting under a fresh ID)
 
   const ROLE_RANK = { visitor: 0, member: 1, manager: 2 };
@@ -218,6 +227,7 @@ const Collab = (() => {
       isHost = true;
 
       const code = makeSessionCode();
+      sessionCode = code;
       const id = peerIdFromCode(code);
       dlog('[Collab:HOST] creating Peer with id', id);
       peer = new Peer(id, { debug: 2, config: { iceServers: ICE_SERVERS } });
@@ -226,6 +236,8 @@ const Collab = (() => {
         dlog('[Collab:HOST] peer.open — broker connection established, id =', pid);
         myPeerId = pid;
         roster.set(pid, { name: myName, color: myColor });
+        _startIdleSweep();
+        _startPingLoop();
         if(_hostReconnectAttempt > 0){
           // This is PeerJS re-firing 'open' after a successful reconnect(),
           // not the initial hosting flow — don't re-resolve the (already
@@ -374,6 +386,7 @@ const Collab = (() => {
     dwarn('[Collab:HOST] _hostDropPeer —', peerId, '(was in hostConns?', hostConns.has(peerId), ')');
     hostConns.delete(peerId);
     roster.delete(peerId);
+    peerRtts.delete(peerId);
     // peerRoles/bannedPeerIds are deliberately NOT cleared here — a peer
     // whose connection drops and later reconnects (see reconnection logic
     // below) keeps whatever role they had rather than resetting to the
@@ -733,9 +746,52 @@ const Collab = (() => {
         break;
       }
 
+      case 'ping': {
+        _hostSendTo(fromId, { type: 'pong', t: msg.t });
+        break;
+      }
+
+      case 'pong': {
+        if(typeof msg.t === 'number'){
+          const rtt = Math.max(1, Math.min(9999, Date.now() - msg.t));
+          peerRtts.set(fromId, rtt);
+          const rttObj = {};
+          for(const [pid, ms] of peerRtts) rttObj[pid] = ms;
+          _hostBroadcast({ type: 'rtt-map', rtts: rttObj });
+          emit('rtt-updated', { rtts: rttObj });
+        }
+        break;
+      }
+
+      case 'cursor': {
+        if(typeof msg.wx !== 'number' || typeof msg.wy !== 'number') break;
+        const curMsg = { type: 'cursor', peerId: fromId, wx: msg.wx, wy: msg.wy, selected: msg.selected || null };
+        _hostBroadcast(curMsg, fromId);
+        emit('cursor', { peerId: fromId, wx: msg.wx, wy: msg.wy, selected: msg.selected || null });
+        break;
+      }
+
       default:
         dwarn('[Collab:HOST] unrecognized message type from', fromId, ':', msg.type, msg);
     }
+  }
+
+  function _startPingLoop(){
+    if(_pingTimer) clearInterval(_pingTimer);
+    _pingTimer = setInterval(() => {
+      if(!peer) return;
+      const now = Date.now();
+      if(isHost){
+        for(const [pid, conn] of hostConns){
+          if(conn && conn.open) conn.send({ type: 'ping', t: now });
+        }
+      } else if(hostConn && hostConn.open){
+        hostConn.send({ type: 'ping', t: now });
+      }
+    }, PING_INTERVAL_MS);
+  }
+  function _stopPingLoop(){
+    if(_pingTimer){ clearInterval(_pingTimer); _pingTimer = null; }
   }
 
   // Periodic idle-lock sweep (host only)
@@ -766,6 +822,7 @@ const Collab = (() => {
       _wasKicked = false;
       _lastJoinCode = code;
       _lastJoinName = name;
+      sessionCode = String(code || '').trim().toUpperCase();
       myName = name || 'Peer';
       myColor = nextColor();
       isHost = false;
@@ -793,6 +850,8 @@ const Collab = (() => {
           dlog('[Collab:PEER] hostConn.open — DataConnection to host is ready. Sending hello.');
           hostConnEverOpened = true;
           hostConn.send({ type: 'hello', name: myName, color: myColor });
+          hostConn.send({ type: 'ping', t: Date.now() });
+          _startPingLoop();
           dlog('[Collab:PEER] hello sent:', { type: 'hello', name: myName, color: myColor });
           // A prior reconnect attempt (if any) just succeeded.
           if(_reconnectAttempt > 0){ _reconnectAttempt = 0; emit('reconnected'); }
@@ -847,7 +906,9 @@ const Collab = (() => {
       // has no alert anywhere, so this doesn't double up with the
       // kick-specific alert already shown from the 'kicked' event itself.
       try { if(peer) peer.destroy(); } catch(e){ /* already dead — fine */ }
-      peer = null; hostConn = null; myPeerId = null;
+      _stopPingLoop();
+      peer = null; hostConn = null; myPeerId = null; sessionCode = null; myRttMs = null;
+      peerLockMirror.clear(); peerRtts.clear();
       emit('left');
       return;
     }
@@ -945,6 +1006,27 @@ const Collab = (() => {
         console.warn('[Collab:PEER] kicked —', msg.reason, msg.banned ? '(banned)' : '');
         _wasKicked = true; // suppress auto-reconnect — being removed shouldn't trigger an immediate retry loop
         emit('kicked', { reason: msg.reason, banned: !!msg.banned });
+        break;
+      case 'ping':
+        if(hostConn && hostConn.open) hostConn.send({ type: 'pong', t: msg.t });
+        break;
+      case 'pong':
+        if(typeof msg.t === 'number'){
+          myRttMs = Math.max(1, Math.min(9999, Date.now() - msg.t));
+          if(myPeerId) peerRtts.set(myPeerId, myRttMs);
+          emit('rtt-updated', { myRttMs, rtts: Object.fromEntries(peerRtts) });
+        }
+        break;
+      case 'rtt-map':
+        peerRtts.clear();
+        for(const [pid, ms] of Object.entries(msg.rtts || {})) peerRtts.set(pid, ms);
+        if(myPeerId && myRttMs != null) peerRtts.set(myPeerId, myRttMs);
+        emit('rtt-updated', { myRttMs, rtts: Object.fromEntries(peerRtts) });
+        break;
+      case 'cursor':
+        if(msg.peerId && msg.peerId !== myPeerId){
+          emit('cursor', { peerId: msg.peerId, wx: msg.wx, wy: msg.wy, selected: msg.selected || null });
+        }
         break;
       default:
         dwarn('[Collab:PEER] unrecognized message type from host:', msg.type, msg);
@@ -1120,10 +1202,43 @@ const Collab = (() => {
     }
   }
 
+  function sendCursor(wx, wy, selected){
+    if(!peer || !Number.isFinite(wx) || !Number.isFinite(wy)) return;
+    const payload = { wx, wy, selected: selected || null };
+    if(_lastCursorSent && Math.abs(_lastCursorSent.wx - wx) < 1e-9 && Math.abs(_lastCursorSent.wy - wy) < 1e-9 && _lastCursorSent.selected === payload.selected){
+      return;
+    }
+    const dispatch = (p) => {
+      _lastCursorSent = p;
+      if(isHost){
+        for(const conn of hostConns.values()){
+          if(conn && conn.open) conn.send({ type: 'cursor', peerId: myPeerId, wx: p.wx, wy: p.wy, selected: p.selected });
+        }
+      } else if(hostConn && hostConn.open){
+        hostConn.send({ type: 'cursor', wx: p.wx, wy: p.wy, selected: p.selected });
+      }
+    };
+    if(_cursorTimer){
+      _pendingCursor = payload;
+      return;
+    }
+    dispatch(payload);
+    _cursorTimer = setTimeout(() => {
+      _cursorTimer = null;
+      if(_pendingCursor){
+        const next = _pendingCursor;
+        _pendingCursor = null;
+        dispatch(next);
+      }
+    }, CURSOR_THROTTLE_MS);
+  }
+
   function leaveSession(){
     if(!peer) return;
     _explicitLeave = true; // so hostConn's own close/error handlers don't treat this as a drop worth reconnecting from
     clearTimeout(_reconnectTimer);
+    clearTimeout(_cursorTimer); _cursorTimer = null; _pendingCursor = null; _lastCursorSent = null;
+    _stopPingLoop();
     _reconnectAttempt = 0;
     const peerRef = peer; // capture before we null out the outer `peer` below
     try {
@@ -1152,13 +1267,29 @@ const Collab = (() => {
     isHost = false;
     hostConn = null;
     myPeerId = null;
+    sessionCode = null;
+    myRttMs = null;
     peerLockMirror.clear();
+    peerRtts.clear();
     if(_idleSweepTimer){ clearInterval(_idleSweepTimer); _idleSweepTimer = null; }
     emit('left');
   }
 
   function getMyInfo(){
-    return { peerId: myPeerId, name: myName, color: myColor, isHost, hostPeerId: isHost ? myPeerId : (hostConn?.peer || null), role: isHost ? 'manager' : myRole };
+    return { peerId: myPeerId, name: myName, color: myColor, isHost, hostPeerId: isHost ? myPeerId : (hostConn?.peer || null), role: isHost ? 'manager' : myRole, code: sessionCode, rttMs: myRttMs };
+  }
+
+  function getSessionCode(){ return sessionCode; }
+  function getPeerRtt(peerId){
+    if(peerId === myPeerId) return myRttMs;
+    return peerRtts.has(peerId) ? peerRtts.get(peerId) : null;
+  }
+  function getMyRtt(){ return myRttMs; }
+  function getLocks(){
+    if(isHost) return _locksSnapshot();
+    const out = {};
+    for(const [body, pid] of peerLockMirror) out[body] = { peerId: pid };
+    return out;
   }
 
   function isActive(){
@@ -1188,10 +1319,10 @@ const Collab = (() => {
   return {
     on, off,
     hostSession, joinSession, leaveSession,
-    requestLock, releaseLock, isLockedByOther,
-    broadcastEdit, broadcastFullSync, broadcastAssetSync, broadcastPresetSync, sendChat,
+    requestLock, releaseLock, isLockedByOther, getLocks,
+    broadcastEdit, broadcastFullSync, broadcastAssetSync, broadcastPresetSync, sendChat, sendCursor,
     setStateProvider, setAssetsProvider, setSettingsProvider, setPresetsProvider,
-    getMyInfo, isActive,
+    getMyInfo, getSessionCode, getPeerRtt, getMyRtt, isActive,
     kickPeer, banPeer, unbanPeer, isBanned, setRole, getPeerRole,
     setDebug
   };

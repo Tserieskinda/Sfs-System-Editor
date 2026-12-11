@@ -10,23 +10,29 @@
   }
 
   function applyUiHue(h) {
-    _hue = h;
+    _hue = ((parseInt(h, 10) || 0) % 360 + 360) % 360;
     const r = document.documentElement;
     // Named accent colours
-    r.style.setProperty('--sky',  hsl(h, 55, 55));
-    r.style.setProperty('--sky2', hsl(h, 58, 63));
-    r.style.setProperty('--sky3', hsl(h, 62, 74));
-    // Accent rgba aliases (ac*)
-    const rgb = hslToRgb(h/360, .65, .63);
+    r.style.setProperty('--ui-hue', String(_hue));
+    r.style.setProperty('--sky',  hsl(_hue, 55, 55));
+    r.style.setProperty('--sky2', hsl(_hue, 60, 65));
+    r.style.setProperty('--sky3', hsl(_hue, 68, 78));
+    // Accent rgb triplet + full alpha scale (ac*)
+    const rgb = hslToRgb(_hue/360, .68, .64);
     const [R,G,B] = rgb;
     const ac = (a) => `rgba(${R},${G},${B},${a})`;
+    r.style.setProperty('--ac-rgb', `${R},${G},${B}`);
     r.style.setProperty('--ac1',  ac(1));
+    r.style.setProperty('--ac04', ac(.04));
+    r.style.setProperty('--ac05', ac(.05));
+    r.style.setProperty('--ac06', ac(.06));
     r.style.setProperty('--ac08', ac(.08));
     r.style.setProperty('--ac10', ac(.10));
     r.style.setProperty('--ac12', ac(.12));
     r.style.setProperty('--ac13', ac(.13));
     r.style.setProperty('--ac14', ac(.14));
     r.style.setProperty('--ac15', ac(.15));
+    r.style.setProperty('--ac16', ac(.16));
     r.style.setProperty('--ac18', ac(.18));
     r.style.setProperty('--ac20', ac(.20));
     r.style.setProperty('--ac22', ac(.22));
@@ -34,24 +40,33 @@
     r.style.setProperty('--ac28', ac(.28));
     r.style.setProperty('--ac30', ac(.30));
     r.style.setProperty('--ac35', ac(.35));
+    r.style.setProperty('--ac38', ac(.38));
     r.style.setProperty('--ac40', ac(.40));
     r.style.setProperty('--ac45', ac(.45));
     r.style.setProperty('--ac50', ac(.50));
     r.style.setProperty('--ac55', ac(.55));
+    r.style.setProperty('--ac60', ac(.60));
     r.style.setProperty('--ac62', ac(.62));
     r.style.setProperty('--ac65', ac(.65));
+    r.style.setProperty('--ac70', ac(.70));
+    r.style.setProperty('--ac80', ac(.80));
+    r.style.setProperty('--ac90', ac(.90));
+    // Border / rim variables
+    r.style.setProperty('--rim',  ac(.18));
+    r.style.setProperty('--rim2', ac(.35));
     // Dark panel tints (shift hue slightly into panel)
-    const dp = hslToRgb(h/360, .55, .08);
+    const dp = hslToRgb(_hue/360, .55, .08);
     const [dR,dG,dB] = dp;
     const dpv = (a) => `rgba(${dR},${dG},${dB},${a})`;
+    r.style.setProperty('--dp-rgb', `${dR},${dG},${dB}`);
     r.style.setProperty('--dp1', dpv(.60));
     r.style.setProperty('--dp2', dpv(.70));
     r.style.setProperty('--dp3', dpv(.80));
     r.style.setProperty('--dp4', dpv(.88));
     r.style.setProperty('--dp5', dpv(.92));
-    r.style.setProperty('--dp6', dpv(.95));
+    r.style.setProperty('--dp6', dpv(.96));
     // Overlay base (nearly black with hue tint)
-    const ov = hslToRgb(h/360, .30, .025);
+    const ov = hslToRgb(_hue/360, .30, .025);
     const [oR,oG,oB] = ov;
     const ovv = (a) => `rgba(${oR},${oG},${oB},${a})`;
     r.style.setProperty('--ov1', ovv(.82));
@@ -60,13 +75,18 @@
     r.style.setProperty('--ov4', ovv(.92));
     r.style.setProperty('--ov5', ovv(.96));
     // Highlight panels
-    const hp = hslToRgb(h/360, .50, .22);
+    const hp = hslToRgb(_hue/360, .50, .22);
     const [hR,hG,hB] = hp;
     r.style.setProperty('--hp1', `rgba(${hR},${hG},${hB},.60)`);
-    const hp2 = hslToRgb(h/360, .45, .055);
+    const hp2 = hslToRgb(_hue/360, .45, .055);
     const [h2R,h2G,h2B] = hp2;
     r.style.setProperty('--hp2', `rgba(${h2R},${h2G},${h2B},.98)`);
     r.style.setProperty('--hp3', `rgba(${h2R},${h2G},${h2B},.95)`);
+
+    // Repaint viewport overlays (selection ring, labels, rings) in the new hue
+    if (typeof drawViewport === 'function') {
+      try { drawViewport(); } catch (_) {}
+    }
   }
 
   function hslToRgb(h, s, l) {
@@ -95,24 +115,30 @@
     return Math.round(h*60+360)%360;
   }
 
+  // Canvas-friendly helper returning rgba() matching the user's current UI hue
+  function uiHueAccentRGBA(alpha, lightPct) {
+    const a = alpha == null ? 1 : alpha;
+    const l = (lightPct == null ? 64 : lightPct) / 100;
+    const [r, g, b] = hslToRgb(_hue / 360, 0.72, l);
+    return `rgba(${r},${g},${b},${a})`;
+  }
+
   // Apply saved hue on load
   applyUiHue(_hue);
 
   // Expose globally
-  window.applyUiHue = applyUiHue;
-  window._getUiHue  = () => _hue;
-  window._saveUiHue = (h) => { localStorage.setItem(STORAGE_KEY, h); };
-  window._hexToHue  = hexToHue;
-  window._hslToRgb  = hslToRgb;
+  window.applyUiHue      = applyUiHue;
+  window.uiHueAccentRGBA = uiHueAccentRGBA;
+  window._getUiHue       = () => _hue;
+  window._saveUiHue      = (h) => { localStorage.setItem(STORAGE_KEY, h); };
+  window._hexToHue       = hexToHue;
+  window._hslToRgb       = hslToRgb;
 
   // Sync color picker swatch to current hue on open
   window._syncUiColorPicker = function(){
     const inp = document.getElementById('ui-hue-picker');
     if(!inp) return;
-    // Convert current hue to a saturated hex for the picker
     const [r,g,b] = hslToRgb(_hue/360, .75, .55);
     inp.value = '#' + [r,g,b].map(v=>v.toString(16).padStart(2,'0')).join('');
   };
 })();
-
-

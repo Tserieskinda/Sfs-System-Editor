@@ -87,7 +87,8 @@ function buildZip(files){
 
 function exportSystem(){
   const bodyEntries = Object.entries(bodies);
-  if(bodyEntries.length === 0){ alert('No bodies to export!'); return; }
+  if(typeof flushSidebarEdits === 'function') flushSidebarEdits();
+  if(bodyEntries.length === 0){ if(typeof showEditorToast === 'function') showEditorToast('No bodies to export!', 'warn'); return; }
 
   // ── Space Centre validation ──
   // Any body in the system is an acceptable launch site — the only failure

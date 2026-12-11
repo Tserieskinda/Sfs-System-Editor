@@ -601,6 +601,7 @@
           style="font-size:.78rem;letter-spacing:.06em;padding:7px 11px">⊞ UTILS</button>
       </div>
       <button class="tb-btn" onclick="openAssets()" title="Assets"><svg class="icon"><use href="#icon-folder"></use></svg> ASSETS</button>
+      <button class="tb-btn" id="tb-mp-btn" onclick="MP.openModal()" title="Multiplayer collaboration" style="font-size:.82rem;padding:7px 10px"><svg class="icon"><use href="#icon-globe"></use></svg> MP</button>
       <button class="tb-btn" onclick="openSysSettings()" title="System settings" style="font-size:.88rem;padding:7px 11px"><svg class="icon"><use href="#icon-settings"></use></svg></button>
       <button class="tb-btn save" onclick="exportSystem()" title="Export system ZIP">⬇ EXPORT</button>
     </div>
@@ -1006,7 +1007,7 @@
         ⬆ UPLOAD TXT
         <input type="file" accept=".txt" style="display:none" onchange="importBodyFromTxt(this)">
       </label>
-      <button class="mf-btn" id="prs-next-btn" onclick="prsNext()" style="display:none;border-color:rgba(100,180,255,.4);color:rgba(120,190,255,.9);background:rgba(100,180,255,.06)">NEXT →</button>
+      <button class="mf-btn" id="prs-next-btn" onclick="prsNext()" style="display:none;border-color:rgba(var(--ac-rgb,100,170,255),.4);color:rgba(var(--ac-rgb,100,170,255),.9);background:rgba(var(--ac-rgb,100,170,255),.06)">NEXT →</button>
       <button class="mf-btn ok" id="prs-confirm-btn" onclick="confirmPreset()">ADD BODY →</button>
     </div>
   </div>
@@ -1028,10 +1029,12 @@
             onkeydown="if(event.key==='Enter'){event.preventDefault();this.blur();}"
             onblur="finaliseRename(this.value)"
             title="">
+          <button class="namegen-dice" onclick="NameGen.roll()" title="Generate a random name for this body" aria-label="Generate random name">
+            <svg class="icon"><use href="#icon-dice-6"></use></svg>
+          </button>
         </div>
         <div style="display:flex;align-items:center;gap:6px;margin-top:2px">
           <div class="sb-type" id="sbb-type">Star · System Center</div>
-          <button class="namegen-dice" onclick="NameGen.roll()" title="Generate a random name"><svg class="icon"><use href="#icon-dice-6"></use></svg></button>
         </div>
       </div>
     </div>
@@ -1052,25 +1055,25 @@
       background:var(--dp2,#12141a);border:1px solid rgba(120,160,255,.18);border-radius:6px;
       padding:10px;z-index:10">
       <div style="font-family:'JetBrains Mono',monospace;font-size:.62rem;letter-spacing:.08em;
-        color:rgba(120,160,255,.55);margin-bottom:10px">SELECT TAGS</div>
+        color:rgba(var(--ac-rgb,100,170,255),.55);margin-bottom:10px">SELECT TAGS</div>
       <div id="sbb-tag-preset-chips" style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px"></div>
       <div style="display:flex;gap:5px;margin-top:6px">
         <input id="sbb-tag-custom-input" type="text" placeholder="custom tag…" spellcheck="false"
           onkeydown="if(event.key==='Enter'){sbTagAddCustom();}"
           style="flex:1;font-family:'JetBrains Mono',monospace;font-size:.72rem;
-            background:rgba(255,255,255,.04);border:1px solid rgba(120,160,255,.2);
+            background:rgba(255,255,255,.04);border:1px solid rgba(var(--ac-rgb,100,170,255),.2);
             border-radius:4px;color:var(--ink3,#c8d8f0);padding:6px 10px;min-width:0">
         <button onclick="sbTagAddCustom()"
           style="font-family:'JetBrains Mono',monospace;font-size:.48rem;letter-spacing:.05em;
-            padding:4px 8px;border:1px solid rgba(120,160,255,.3);border-radius:4px;
-            background:rgba(120,160,255,.08);color:rgba(120,160,255,.8);cursor:pointer;white-space:nowrap">
+            padding:4px 8px;border:1px solid rgba(var(--ac-rgb,100,170,255),.3);border-radius:4px;
+            background:rgba(var(--ac-rgb,100,170,255),.08);color:rgba(var(--ac-rgb,100,170,255),.8);cursor:pointer;white-space:nowrap">
           + ADD
         </button>
       </div>
       <button onclick="sbTagClosePicker()"
         style="margin-top:10px;width:100%;font-family:'JetBrains Mono',monospace;font-size:.64rem;
           letter-spacing:.07em;padding:7px;border:none;border-radius:3px;
-          background:rgba(255,255,255,.06);color:rgba(120,160,255,.55);cursor:pointer">
+          background:rgba(255,255,255,.06);color:rgba(var(--ac-rgb,100,170,255),.55);cursor:pointer">
         DONE
       </button>
     </div>
@@ -2307,7 +2310,7 @@
     <!-- Shared name field -->
     <div style="margin-bottom:16px">
       <label style="display:block;font-family:'JetBrains Mono',monospace;font-size:.6rem;letter-spacing:.06em;color:var(--ink4);margin-bottom:6px">YOUR DISPLAY NAME</label>
-      <input type="text" id="mp-name" maxlength="20" placeholder="e.g. Alex" value="Player"
+      <input type="text" id="mp-name" maxlength="20" placeholder="e.g. Alex" value="Player" oninput="MP.saveName(this.value)"
         style="width:100%;padding:10px 12px;background:var(--dp3);border:1px solid var(--ac22);border-radius:4px;color:var(--ink2);font-family:'JetBrains Mono',monospace;font-size:.78rem;box-sizing:border-box">
     </div>
 
@@ -2315,36 +2318,51 @@
     <div id="mp-host-content">
       <div id="mp-host-idle">
         <p style="font-size:.68rem;line-height:1.6;color:var(--ink4);margin-bottom:16px">
-          You'll get a short code to share. Anyone who enters it joins your session directly — your browser is the host, nothing is uploaded anywhere.
+          You'll get a short code &amp; invite link to share. Anyone who joins edits your system live via WebRTC — nothing is uploaded anywhere.
         </p>
-        <button class="menu-btn primary" style="width:100%" onclick="MP.startHost()">
+        <button class="menu-btn primary" id="mp-host-start-btn" style="width:100%" onclick="MP.startHost(this)">
           <span class="mico">▶</span>START HOSTING
         </button>
       </div>
       <div id="mp-host-active" style="display:none;text-align:center">
-        <p style="font-size:.6rem;letter-spacing:.08em;color:var(--ink4);margin-bottom:8px">SHARE THIS CODE</p>
+        <p style="font-size:.6rem;letter-spacing:.08em;color:var(--ink4);margin-bottom:8px">SHARE CODE OR INVITE LINK</p>
         <div id="mp-code-display" style="font-family:'JetBrains Mono',monospace;font-size:1.8rem;letter-spacing:.18em;color:var(--sky2);background:var(--dp3);border:1.5px solid var(--ac30);border-radius:6px;padding:14px 8px;margin-bottom:10px;user-select:all;cursor:pointer" onclick="MP.copyCode()" title="Tap to copy">— — — — —</div>
-        <button class="mf-btn" style="width:100%;margin-bottom:14px" onclick="MP.copyCode()" id="mp-copy-btn"><svg class="icon"><use href="#icon-clipboard"></use></svg> COPY CODE</button>
+        <div style="display:flex;gap:6px;margin-bottom:10px">
+          <button class="mf-btn" style="flex:1" onclick="MP.copyCode()" id="mp-copy-btn"><svg class="icon"><use href="#icon-clipboard"></use></svg> COPY CODE</button>
+          <button class="mf-btn" style="flex:1" onclick="MP.copyInviteLink()" id="mp-link-btn"><svg class="icon"><use href="#icon-link"></use></svg> COPY LINK</button>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;padding:6px 10px;background:var(--dp3);border:1px solid var(--ac18);border-radius:5px">
+          <span style="font-family:'JetBrains Mono',monospace;font-size:.6rem;color:var(--ink4);letter-spacing:.05em">LIVE PEER CURSORS</span>
+          <button class="mf-btn mp-cursor-toggle" onclick="MP.toggleCursors()" style="padding:3px 10px;font-size:.58rem">ON</button>
+        </div>
         <div id="mp-peer-list" style="text-align:left;margin-bottom:14px"></div>
-        <button class="mf-btn" style="width:100%;border-color:rgba(255,64,96,.5);color:var(--rose);background:rgba(255,64,96,.08)" onclick="MP.leave()">END SESSION</button>
+        <button class="mf-btn" id="mp-host-leave-btn" style="width:100%;border-color:rgba(255,64,96,.5);color:var(--rose);background:rgba(255,64,96,.08)" onclick="MP.leave(this)">END SESSION</button>
       </div>
     </div>
 
     <!-- JOIN tab content -->
     <div id="mp-join-content" style="display:none">
       <div id="mp-join-idle">
-        <label style="display:block;font-family:'JetBrains Mono',monospace;font-size:.6rem;letter-spacing:.06em;color:var(--ink4);margin-bottom:6px">SESSION CODE</label>
-        <input type="text" id="mp-code-input" maxlength="5" placeholder="XXXXX" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false"
+        <label style="display:block;font-family:'JetBrains Mono',monospace;font-size:.6rem;letter-spacing:.06em;color:var(--ink4);margin-bottom:6px">SESSION CODE OR INVITE LINK</label>
+        <input type="text" id="mp-code-input" placeholder="XXXXX" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false"
+          oninput="MP.normalizeCodeInput(this)" onkeydown="if(event.key==='Enter'){event.preventDefault();MP.startJoin();}"
           style="width:100%;padding:12px;background:var(--dp3);border:1px solid var(--ac22);border-radius:4px;color:var(--ink2);font-family:'JetBrains Mono',monospace;font-size:1.1rem;letter-spacing:.15em;text-align:center;text-transform:uppercase;box-sizing:border-box;margin-bottom:14px">
-        <button class="menu-btn primary" style="width:100%" onclick="MP.startJoin()">
+        <button class="menu-btn primary" id="mp-join-start-btn" style="width:100%" onclick="MP.startJoin(this)">
           <span class="mico">▶</span>JOIN SESSION
         </button>
         <p id="mp-join-error" style="display:none;font-size:.65rem;color:var(--rose);margin-top:10px;text-align:center"></p>
       </div>
       <div id="mp-join-active" style="display:none;text-align:center">
-        <p style="font-size:.68rem;color:var(--jade);margin-bottom:14px">✓ Connected</p>
+        <div style="display:flex;align-items:center;justify-content:center;gap:8px;margin-bottom:10px">
+          <span id="mp-join-status" style="font-size:.68rem;color:var(--jade);font-family:'JetBrains Mono',monospace">✓ Connected</span>
+          <button class="mf-btn" style="padding:3px 9px;font-size:.56rem" onclick="MP.copyInviteLink()" id="mp-link-btn-join"><svg class="icon"><use href="#icon-link"></use></svg> INVITE</button>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;padding:6px 10px;background:var(--dp3);border:1px solid var(--ac18);border-radius:5px">
+          <span style="font-family:'JetBrains Mono',monospace;font-size:.6rem;color:var(--ink4);letter-spacing:.05em">LIVE PEER CURSORS</span>
+          <button class="mf-btn mp-cursor-toggle" onclick="MP.toggleCursors()" style="padding:3px 10px;font-size:.58rem">ON</button>
+        </div>
         <div id="mp-peer-list-join" style="text-align:left;margin-bottom:14px"></div>
-        <button class="mf-btn" style="width:100%;border-color:rgba(255,64,96,.5);color:var(--rose);background:rgba(255,64,96,.08)" onclick="MP.leave()">LEAVE SESSION</button>
+        <button class="mf-btn" id="mp-join-leave-btn" style="width:100%;border-color:rgba(255,64,96,.5);color:var(--rose);background:rgba(255,64,96,.08)" onclick="MP.leave(this)">LEAVE SESSION</button>
       </div>
     </div>
 
@@ -2532,12 +2550,13 @@
 <script src="js/io.js?v=5.18"></script>
 <script src="js/presets.js?v=5.13"></script>
 <script src="js/state.js?v=5.13"></script>
-<script src="js/collab.js?v=1.0"></script>
-<script src="js/collab-ui.js?v=1.0"></script>
+<script src="js/collab.js?v=2.0"></script>
+<script src="js/collab-ui.js?v=2.0"></script>
 <script src="js/autosave.js?v=5.13"></script>
 <script src="js/settings.js?v=5.14"></script>
 <script src="js/preset-modal.js?v=5.13"></script>
-<script src="js/viewport.js?v=5.18"></script>
+<script src="js/rocks.js?v=1.0"></script>
+<script src="js/viewport.js?v=5.19"></script>
 <script src="js/tools.js?v=5.14"></script>
 <script src="js/units.js?v=5.13"></script>
 <script src="js/sidebar.js?v=5.15"></script>
@@ -2559,10 +2578,10 @@
 <script src="js/help-modal.js?v=1.0"></script>
 <!-- ══ ENV DROPDOWN (body-level to escape topbar stacking context) ══ -->
 <div id="env-dropdown" style="display:none;position:fixed;
-  min-width:210px;background:rgba(6,10,22,.97);border:1px solid rgba(64,200,255,.22);
+  min-width:210px;background:var(--dp6,rgba(6,10,22,.97));border:1px solid var(--ac22,rgba(64,200,255,.22));
   border-radius:4px;box-shadow:0 8px 32px rgba(0,0,0,.7);z-index:99999;overflow:hidden">
   <div style="padding:5px 10px 4px;font-family:'Orbitron',sans-serif;font-size:.5rem;
-    color:rgba(64,200,255,.5);letter-spacing:.12em;border-bottom:1px solid rgba(64,200,255,.1)">ENVIRONMENT</div>
+    color:var(--ac50,rgba(64,200,255,.5));letter-spacing:.12em;border-bottom:1px solid var(--ac10,rgba(64,200,255,.1))">ENVIRONMENT</div>
   <button id="env-btn-soi"      onclick="toggleEnvFlag('soi')"     class="env-row">◎ <span>SOI circles</span></button>
   <button id="env-btn-atmo"     onclick="toggleEnvFlag('atmo')"    class="env-row"><svg class="icon"><use href="#icon-haze"></use></svg> <span>Atmosphere</span></button>
   <button id="env-btn-clouds"   onclick="toggleEnvFlag('clouds')"  class="env-row"><svg class="icon"><use href="#icon-cloud"></use></svg> <span>Cloud band</span></button>
@@ -2570,12 +2589,13 @@
   <button id="env-btn-fog"      onclick="toggleEnvFlag('fog')"     class="env-row"><svg class="icon"><use href="#icon-cloud-fog"></use></svg> <span>Fog</span></button>
   <button id="env-btn-water"    onclick="toggleEnvFlag('water')"   class="env-row"><svg class="icon"><use href="#icon-waves"></use></svg> <span>Water</span></button>
   <button id="env-btn-surface"  onclick="toggleEnvFlag('surface')" class="env-row"><svg class="icon"><use href="#icon-map"></use></svg> <span>Surface texture</span></button>
+  <button id="env-btn-rocks"    onclick="toggleEnvFlag('rocks')"   class="env-row" title="Visible when LAND (heightmaps) is active"><svg class="icon"><use href="#icon-mountain"></use></svg> <span>Surface rocks</span></button>
   <button id="env-btn-postProc" onclick="toggleEnvFlag('postProc')" class="env-row"><svg class="icon"><use href="#icon-palette"></use></svg> <span>Post processing</span></button>
 </div>
 
 <!-- ══ TAG DROPDOWN ══ -->
 <div id="tag-dropdown" style="display:none;position:fixed;
-  min-width:240px;background:rgba(6,10,22,.97);border:1px solid rgba(255,220,80,.22);
+  min-width:240px;background:rgba(var(--dp-rgb,9,16,32),.97);border:1px solid rgba(255,220,80,.22);
   border-radius:4px;box-shadow:0 8px 32px rgba(0,0,0,.7);z-index:99999;overflow:hidden">
   <div style="padding:5px 12px 4px;font-family:'Orbitron',sans-serif;font-size:.5rem;
     color:rgba(255,220,80,.5);letter-spacing:.12em;border-bottom:1px solid rgba(255,220,80,.1);
@@ -2682,7 +2702,7 @@
 
 <!-- ══ TOOLS DROPDOWN (body-level to escape topbar stacking context) ══ -->
 <div id="tools-dropdown" style="display:none;position:fixed;
-  min-width:190px;background:rgba(6,10,22,.97);border:1px solid rgba(255,180,80,.22);
+  min-width:190px;background:rgba(var(--dp-rgb,9,16,32),.97);border:1px solid rgba(255,180,80,.22);
   border-radius:4px;box-shadow:0 8px 32px rgba(0,0,0,.7);z-index:99999;overflow:hidden">
   <div style="padding:5px 10px 4px;font-family:'Orbitron',sans-serif;font-size:.5rem;
     color:rgba(255,180,80,.5);letter-spacing:.12em;border-bottom:1px solid rgba(255,180,80,.1)">TOOLS</div>
@@ -2795,18 +2815,18 @@
   </button>
   <!-- Body A / B selectors (only shown in body-body mode) -->
   <div id="dist-body-picker-row" style="display:none;flex-direction:column;gap:4px;padding:4px 14px 8px 38px;">
-    <div style="display:flex;align-items:center;gap:6px;font-family:'JetBrains Mono',monospace;font-size:.58rem;color:rgba(140,160,255,.8);">
+    <div style="display:flex;align-items:center;gap:6px;font-family:'JetBrains Mono',monospace;font-size:.58rem;color:rgba(var(--ac-rgb,100,170,255),.8);">
       <span style="flex-shrink:0;width:14px">A:</span>
       <select id="dist-body-a-sel" onchange="_distSetBodyA(this.value)"
-        style="flex:1;background:#0d1220;color:rgba(200,210,255,.9);border:1px solid rgba(140,160,255,.3);
+        style="flex:1;background:#0d1220;color:rgba(200,210,255,.9);border:1px solid rgba(var(--ac-rgb,100,170,255),.3);
         border-radius:4px;padding:3px 5px;font-family:'JetBrains Mono',monospace;font-size:.58rem;cursor:pointer;">
         <option value="">— pick body —</option>
       </select>
     </div>
-    <div style="display:flex;align-items:center;gap:6px;font-family:'JetBrains Mono',monospace;font-size:.58rem;color:rgba(140,160,255,.8);">
+    <div style="display:flex;align-items:center;gap:6px;font-family:'JetBrains Mono',monospace;font-size:.58rem;color:rgba(var(--ac-rgb,100,170,255),.8);">
       <span style="flex-shrink:0;width:14px">B:</span>
       <select id="dist-body-b-sel" onchange="_distSetBodyB(this.value)"
-        style="flex:1;background:#0d1220;color:rgba(200,210,255,.9);border:1px solid rgba(140,160,255,.3);
+        style="flex:1;background:#0d1220;color:rgba(200,210,255,.9);border:1px solid rgba(var(--ac-rgb,100,170,255),.3);
         border-radius:4px;padding:3px 5px;font-family:'JetBrains Mono',monospace;font-size:.58rem;cursor:pointer;">
         <option value="">— pick body —</option>
       </select>
@@ -2830,11 +2850,11 @@
 <div id="dist-rings-modal" style="display:none;position:fixed;inset:0;z-index:200002;
   background:rgba(2,6,18,.85);backdrop-filter:blur(6px);align-items:center;justify-content:center;"
   onclick="if(event.target===this)closeDistRingsMenu()">
-  <div style="background:#0d1220;border:1px solid rgba(120,200,255,.25);border-radius:12px;
+  <div style="background:#0d1220;border:1px solid rgba(var(--ac-rgb,100,170,255),.25);border-radius:12px;
     padding:18px 20px;width:300px;max-width:92vw;font-family:'JetBrains Mono',monospace;color:#c8d8f0;
     box-shadow:0 0 40px rgba(0,0,0,.7);">
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
-      <span style="font-size:.78rem;color:rgba(120,200,255,.9);letter-spacing:.08em;">⊙ RING SCALE</span>
+      <span style="font-size:.78rem;color:rgba(var(--ac-rgb,100,170,255),.9);letter-spacing:.08em;">⊙ RING SCALE</span>
       <button onclick="closeDistRingsMenu()" style="background:none;border:none;color:rgba(180,200,240,.5);
         font-size:1.1rem;cursor:pointer;padding:0 2px;line-height:1;">✕</button>
     </div>
@@ -2859,7 +2879,7 @@
 
   <!-- Header -->
   <div style="width:min(98vw,680px);display:flex;align-items:center;gap:8px;
-    padding:10px 14px;background:rgba(6,10,22,.98);border:1px solid rgba(90,240,192,.25);
+    padding:10px 14px;background:rgba(var(--dp-rgb,9,16,32),.98);border:1px solid rgba(90,240,192,.25);
     border-bottom:none;border-radius:6px 6px 0 0;flex-shrink:0;margin-top:16px;flex-wrap:wrap;min-width:0">
     <span style="font-family:'Orbitron',sans-serif;font-size:.65rem;color:rgba(90,240,192,.9);
       letter-spacing:.14em;flex:1"><svg class="icon"><use href="#icon-flame"></use></svg> ASTEROIDS</span>
@@ -2869,7 +2889,7 @@
   </div>
 
   <!-- Tab bar -->
-  <div style="width:min(98vw,680px);display:flex;background:rgba(6,10,22,.98);
+  <div style="width:min(98vw,680px);display:flex;background:rgba(var(--dp-rgb,9,16,32),.98);
     border-left:1px solid rgba(90,240,192,.25);border-right:1px solid rgba(90,240,192,.25);
     flex-shrink:0">
     <button id="ast-tab-draw" onclick="switchAsteroidTab('draw')"
@@ -2887,7 +2907,7 @@
   </div>
 
   <!-- Content area -->
-  <div style="width:min(98vw,680px);background:rgba(6,10,22,.98);border:1px solid rgba(90,240,192,.25);
+  <div style="width:min(98vw,680px);background:rgba(var(--dp-rgb,9,16,32),.98);border:1px solid rgba(90,240,192,.25);
     border-top:none;border-radius:0 0 6px 6px;flex-shrink:0;margin-bottom:24px;overflow:hidden">
 
     <!-- ── DRAW TAB ── -->
@@ -3059,11 +3079,11 @@
           <span>Resolution:</span>
           <span style="color:rgba(220,220,255,.7);font-size:.5rem">W</span>
           <input type="text" inputmode="decimal" id="ast-res-w" value="512" min="64" max="4096"
-            style="width:68px;background:rgba(6,10,22,.9);border:1px solid rgba(90,90,112,.4);color:rgba(220,220,255,.8);
+            style="width:68px;background:rgba(var(--dp-rgb,9,16,32),.9);border:1px solid rgba(90,90,112,.4);color:rgba(220,220,255,.8);
             font-family:'JetBrains Mono',monospace;font-size:.56rem;padding:4px 6px;text-align:center">
           <span style="color:rgba(220,220,255,.7);font-size:.5rem">H</span>
           <input type="text" inputmode="decimal" id="ast-res-h" value="160" min="32" max="4096"
-            style="width:68px;background:rgba(6,10,22,.9);border:1px solid rgba(90,90,112,.4);color:rgba(220,220,255,.8);
+            style="width:68px;background:rgba(var(--dp-rgb,9,16,32),.9);border:1px solid rgba(90,90,112,.4);color:rgba(220,220,255,.8);
             font-family:'JetBrains Mono',monospace;font-size:.56rem;padding:4px 6px;text-align:center">
           <button onclick="astApplyRes()" style="flex:0;background:transparent;border:1px solid rgba(90,90,112,.4);
             color:rgba(180,180,200,.7);font-family:'JetBrains Mono',monospace;font-size:.52rem;
@@ -3107,7 +3127,7 @@
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           <span style="font-family:'JetBrains Mono',monospace;font-size:.52rem;color:rgba(85,85,112,.9);white-space:nowrap">PNG name:</span>
           <input type="text" id="ast-png-name" value="asteroid_heightmap"
-            style="flex:1;min-width:120px;background:rgba(6,10,22,.9);border:1px solid rgba(90,90,112,.4);
+            style="flex:1;min-width:120px;background:rgba(var(--dp-rgb,9,16,32),.9);border:1px solid rgba(90,90,112,.4);
             color:rgba(220,220,255,.8);font-family:'JetBrains Mono',monospace;font-size:.56rem;
             padding:5px 8px;border-radius:2px">
           <span style="font-family:'JetBrains Mono',monospace;font-size:.52rem;color:rgba(85,85,112,.6)">.png</span>
@@ -3117,7 +3137,7 @@
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           <span style="font-family:'JetBrains Mono',monospace;font-size:.52rem;color:rgba(85,85,112,.9);white-space:nowrap">Target body:</span>
           <select id="ast-body-select"
-            style="flex:1;min-width:120px;background:rgba(6,10,22,.9);border:1px solid rgba(90,90,112,.4);
+            style="flex:1;min-width:120px;background:rgba(var(--dp-rgb,9,16,32),.9);border:1px solid rgba(90,90,112,.4);
             color:rgba(220,220,255,.8);font-family:'JetBrains Mono',monospace;font-size:.54rem;
             padding:5px 8px;border-radius:2px;appearance:auto">
             <option value="">— select body —</option>
@@ -3135,7 +3155,7 @@
               style="flex:1;accent-color:rgba(90,240,192,.8);height:28px"
               oninput="document.getElementById('ast-hmap-height-val').value=this.value;astUpdateApplyPreview()">
             <input type="text" inputmode="decimal" id="ast-hmap-height-val" value="5000"
-              style="width:78px;background:rgba(6,10,22,.9);border:1px solid rgba(90,90,112,.4);
+              style="width:78px;background:rgba(var(--dp-rgb,9,16,32),.9);border:1px solid rgba(90,90,112,.4);
               color:rgba(220,220,255,.8);font-family:'JetBrains Mono',monospace;font-size:.54rem;
               padding:4px 6px;text-align:right;border-radius:2px"
               oninput="let _v=parseFloat(this.value)||0;if(_v&lt;0){_v=0;this.value=0;}document.getElementById('ast-hmap-height').value=_v;astUpdateApplyPreview()">
@@ -3144,13 +3164,13 @@
           <div style="display:flex;align-items:center;gap:8px;font-family:'JetBrains Mono',monospace;font-size:.5rem;color:rgba(85,85,112,.7)">
             <span>Range:</span>
             <input type="text" inputmode="decimal" id="ast-height-min" value="0" placeholder="min"
-              style="width:70px;background:rgba(6,10,22,.9);border:1px solid rgba(90,90,112,.3);
+              style="width:70px;background:rgba(var(--dp-rgb,9,16,32),.9);border:1px solid rgba(90,90,112,.3);
               color:rgba(180,180,200,.7);font-family:'JetBrains Mono',monospace;font-size:.5rem;
               padding:3px 5px;text-align:center;border-radius:2px"
               oninput="astClampHeightRange()">
             <span>to</span>
             <input type="text" inputmode="decimal" id="ast-height-max" value="50000" placeholder="max"
-              style="width:70px;background:rgba(6,10,22,.9);border:1px solid rgba(90,90,112,.3);
+              style="width:70px;background:rgba(var(--dp-rgb,9,16,32),.9);border:1px solid rgba(90,90,112,.3);
               color:rgba(180,180,200,.7);font-family:'JetBrains Mono',monospace;font-size:.5rem;
               padding:3px 5px;text-align:center;border-radius:2px"
               oninput="astClampHeightRange()">
@@ -3168,7 +3188,7 @@
         </label>
 
         <!-- Formula preview -->
-        <div style="background:rgba(6,10,22,.9);border:1px solid rgba(90,90,112,.3);padding:8px;border-radius:2px">
+        <div style="background:rgba(var(--dp-rgb,9,16,32),.9);border:1px solid rgba(90,90,112,.3);padding:8px;border-radius:2px">
           <div id="ast-apply-mode-label" style="font-family:'JetBrains Mono',monospace;font-size:.45rem;letter-spacing:.1em;color:rgba(90,240,192,.35);margin-bottom:4px">WILL REPLACE TERRAIN FORMULA (Normal)</div>
           <div id="ast-apply-preview" style="font-family:'JetBrains Mono',monospace;font-size:.52rem;color:rgba(200,200,240,.7);word-break:break-all;line-height:1.5">
             <span style="color:rgba(85,85,112,.5)">— generate heightmap first —</span>
@@ -4402,7 +4422,7 @@ astGenerate = function() { _astOrigGenerate(); astUpdateApplyPreview(); };
 
   <!-- Header bar -->
   <div style="width:min(96vw,960px);display:flex;align-items:center;gap:8px;
-    padding:10px 12px;background:rgba(6,10,22,.97);border:1px solid rgba(255,180,80,.22);
+    padding:10px 12px;background:rgba(var(--dp-rgb,9,16,32),.97);border:1px solid rgba(255,180,80,.22);
     border-bottom:none;border-radius:6px 6px 0 0;flex-shrink:0;margin-top:auto;flex-wrap:wrap;min-width:0">
     <span style="font-family:'Orbitron',sans-serif;font-size:.65rem;color:rgba(255,180,80,.9);
       letter-spacing:.14em;flex:1"><svg class="icon"><use href="#icon-scale"></use></svg>️ OBJECT COMPARISON</span>
@@ -4446,15 +4466,15 @@ astGenerate = function() { _astOrigGenerate(); astUpdateApplyPreview(); };
 
   <!-- Multi-body selector (hidden in 'all' mode) -->
   <div id="psc-sel-row" style="display:none;width:min(96vw,960px);
-    padding:8px 12px;background:rgba(6,10,22,.97);border-left:1px solid rgba(255,180,80,.22);
+    padding:8px 12px;background:rgba(var(--dp-rgb,9,16,32),.97);border-left:1px solid rgba(255,180,80,.22);
     border-right:1px solid rgba(255,180,80,.22);flex-shrink:0;box-sizing:border-box">
     <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
       <span style="font-family:'JetBrains Mono',monospace;font-size:.55rem;color:rgba(255,180,80,.6);letter-spacing:.07em">
         SELECT BODIES TO COMPARE
       </span>
       <button onclick="_pscSelAll(true)" style="font-family:'JetBrains Mono',monospace;font-size:.48rem;
-        padding:2px 7px;border-radius:2px;cursor:pointer;border:1px solid rgba(80,140,255,.3);
-        background:none;color:rgba(120,170,255,.7)">ALL</button>
+        padding:2px 7px;border-radius:2px;cursor:pointer;border:1px solid rgba(var(--ac-rgb,100,170,255),.3);
+        background:none;color:rgba(var(--ac-rgb,100,170,255),.7)">ALL</button>
       <button onclick="_pscSelAll(false)" style="font-family:'JetBrains Mono',monospace;font-size:.48rem;
         padding:2px 7px;border-radius:2px;cursor:pointer;border:1px solid rgba(255,80,80,.2);
         background:none;color:rgba(255,120,120,.55)">NONE</button>
@@ -5356,13 +5376,13 @@ document.addEventListener('keydown', function(e){
   border-color: rgba(220,80,70,.6);
 }
 .gsp-btn.accent {
-  color: rgba(100,200,255,.9);
-  border-color: rgba(80,180,240,.3);
+  color: rgba(var(--ac-rgb,100,170,255),.9);
+  border-color: rgba(var(--ac-rgb,100,170,255),.3);
   background: rgba(60,140,200,.08);
 }
 .gsp-btn.accent:hover {
   background: rgba(60,140,200,.18);
-  border-color: rgba(80,180,240,.55);
+  border-color: rgba(var(--ac-rgb,100,170,255),.55);
 }
 .gsp-footer {
   padding: 7px 8px;
@@ -5490,7 +5510,7 @@ document.addEventListener('keydown', function(e){
 
   <!-- Header -->
   <div style="width:min(96vw,1180px);display:flex;align-items:center;gap:10px;
-    padding:10px 14px;background:rgba(6,10,22,.97);
+    padding:10px 14px;background:rgba(var(--dp-rgb,9,16,32),.97);
     border:1px solid rgba(100,220,180,.2);border-bottom:none;
     border-radius:6px 6px 0 0;flex-shrink:0;margin-top:auto">
     <span style="font-family:'Orbitron',sans-serif;font-size:.65rem;color:rgba(100,220,180,.9);letter-spacing:.14em;flex:1"><svg class="icon"><use href="#icon-map"></use></svg> TEXTURE CONVERTERS<span style="display:block;margin-top:5px;font-family:'JetBrains Mono',monospace;font-size:.5rem;letter-spacing:.06em;font-weight:400;color:rgba(140,180,170,.65)">3 separate tools in one window: bump map &rarr; heightmap &middot; texture map &rarr; SFS texture &middot; watermask generator</span></span>
@@ -5500,7 +5520,7 @@ document.addEventListener('keydown', function(e){
   <!-- Mobile tab bar (hidden on desktop) -->
   <div id="hmt-mobile-tabs" style="width:min(96vw,1180px);display:none;flex-shrink:0;
     border:1px solid rgba(100,220,180,.2);border-bottom:none;
-    background:rgba(6,10,22,.97)">
+    background:rgba(var(--dp-rgb,9,16,32),.97)">
     <div style="display:flex">
       <button onclick="hmtMobileTab('bumpmap',this)" id="hmtmtab-bumpmap"
         style="flex:1;font-family:'JetBrains Mono',monospace;font-size:.52rem;
@@ -5515,13 +5535,13 @@ document.addEventListener('keydown', function(e){
       <button onclick="hmtMobileTab('watermask',this)" id="hmtmtab-watermask"
         style="flex:1;font-family:'JetBrains Mono',monospace;font-size:.52rem;
         padding:9px 4px;border:none;background:transparent;
-        color:rgba(100,180,255,.6);cursor:pointer;
+        color:rgba(var(--ac-rgb,100,170,255),.6);cursor:pointer;
         letter-spacing:.04em;outline:none"><svg class="icon"><use href="#icon-droplet"></use></svg> SEA</button>
     </div>
   </div>
 
   <!-- Tool header — all three tools visible side by side (desktop) -->
-  <div id="hmt-desktop-header" style="width:min(96vw,1180px);background:rgba(6,10,22,.97);
+  <div id="hmt-desktop-header" style="width:min(96vw,1180px);background:rgba(var(--dp-rgb,9,16,32),.97);
     border:1px solid rgba(100,220,180,.2);border-top:1px solid rgba(100,220,180,.1);
     border-bottom:none;display:grid;grid-template-columns:1fr 1fr 1fr;flex-shrink:0">
     <div style="font-family:'JetBrains Mono',monospace;font-size:.55rem;padding:8px 16px;
@@ -5530,18 +5550,18 @@ document.addEventListener('keydown', function(e){
       <svg class="icon"><use href="#icon-mountain"></use></svg> BUMP MAP → HEIGHTMAP
     </div>
     <div style="font-family:'JetBrains Mono',monospace;font-size:.55rem;padding:8px 16px;
-      background:rgba(120,160,255,.08);color:rgba(180,210,255,.85);letter-spacing:.06em;
+      background:rgba(var(--ac-rgb,100,170,255),.08);color:rgba(180,210,255,.85);letter-spacing:.06em;
       border-right:1px solid rgba(100,220,180,.12)">
       <svg class="icon"><use href="#icon-globe"></use></svg> TEXTURE MAP → SFS TEXTURE
     </div>
     <div style="font-family:'JetBrains Mono',monospace;font-size:.55rem;padding:8px 16px;
-      background:rgba(40,100,200,.08);color:rgba(100,180,255,.85);letter-spacing:.06em">
+      background:rgba(40,100,200,.08);color:rgba(var(--ac-rgb,100,170,255),.85);letter-spacing:.06em">
       <svg class="icon"><use href="#icon-droplet"></use></svg> WATERMASK GENERATOR
     </div>
   </div>
 
   <!-- Tool content area — both panels side by side -->
-  <div id="hmt-content" style="width:min(96vw,1180px);background:rgba(4,8,20,.98);
+  <div id="hmt-content" style="width:min(96vw,1180px);background:rgba(var(--dp-rgb,9,16,32),.98);
     border:1px solid rgba(100,220,180,.2);border-top:none;
     border-radius:0 0 6px 6px;flex-shrink:0;overflow:hidden;
     display:grid;grid-template-columns:1fr 1fr 1fr;min-height:200px">
@@ -5573,7 +5593,7 @@ document.addEventListener('keydown', function(e){
           <!-- Overlay canvas for the sample line + breakpoint handles -->
           <canvas id="hmt-overlay" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:all;touch-action:pan-y"></canvas>
           <!-- Fullscreen expand button -->
-          <button onclick="hmtOpenFullscreen('bumpmap')" title="Full-screen view" style="position:absolute;top:6px;right:6px;background:rgba(4,8,20,.8);border:1px solid rgba(100,220,180,.35);border-radius:3px;color:rgba(100,220,180,.8);font-size:.65rem;padding:3px 7px;cursor:pointer;z-index:2;font-family:'JetBrains Mono',monospace"><svg class="icon"><use href="#icon-expand"></use></svg></button>
+          <button onclick="hmtOpenFullscreen('bumpmap')" title="Full-screen view" style="position:absolute;top:6px;right:6px;background:rgba(var(--dp-rgb,9,16,32),.8);border:1px solid rgba(100,220,180,.35);border-radius:3px;color:rgba(100,220,180,.8);font-size:.65rem;padding:3px 7px;cursor:pointer;z-index:2;font-family:'JetBrains Mono',monospace"><svg class="icon"><use href="#icon-expand"></use></svg></button>
         </div>
 
         <!-- Breakpoint toolbar -->
@@ -5655,7 +5675,7 @@ document.addEventListener('keydown', function(e){
               </label>
               <input type="number" id="hmt-width" value="1024" min="1" step="1"
                 style="width:100%;font-family:'JetBrains Mono',monospace;font-size:.6rem;
-                background:rgba(10,18,38,.95);color:rgba(180,210,255,.9);border:1px solid rgba(80,140,255,.3);
+                background:rgba(var(--dp-rgb,9,16,32),.95);color:rgba(180,210,255,.9);border:1px solid rgba(var(--ac-rgb,100,170,255),.3);
                 border-radius:3px;padding:6px 10px;outline:none;min-height:32px;box-sizing:border-box"
                 oninput="hmtOnWidthInput()">
               <div id="hmt-width-warn" style="display:none;font-family:'JetBrains Mono',monospace;font-size:.47rem;
@@ -5670,7 +5690,7 @@ document.addEventListener('keydown', function(e){
               </label>
               <input type="number" id="hmt-height" value="512" min="1" step="1"
                 style="width:100%;font-family:'JetBrains Mono',monospace;font-size:.6rem;
-                background:rgba(10,18,38,.95);color:rgba(180,210,255,.9);border:1px solid rgba(80,140,255,.3);
+                background:rgba(var(--dp-rgb,9,16,32),.95);color:rgba(180,210,255,.9);border:1px solid rgba(var(--ac-rgb,100,170,255),.3);
                 border-radius:3px;padding:6px 10px;outline:none;min-height:32px;box-sizing:border-box"
                 oninput="hmtUpdate()">
             </div>
@@ -5689,7 +5709,7 @@ document.addEventListener('keydown', function(e){
         <div style="margin:0 16px 14px">
           <div style="font-family:'JetBrains Mono',monospace;font-size:.52rem;color:rgba(150,160,200,.5);letter-spacing:.06em;margin-bottom:4px">HEIGHT PROFILE PREVIEW</div>
           <canvas id="hmt-profile" style="width:100%;height:64px;display:block;
-            border:1px solid rgba(100,220,180,.15);border-radius:3px;background:rgba(4,8,20,.9)"></canvas>
+            border:1px solid rgba(100,220,180,.15);border-radius:3px;background:rgba(var(--dp-rgb,9,16,32),.9)"></canvas>
         </div>
 
         <!-- Output -->
@@ -5699,7 +5719,7 @@ document.addEventListener('keydown', function(e){
             <label style="font-family:'JetBrains Mono',monospace;font-size:.52rem;color:rgba(100,220,180,.7);letter-spacing:.07em;white-space:nowrap">OUTPUT NAME</label>
             <input id="hmt-out-name" type="text" value="bumpmap_hm"
               style="flex:1;min-width:120px;max-width:220px;font-family:'JetBrains Mono',monospace;font-size:.62rem;
-              background:rgba(10,18,38,.95);color:rgba(180,210,255,.9);border:1px solid rgba(80,140,255,.3);
+              background:rgba(var(--dp-rgb,9,16,32),.95);color:rgba(180,210,255,.9);border:1px solid rgba(var(--ac-rgb,100,170,255),.3);
               border-radius:3px;padding:6px 10px;outline:none;min-height:32px">
             <span style="font-family:'JetBrains Mono',monospace;font-size:.48rem;color:rgba(150,160,200,.4)">.png · auto-numbered if name taken</span>
           </div>
@@ -5712,7 +5732,7 @@ document.addEventListener('keydown', function(e){
             </button>
             <button onclick="hmtDownloadPNG()" style="font-family:'JetBrains Mono',monospace;font-size:.58rem;
               padding:10px 18px;border-radius:3px;cursor:pointer;letter-spacing:.06em;min-height:40px;
-              border:1px solid rgba(80,140,255,.35);background:rgba(80,140,255,.07);color:rgba(140,180,255,.8)">
+              border:1px solid rgba(var(--ac-rgb,100,170,255),.35);background:rgba(var(--ac-rgb,100,170,255),.07);color:rgba(var(--ac-rgb,100,170,255),.8)">
               ⬇ DOWNLOAD PNG
             </button>
             <div id="hmt-save-status" style="font-family:'JetBrains Mono',monospace;font-size:.5rem;
@@ -5727,15 +5747,15 @@ document.addEventListener('keydown', function(e){
     <div id="hmt-texmap" style="display:flex;flex-direction:column;gap:0;overflow-y:auto;max-height:80vh">
 
       <!-- Upload zone -->
-      <div id="htx-dropzone" style="margin:16px;border:2px dashed rgba(120,160,255,.25);
+      <div id="htx-dropzone" style="margin:16px;border:2px dashed rgba(var(--ac-rgb,100,170,255),.25);
         border-radius:6px;padding:22px;text-align:center;cursor:pointer;
-        transition:border-color .15s,background .15s;background:rgba(8,14,36,.6)"
+        transition:border-color .15s,background .15s;background:rgba(var(--dp-rgb,9,16,32),.6)"
         onclick="document.getElementById('htx-file-input').click()"
-        ondragover="event.preventDefault();this.style.borderColor='rgba(120,160,255,.6)'"
-        ondragleave="this.style.borderColor='rgba(120,160,255,.25)'"
-        ondrop="event.preventDefault();this.style.borderColor='rgba(120,160,255,.25)';htxLoadFile(event.dataTransfer.files[0])">
+        ondragover="event.preventDefault();this.style.borderColor='rgba(var(--ac-rgb,100,170,255),.6)'"
+        ondragleave="this.style.borderColor='rgba(var(--ac-rgb,100,170,255),.25)'"
+        ondrop="event.preventDefault();this.style.borderColor='rgba(var(--ac-rgb,100,170,255),.25)';htxLoadFile(event.dataTransfer.files[0])">
         <div style="font-size:1.5rem;margin-bottom:6px"><svg class="icon"><use href="#icon-globe"></use></svg></div>
-        <div style="font-family:'JetBrains Mono',monospace;font-size:.62rem;color:rgba(120,160,255,.8);letter-spacing:.08em">DROP EQUIRECTANGULAR TEXTURE MAP</div>
+        <div style="font-family:'JetBrains Mono',monospace;font-size:.62rem;color:rgba(var(--ac-rgb,100,170,255),.8);letter-spacing:.08em">DROP EQUIRECTANGULAR TEXTURE MAP</div>
         <div style="font-family:'JetBrains Mono',monospace;font-size:.52rem;color:rgba(150,150,180,.5);margin-top:4px">PNG · JPG · WEBP — any equirectangular projection (360° × 180°)</div>
         <input type="file" id="htx-file-input" accept="image/*" style="display:none" onchange="htxLoadFile(this.files[0])">
       </div>
@@ -5745,15 +5765,15 @@ document.addEventListener('keydown', function(e){
 
         <!-- Source preview -->
         <div style="padding:0 16px 10px">
-          <div style="font-family:'JetBrains Mono',monospace;font-size:.48rem;letter-spacing:.1em;color:rgba(120,160,255,.5);margin-bottom:4px">SOURCE MAP</div>
-          <div style="position:relative;border-radius:4px;overflow:hidden;border:1px solid rgba(120,160,255,.15)">
+          <div style="font-family:'JetBrains Mono',monospace;font-size:.48rem;letter-spacing:.1em;color:rgba(var(--ac-rgb,100,170,255),.5);margin-bottom:4px">SOURCE MAP</div>
+          <div style="position:relative;border-radius:4px;overflow:hidden;border:1px solid rgba(var(--ac-rgb,100,170,255),.15)">
             <canvas id="htx-src-preview" style="width:100%;height:auto;display:block"></canvas>
             <!-- Hemisphere cut line overlay -->
             <canvas id="htx-cut-overlay" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:all;touch-action:pan-y;cursor:ns-resize"></canvas>
             <!-- Sphere remap pole-pick overlay (on top of cut-overlay) -->
             <canvas id="htx-remap-overlay" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;touch-action:pan-y;cursor:crosshair;z-index:2"></canvas>
             <!-- Fullscreen expand button -->
-            <button onclick="hmtOpenFullscreen('texmap')" title="Full-screen view" style="position:absolute;top:6px;right:6px;background:rgba(4,8,20,.8);border:1px solid rgba(120,160,255,.35);border-radius:3px;color:rgba(120,160,255,.8);font-size:.65rem;padding:3px 7px;cursor:pointer;z-index:3;font-family:'JetBrains Mono',monospace"><svg class="icon"><use href="#icon-expand"></use></svg></button>
+            <button onclick="hmtOpenFullscreen('texmap')" title="Full-screen view" style="position:absolute;top:6px;right:6px;background:rgba(var(--dp-rgb,9,16,32),.8);border:1px solid rgba(var(--ac-rgb,100,170,255),.35);border-radius:3px;color:rgba(var(--ac-rgb,100,170,255),.8);font-size:.65rem;padding:3px 7px;cursor:pointer;z-index:3;font-family:'JetBrains Mono',monospace"><svg class="icon"><use href="#icon-expand"></use></svg></button>
           </div>
           <!-- Sphere remap controls -->
           <div id="htx-remap-bar" style="display:flex;align-items:center;gap:8px;margin-top:6px;flex-wrap:wrap">
@@ -5769,14 +5789,14 @@ document.addEventListener('keydown', function(e){
             </span>
             <button id="htx-remap-reset-btn" onclick="htxRemapReset()"
               style="display:none;font-family:'JetBrains Mono',monospace;font-size:.5rem;background:none;
-                border:1px solid rgba(120,160,255,.2);border-radius:3px;color:rgba(120,160,255,.5);
+                border:1px solid rgba(var(--ac-rgb,100,170,255),.2);border-radius:3px;color:rgba(var(--ac-rgb,100,170,255),.5);
                 padding:4px 8px;cursor:pointer;letter-spacing:.06em;flex-shrink:0">
               ✕ RESET
             </button>
           </div>
           <button onclick="htxReload()" style="margin-top:4px;font-family:'JetBrains Mono',monospace;font-size:.5rem;
-            background:none;border:1px solid rgba(120,160,255,.25);border-radius:3px;
-            color:rgba(120,160,255,.6);padding:3px 10px;cursor:pointer">⟳ LOAD DIFFERENT IMAGE</button>
+            background:none;border:1px solid rgba(var(--ac-rgb,100,170,255),.25);border-radius:3px;
+            color:rgba(var(--ac-rgb,100,170,255),.6);padding:3px 10px;cursor:pointer">⟳ LOAD DIFFERENT IMAGE</button>
         </div>
 
         <!-- Controls grid -->
@@ -5866,7 +5886,7 @@ document.addEventListener('keydown', function(e){
             <div style="font-family:'JetBrains Mono',monospace;font-size:.48rem;letter-spacing:.1em;color:rgba(180,200,255,.5);margin-bottom:4px">OUTPUT SIZE (px)</div>
             <input type="number" id="htx-size" min="64" max="4096" value="512" step="1"
               oninput="htxUpdate()"
-              style="width:100%;background:rgba(8,14,36,.8);border:1px solid rgba(120,160,255,.25);
+              style="width:100%;background:rgba(var(--dp-rgb,9,16,32),.8);border:1px solid rgba(var(--ac-rgb,100,170,255),.25);
               border-radius:3px;color:rgba(220,220,255,.9);font-family:'JetBrains Mono',monospace;
               font-size:.6rem;padding:5px 8px;box-sizing:border-box">
             <div style="font-family:'JetBrains Mono',monospace;font-size:.44rem;color:rgba(130,130,160,.45);margin-top:3px">Square output. Recommended: 512 for polar, 256×256 for front-face</div>
@@ -5876,11 +5896,11 @@ document.addEventListener('keydown', function(e){
 
         <!-- Output preview -->
         <div style="padding:0 16px 14px;border-top:1px solid rgba(100,220,180,.08)">
-          <div style="font-family:'JetBrains Mono',monospace;font-size:.48rem;letter-spacing:.1em;color:rgba(120,160,255,.5);margin-bottom:6px;margin-top:10px">OUTPUT PREVIEW</div>
+          <div style="font-family:'JetBrains Mono',monospace;font-size:.48rem;letter-spacing:.1em;color:rgba(var(--ac-rgb,100,170,255),.5);margin-bottom:6px;margin-top:10px">OUTPUT PREVIEW</div>
           <div style="display:flex;align-items:flex-start;gap:16px;flex-wrap:wrap">
             <div style="flex-shrink:0">
               <canvas id="htx-out-canvas" width="256" height="256"
-                style="width:200px;height:200px;border-radius:50%;border:2px solid rgba(120,160,255,.3);
+                style="width:200px;height:200px;border-radius:50%;border:2px solid rgba(var(--ac-rgb,100,170,255),.3);
                 background:rgba(0,0,0,.5);display:block"></canvas>
               <div style="font-family:'JetBrains Mono',monospace;font-size:.44rem;color:rgba(130,130,160,.5);text-align:center;margin-top:4px">SFS planet preview</div>
             </div>
@@ -5888,7 +5908,7 @@ document.addEventListener('keydown', function(e){
               <div style="font-family:'JetBrains Mono',monospace;font-size:.52rem;color:rgba(180,200,255,.7);margin-bottom:8px">SAVE OPTIONS</div>
               <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px">
                 <input type="text" id="htx-out-name" value="planet_texture"
-                  style="flex:1;background:rgba(8,14,36,.8);border:1px solid rgba(120,160,255,.25);
+                  style="flex:1;background:rgba(var(--dp-rgb,9,16,32),.8);border:1px solid rgba(var(--ac-rgb,100,170,255),.25);
                   border-radius:3px;color:rgba(220,220,255,.9);font-family:'JetBrains Mono',monospace;
                   font-size:.58rem;padding:5px 8px">
                 <span style="font-family:'JetBrains Mono',monospace;font-size:.52rem;color:rgba(150,150,180,.5)">.png</span>
@@ -5896,13 +5916,13 @@ document.addEventListener('keydown', function(e){
               <div style="display:flex;gap:8px;flex-wrap:wrap">
                 <button onclick="htxSaveToAssets()"
                   style="font-family:'JetBrains Mono',monospace;font-size:.55rem;padding:6px 14px;
-                  background:rgba(60,100,220,.2);border:1px solid rgba(120,160,255,.4);
+                  background:rgba(var(--ac-rgb,100,170,255),.2);border:1px solid rgba(var(--ac-rgb,100,170,255),.4);
                   border-radius:3px;color:rgba(180,210,255,.9);cursor:pointer;letter-spacing:.05em">
                   <svg class="icon"><use href="#icon-save"></use></svg> SAVE TO ASSETS
                 </button>
                 <button onclick="htxDownloadPNG()"
                   style="font-family:'JetBrains Mono',monospace;font-size:.55rem;padding:6px 14px;
-                  background:rgba(30,40,80,.6);border:1px solid rgba(120,160,255,.25);
+                  background:rgba(30,40,80,.6);border:1px solid rgba(var(--ac-rgb,100,170,255),.25);
                   border-radius:3px;color:rgba(160,180,240,.7);cursor:pointer;letter-spacing:.05em">
                   ⬇ DOWNLOAD PNG
                 </button>
@@ -5950,7 +5970,7 @@ document.addEventListener('keydown', function(e){
         border-bottom:1px solid rgba(40,100,200,.18);flex-shrink:0">
         <button onclick="closeHeightmapTools();ET.open('tools/watermask-generator.html','WATERMASK GENERATOR')"
           style="font-family:'JetBrains Mono',monospace;font-size:.5rem;padding:4px 10px;
-          background:rgba(40,80,160,.25);border:1px solid rgba(100,160,255,.3);
+          background:rgba(40,80,160,.25);border:1px solid rgba(var(--ac-rgb,100,170,255),.3);
           color:rgba(180,200,255,.8);border-radius:3px;cursor:pointer;letter-spacing:.06em">&#8599; OPEN FULL SIZE</button>
       </div>
       <iframe id="hmt-wmk-frame" title="Watermask generator"
@@ -5964,7 +5984,7 @@ document.addEventListener('keydown', function(e){
 <div id="hmt-fs-overlay" style="display:none;position:fixed;inset:0;z-index:300000;
   background:rgba(2,5,14,.97);flex-direction:column;align-items:stretch">
   <div style="display:flex;align-items:center;gap:10px;padding:8px 14px;
-    background:rgba(6,10,22,.98);border-bottom:1px solid rgba(100,220,180,.15);flex-shrink:0">
+    background:rgba(var(--dp-rgb,9,16,32),.98);border-bottom:1px solid rgba(100,220,180,.15);flex-shrink:0">
     <span id="hmt-fs-title" style="font-family:'Orbitron',sans-serif;font-size:.6rem;
       color:rgba(100,220,180,.9);letter-spacing:.12em;flex:1">FULLSCREEN VIEW</span>
     <span style="font-family:'JetBrains Mono',monospace;font-size:.5rem;color:rgba(150,160,200,.45);margin-right:8px">
@@ -5977,7 +5997,7 @@ document.addEventListener('keydown', function(e){
     <canvas id="hmt-fs-canvas" style="position:absolute;top:0;left:0;image-rendering:pixelated"></canvas>
     <canvas id="hmt-fs-line"   style="position:absolute;top:0;left:0;pointer-events:none"></canvas>
   </div>
-  <div style="padding:6px 14px;background:rgba(6,10,22,.98);border-top:1px solid rgba(100,220,180,.1);
+  <div style="padding:6px 14px;background:rgba(var(--dp-rgb,9,16,32),.98);border-top:1px solid rgba(100,220,180,.1);
     display:flex;align-items:center;gap:14px;flex-shrink:0;flex-wrap:wrap">
     <button onclick="hmtFsResetView()" style="font-family:'JetBrains Mono',monospace;font-size:.5rem;
       background:transparent;border:1px solid rgba(150,160,200,.25);border-radius:3px;
@@ -6001,33 +6021,50 @@ document.addEventListener('keydown', function(e){
   <!-- Header bar -->
   <div id="pg-header" style="
     display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;
-    padding:10px 14px;background:rgba(4,8,20,.96);backdrop-filter:blur(10px);
-    border-left:1px solid rgba(100,150,255,.2);border-bottom:1px solid rgba(100,150,255,.15);
+    padding:10px 14px;background:rgba(var(--dp-rgb,9,16,32),.96);backdrop-filter:blur(10px);
+    border-left:1px solid rgba(var(--ac-rgb,100,170,255),.2);border-bottom:1px solid rgba(var(--ac-rgb,100,170,255),.15);
     gap:8px;pointer-events:auto;flex-shrink:0">
     <div style="font-family:'Orbitron',sans-serif;font-size:.8rem;letter-spacing:.12em;color:var(--sky2);white-space:nowrap">
       <svg class="icon"><use href="#icon-sparkles"></use></svg> PROCGEN
     </div>
-    <div style="display:flex;gap:7px;align-items:center;flex:1;justify-content:flex-end;flex-wrap:wrap">
+    <div style="display:flex;gap:6px;align-items:center;flex:1;justify-content:flex-end;flex-wrap:wrap">
       <div style="display:flex;flex-direction:column;gap:2px">
-        <label style="font-size:.55rem;color:rgba(120,150,210,.6);letter-spacing:.06em">ORBIT AROUND</label>
+        <label style="font-size:.52rem;color:rgba(var(--ac-rgb,100,170,255),.6);letter-spacing:.06em">ORBIT AROUND</label>
         <select id="pg-center-sel"
           onchange="pgGenerate()"
-          style="background:rgba(8,14,36,.95);border:1px solid rgba(100,150,255,.3);border-radius:5px;
-            color:rgba(180,200,255,.9);font-family:'JetBrains Mono',monospace;font-size:.68rem;
-            padding:5px 8px;cursor:pointer;min-width:120px">
+          style="background:rgba(var(--dp-rgb,9,16,32),.95);border:1px solid rgba(var(--ac-rgb,100,170,255),.3);border-radius:5px;
+            color:var(--sky3,#d8f2ff);font-family:'JetBrains Mono',monospace;font-size:.66rem;
+            padding:4px 8px;cursor:pointer;min-width:112px">
           <option value="">— new system —</option>
         </select>
       </div>
       <button onclick="pgGenerate()" class="pg-btn pg-btn--primary"><svg class="icon"><use href="#icon-dice-6"></use></svg> GEN</button>
-      <button id="pg-seed-lock-btn" class="pg-btn pg-btn--seed" onclick="pgToggleSeedLock()" title="Lock seed — regenerate with same body layout but updated settings"><svg class="icon"><use href="#icon-unlock"></use></svg> SEED</button>
-      <button onclick="pgClear()"    class="pg-btn pg-btn--danger"><svg class="icon"><use href="#icon-trash-2"></use></svg></button>
+      <button id="pg-seed-lock-btn" class="pg-btn pg-btn--seed" onclick="pgToggleSeedLock()" title="Lock seed — regenerate same layout with updated settings"><svg class="icon"><use href="#icon-unlock"></use></svg> SEED</button>
+      <button onclick="pgClear()"    class="pg-btn pg-btn--danger" title="Clear preview &amp; unlock seed"><svg class="icon"><use href="#icon-trash-2"></use></svg></button>
       <button onclick="closeProceduralGen()"
-        style="background:none;border:none;cursor:pointer;color:rgba(180,180,210,.4);
+        style="background:none;border:none;cursor:pointer;color:rgba(180,180,210,.45);
           font-size:1.3rem;padding:2px 6px;line-height:1;transition:color .15s;pointer-events:auto"
         onmouseover="this.style.color='rgba(220,80,80,.9)'"
-        onmouseout="this.style.color='rgba(180,180,210,.4)'">✕</button>
+        onmouseout="this.style.color='rgba(180,180,210,.45)'">✕</button>
     </div>
-    <div id="pg-status" style="display:none;font-size:.7rem;width:100%;margin-top:2px"></div>
+    <!-- Shareable deterministic seed bar -->
+    <div style="display:flex;align-items:center;gap:6px;width:100%;margin-top:2px">
+      <span style="font-size:.55rem;color:rgba(var(--ac-rgb,100,170,255),.6);letter-spacing:.08em;white-space:nowrap">SEED</span>
+      <input id="pg-seed-input" type="text" placeholder="random (or type seed…)" spellcheck="false"
+        onchange="pgOnSeedInput(this.value)"
+        onkeydown="if(event.key==='Enter'){pgOnSeedInput(this.value);pgGenerate();}"
+        style="flex:1;min-width:0;background:rgba(var(--dp-rgb,9,16,32),.9);border:1px solid rgba(var(--ac-rgb,100,170,255),.25);
+          border-radius:4px;color:var(--sky3,#d8f2ff);font-family:'JetBrains Mono',monospace;font-size:.64rem;padding:4px 8px">
+      <button onclick="pgCopySeed()" title="Copy current seed"
+        style="background:rgba(var(--ac-rgb,100,170,255),.12);border:1px solid rgba(var(--ac-rgb,100,170,255),.3);
+          border-radius:4px;color:var(--sky2);font-family:'JetBrains Mono',monospace;font-size:.58rem;padding:4px 7px;cursor:pointer">
+        <svg class="icon"><use href="#icon-copy"></use></svg>
+      </button>
+    </div>
+    <div id="pg-summary" style="display:none;width:100%;padding:5px 8px;border-radius:4px;
+      background:rgba(var(--ac-rgb,100,170,255),.08);border:1px solid rgba(var(--ac-rgb,100,170,255),.22);
+      font-size:.6rem;color:var(--sky3,#d8f2ff);line-height:1.45"></div>
+    <div id="pg-status" style="display:none;font-size:.68rem;width:100%;margin-top:2px"></div>
   </div>
 
   <!-- Settings panel (always open, scrollable) -->
@@ -6046,8 +6083,12 @@ document.addEventListener('keydown', function(e){
       <button class="pg-tab"    onclick="pgSwitchTab('presets',this)">PRESETS</button>
     </div>
 
-    <!-- Tab: Body Types -->
+    <!-- Tab: Body Types + System Archetypes -->
     <div class="pg-tab-panel on" id="pg-tabp-types">
+      <div class="pg-section-title">SYSTEM ARCHETYPES</div>
+      <div class="pg-hint">One-click realistic templates (auto-tunes spacing, star &amp; zones)</div>
+      <div id="pg-archetype-grid" style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:10px 0 16px"></div>
+
       <div class="pg-section-title">BODY TYPES</div>
       <div class="pg-hint">Enable which body types may appear</div>
       <div id="pg-body-type-grid" style="display:flex;flex-direction:column;gap:7px;margin-top:12px"></div>
@@ -6086,64 +6127,64 @@ document.addEventListener('keydown', function(e){
             <span id="pg-soi-global-val" style="color:rgba(100,220,180,.9)">1.00×</span>
           </div>
           <input type="range" id="pg-soi-global" min="0.05" max="3" step="0.05" value="1"
-            style="width:100%;accent-color:#64dcb4;margin-top:6px"
+            style="width:100%;accent-color:var(--sky2,#64dcb4);margin-top:6px"
             oninput="pgSetSOIGlobal(this.value)">
-          <div style="font-size:.6rem;color:rgba(120,140,190,.45);margin-top:5px;line-height:1.5">
-            Scales the computed <code style="color:rgba(100,220,180,.6)">multiplierSOI</code> of every body. Values below 1 shrink SOIs — useful when planets are tightly packed.
+          <div style="font-size:.6rem;color:rgba(120,140,190,.55);margin-top:5px;line-height:1.5">
+            Scales the computed <code style="color:var(--sky2)">multiplierSOI</code> of every body. Values below 1 shrink SOIs — useful when planets are tightly packed.
           </div>
         </div>
 
-        <div style="border-top:1px solid rgba(100,150,255,.1);padding-top:16px">
+        <div style="border-top:1px solid rgba(var(--ac-rgb,100,170,255),.12);padding-top:16px">
           <div class="pg-tune-label" style="display:flex;justify-content:space-between">
             <span>Gap Fill Factor</span>
             <span id="pg-soi-fill-val" style="color:rgba(100,220,180,.9)">0.45</span>
           </div>
           <input type="range" id="pg-soi-fill" min="0.05" max="0.9" step="0.05" value="0.45"
-            style="width:100%;accent-color:#64dcb4;margin-top:6px"
+            style="width:100%;accent-color:var(--sky2,#64dcb4);margin-top:6px"
             oninput="pgSetSOIFill(this.value)">
-          <div style="font-size:.6rem;color:rgba(120,140,190,.45);margin-top:5px;line-height:1.5">
+          <div style="font-size:.6rem;color:rgba(120,140,190,.55);margin-top:5px;line-height:1.5">
             Fraction of the orbital gap that the SOI may occupy. Lower = smaller SOIs relative to spacing.
           </div>
         </div>
 
-        <div style="border-top:1px solid rgba(100,150,255,.1);padding-top:16px">
+        <div style="border-top:1px solid rgba(var(--ac-rgb,100,170,255),.12);padding-top:16px">
           <div class="pg-tune-label" style="display:flex;justify-content:space-between">
             <span>Min SOI Radius (× body radius)</span>
             <span id="pg-soi-minr-val" style="color:rgba(100,220,180,.9)">4.0×</span>
           </div>
           <input type="range" id="pg-soi-minr" min="1" max="20" step="0.5" value="4"
-            style="width:100%;accent-color:#64dcb4;margin-top:6px"
+            style="width:100%;accent-color:var(--sky2,#64dcb4);margin-top:6px"
             oninput="pgSetSOIMinR(this.value)">
-          <div style="font-size:.6rem;color:rgba(120,140,190,.45);margin-top:5px;line-height:1.5">
+          <div style="font-size:.6rem;color:rgba(120,140,190,.55);margin-top:5px;line-height:1.5">
             SOI is always at least this many body-radii wide. Prevents tiny, unenterable SOIs.
           </div>
         </div>
 
-        <div style="border-top:1px solid rgba(100,150,255,.1);padding-top:16px">
+        <div style="border-top:1px solid rgba(var(--ac-rgb,100,170,255),.12);padding-top:16px">
           <div class="pg-tune-label" style="display:flex;justify-content:space-between">
             <span>Max SOI (fraction of SMA)</span>
             <span id="pg-soi-maxr-val" style="color:rgba(100,220,180,.9)">0.45</span>
           </div>
           <input type="range" id="pg-soi-maxr" min="0.05" max="0.9" step="0.05" value="0.45"
-            style="width:100%;accent-color:#64dcb4;margin-top:6px"
+            style="width:100%;accent-color:var(--sky2,#64dcb4);margin-top:6px"
             oninput="pgSetSOIMaxR(this.value)">
-          <div style="font-size:.6rem;color:rgba(120,140,190,.45);margin-top:5px;line-height:1.5">
+          <div style="font-size:.6rem;color:rgba(120,140,190,.55);margin-top:5px;line-height:1.5">
             SOI is capped at this fraction of the body's semi-major axis. Prevents overlapping SOIs.
           </div>
         </div>
 
-        <div style="border-top:1px solid rgba(100,220,180,.12);padding-top:16px;margin-top:4px">
+        <div style="border-top:1px solid rgba(var(--ac-rgb,100,170,255),.12);padding-top:16px;margin-top:4px">
           <div class="pg-section-title" style="margin-bottom:4px">SOI SCALE BY TYPE</div>
           <div class="pg-hint" style="margin-bottom:14px">Per-type multiplier applied on top of the global scale</div>
           <div id="pg-soi-by-type" style="display:flex;flex-direction:column;gap:12px"></div>
         </div>
 
-        <div style="border-top:1px solid rgba(100,150,255,.1);padding-top:14px;
-          background:rgba(100,220,180,.04);border-radius:5px;padding:12px 14px;
-          border:1px solid rgba(100,220,180,.12)">
-          <div style="font-size:.65rem;color:rgba(100,220,180,.7);letter-spacing:.06em;margin-bottom:6px"><svg class="icon"><use href="#icon-lightbulb"></use></svg> TIP</div>
-          <div style="font-size:.62rem;color:rgba(140,160,210,.65);line-height:1.6">
-            Enable <strong style="color:rgba(210,160,255,.8)"><svg class="icon"><use href="#icon-unlock"></use></svg> SEED LOCK</strong> in the header, then adjust these sliders and hit <strong style="color:rgba(100,220,180,.8)"><svg class="icon"><use href="#icon-dice-6"></use></svg> GEN</strong> — the same orbital layout is regenerated with new SOI values applied.
+        <div style="border-top:1px solid rgba(var(--ac-rgb,100,170,255),.12);padding-top:14px;
+          background:rgba(var(--ac-rgb,100,170,255),.05);border-radius:5px;padding:12px 14px;
+          border:1px solid rgba(var(--ac-rgb,100,170,255),.16)">
+          <div style="font-size:.65rem;color:var(--sky2);letter-spacing:.06em;margin-bottom:6px"><svg class="icon"><use href="#icon-lightbulb"></use></svg> TIP</div>
+          <div style="font-size:.62rem;color:rgba(180,195,225,.7);line-height:1.6">
+            Enable <strong style="color:var(--sky3)"><svg class="icon"><use href="#icon-lock"></use></svg> SEED LOCK</strong> or paste any seed code, then adjust sliders and hit <strong style="color:rgba(100,220,180,.9)"><svg class="icon"><use href="#icon-dice-6"></use></svg> GEN</strong> to reproduce the exact same layout with updated settings.
           </div>
         </div>
 
@@ -6152,13 +6193,9 @@ document.addEventListener('keydown', function(e){
 
     <!-- Tab: Options -->
     <div class="pg-tab-panel" id="pg-tabp-options">
-      <div class="pg-section-title">OPTIONS</div>
-      <div class="pg-hint">Moons, rings, atmospheres, textures</div>
+      <div class="pg-section-title">ASTROPHYSICS &amp; GENERATION</div>
+      <div class="pg-hint">Orbital spacing, habitable zones, moons, rings, rocks &amp; tags</div>
       <div id="pg-misc-options" style="display:flex;flex-direction:column;gap:10px;margin-top:12px"></div>
-      <div style="margin-top:20px;padding-top:16px;border-top:1px solid rgba(100,150,255,.1)">
-        <div class="pg-section-title" style="margin-bottom:8px">COMING SOON</div>
-        <div class="pg-hint">Heightmap · Watermask · Cloud textures · Texture select</div>
-      </div>
     </div>
 
     <!-- Tab: Presets -->
@@ -6178,7 +6215,7 @@ document.addEventListener('keydown', function(e){
 
       <!-- Search + category filters -->
       <div style="margin-top:16px">
-        <input id="pg-presets-search" class="pg-presets-search" placeholder="<svg class="icon"><use href="#icon-search"></use></svg>  Search presets…"
+        <input id="pg-presets-search" class="pg-presets-search" placeholder="Search presets…"
           oninput="pgPresetsRender()" autocomplete="off">
       </div>
       <div class="pg-preset-filters" style="margin-top:8px">
@@ -6202,7 +6239,7 @@ document.addEventListener('keydown', function(e){
 <!-- ══════════════ PRECISE OBJECT PLACER PANEL ══════════════ -->
 <div id="placer-panel" style="
   position:fixed;top:0;right:0;width:300px;height:100dvh;
-  background:rgba(6,10,22,.97);border-left:1px solid rgba(255,180,60,.2);
+  background:rgba(var(--dp-rgb,9,16,32),.97);border-left:1px solid rgba(255,180,60,.2);
   display:flex;flex-direction:column;z-index:9100;
   font-family:'JetBrains Mono',monospace;
   transform:translateX(100%);transition:transform .22s cubic-bezier(.4,0,.2,1)">
@@ -6225,7 +6262,7 @@ document.addEventListener('keydown', function(e){
     <div>
       <div style="font-size:.48rem;letter-spacing:.1em;color:rgba(255,200,80,.55);margin-bottom:5px">BODY TYPE TO PLACE</div>
       <select id="placer-preset-sel" onchange="placerOnPresetChange()" style="
-        width:100%;background:rgba(8,14,36,.9);border:1px solid rgba(255,180,60,.25);
+        width:100%;background:rgba(var(--dp-rgb,9,16,32),.9);border:1px solid rgba(255,180,60,.25);
         border-radius:3px;color:rgba(220,220,255,.9);font-family:'JetBrains Mono',monospace;
         font-size:.58rem;padding:6px 8px;box-sizing:border-box;min-height:34px">
         <option value="">— choose body type —</option>
@@ -6236,7 +6273,7 @@ document.addEventListener('keydown', function(e){
     <div>
       <div style="font-size:.48rem;letter-spacing:.1em;color:rgba(255,200,80,.55);margin-bottom:5px">ORBIT AROUND</div>
       <select id="placer-parent-sel" onchange="placerOnParentChange()" style="
-        width:100%;background:rgba(8,14,36,.9);border:1px solid rgba(255,180,60,.25);
+        width:100%;background:rgba(var(--dp-rgb,9,16,32),.9);border:1px solid rgba(255,180,60,.25);
         border-radius:3px;color:rgba(220,220,255,.9);font-family:'JetBrains Mono',monospace;
         font-size:.58rem;padding:6px 8px;box-sizing:border-box;min-height:34px">
         <option value="">— no bodies —</option>
@@ -6248,7 +6285,7 @@ document.addEventListener('keydown', function(e){
     <div>
       <div style="font-size:.48rem;letter-spacing:.1em;color:rgba(255,200,80,.55);margin-bottom:5px">ORBIT DIRECTION</div>
       <select id="placer-dir-sel" onchange="placerOnDirChange()" style="
-        width:100%;background:rgba(8,14,36,.9);border:1px solid rgba(255,180,60,.25);
+        width:100%;background:rgba(var(--dp-rgb,9,16,32),.9);border:1px solid rgba(255,180,60,.25);
         border-radius:3px;color:rgba(220,220,255,.9);font-family:'JetBrains Mono',monospace;
         font-size:.58rem;padding:6px 8px;box-sizing:border-box;min-height:34px">
         <option value="1">Clockwise (direction = 1)</option>
@@ -6301,7 +6338,7 @@ document.addEventListener('keydown', function(e){
     </div>
 
     <!-- Usage tip -->
-    <div style="padding:10px;background:rgba(80,100,255,.06);border:1px solid rgba(80,100,255,.15);
+    <div style="padding:10px;background:rgba(var(--ac-rgb,100,170,255),.06);border:1px solid rgba(var(--ac-rgb,100,170,255),.15);
       border-radius:4px;font-size:.48rem;color:rgba(160,170,220,.6);line-height:1.7">
       <div style="color:rgba(180,200,255,.7);margin-bottom:4px"><svg class="icon"><use href="#icon-lightbulb"></use></svg> TIP — pattern placement</div>
       Load a reference image via <strong style="color:rgba(100,220,180,.8)">IMAGE OVERLAY</strong>,
@@ -6316,7 +6353,7 @@ document.addEventListener('keydown', function(e){
 <div id="pg-import-dialog" style="display:none;position:fixed;top:0;left:0;width:100%;height:100%;
   background:rgba(0,0,0,.7);z-index:199999;align-items:center;justify-content:center;
   font-family:'JetBrains Mono',monospace">
-  <div style="background:rgba(6,10,24,.98);border:1px solid rgba(100,220,180,.3);border-radius:8px;
+  <div style="background:rgba(var(--dp-rgb,9,16,32),.98);border:1px solid rgba(100,220,180,.3);border-radius:8px;
     padding:28px 30px;max-width:400px;width:90%;box-shadow:0 20px 60px rgba(0,0,0,.8)">
     <div style="font-family:'Orbitron',sans-serif;font-size:.8rem;letter-spacing:.15em;
       color:var(--sky2);margin-bottom:6px">APPLY SYSTEM</div>
@@ -6333,14 +6370,14 @@ document.addEventListener('keydown', function(e){
 
     <button onclick="pgImportOrbit()" style="display:flex;flex-direction:column;width:100%;
       text-align:left;padding:14px 16px;margin-bottom:10px;border-radius:6px;cursor:pointer;
-      border:1px solid rgba(100,180,255,.35);background:rgba(100,180,255,.07);transition:all .14s"
-      onmouseover="this.style.background='rgba(100,180,255,.16)'"
-      onmouseout="this.style.background='rgba(100,180,255,.07)'">
-      <span style="font-size:.68rem;color:rgba(140,200,255,.95);font-weight:700;letter-spacing:.06em"><svg class="icon"><use href="#icon-link"></use></svg> ADD ORBITING EXISTING BODY</span>
-      <span style="font-size:.58rem;color:rgba(140,180,220,.6);margin-top:4px">The generated center orbits a body you choose from the current system</span>
+      border:1px solid rgba(var(--ac-rgb,100,170,255),.35);background:rgba(var(--ac-rgb,100,170,255),.07);transition:all .14s"
+      onmouseover="this.style.background='rgba(var(--ac-rgb,100,170,255),.16)'"
+      onmouseout="this.style.background='rgba(var(--ac-rgb,100,170,255),.07)'">
+      <span style="font-size:.68rem;color:rgba(var(--ac-rgb,100,170,255),.95);font-weight:700;letter-spacing:.06em"><svg class="icon"><use href="#icon-link"></use></svg> ADD ORBITING EXISTING BODY</span>
+      <span style="font-size:.58rem;color:rgba(var(--ac-rgb,100,170,255),.6);margin-top:4px">The generated center orbits a body you choose from the current system</span>
       <div id="pg-orbit-parent-wrap" style="margin-top:10px">
         <select id="pg-orbit-parent-sel" style="width:100%;padding:7px 10px;
-          background:rgba(8,14,36,.95);border:1px solid rgba(100,150,255,.3);
+          background:rgba(var(--dp-rgb,9,16,32),.95);border:1px solid rgba(var(--ac-rgb,100,170,255),.3);
           border-radius:4px;color:rgba(180,200,255,.9);font-family:'JetBrains Mono',monospace;
           font-size:.6rem;cursor:pointer"></select>
       </div>
@@ -6372,8 +6409,8 @@ document.addEventListener('keydown', function(e){
   position: relative;
   top: auto; right: auto; bottom: auto;
   width: 100%;
-  background: rgba(4,8,20,.97);
-  border-left: 1px solid rgba(100,150,255,.18);
+  background: rgba(var(--dp-rgb,9,16,32),.97);
+  border-left: 1px solid rgba(var(--ac-rgb,100,170,255),.18);
   backdrop-filter: blur(14px);
   display: flex; flex-direction: column;
   transform: none !important;
@@ -6393,7 +6430,7 @@ document.addEventListener('keydown', function(e){
 /* ── Tab bar ── */
 .pg-panel-tabs {
   display: flex;
-  border-bottom: 1px solid rgba(100,150,255,.15);
+  border-bottom: 1px solid rgba(var(--ac-rgb,100,170,255),.15);
   flex-shrink: 0;
   overflow-x: auto;
   overflow-y: hidden;
@@ -6416,7 +6453,7 @@ document.addEventListener('keydown', function(e){
 }
 .pg-tab:hover {
   color: rgba(160,185,255,.9);
-  background: rgba(100,150,255,.06);
+  background: rgba(var(--ac-rgb,100,170,255),.06);
 }
 .pg-tab.on {
   color: rgba(100,220,180,.98);
@@ -6442,12 +6479,12 @@ document.addEventListener('keydown', function(e){
 }
 .pg-group-title {
   font-size: .65rem;
-  color: rgba(100,150,255,.7);
+  color: rgba(var(--ac-rgb,100,170,255),.7);
   letter-spacing: .1em;
   font-family: 'Orbitron', sans-serif;
   text-transform: uppercase;
   padding: 4px 0 2px;
-  border-bottom: 1px solid rgba(100,150,255,.15);
+  border-bottom: 1px solid rgba(var(--ac-rgb,100,170,255),.15);
   margin-bottom: 6px;
 }
 .pg-hint {
@@ -6467,12 +6504,12 @@ document.addEventListener('keydown', function(e){
 .pg-body-btn {
   display: flex; align-items: center; gap: 11px;
   padding: 10px 13px; border-radius: 6px; cursor: pointer;
-  border: 1px solid rgba(100,150,255,.22);
-  background: rgba(10,16,40,.65);
+  border: 1px solid rgba(var(--ac-rgb,100,170,255),.22);
+  background: rgba(var(--dp-rgb,9,16,32),.65);
   transition: all .12s; user-select: none;
   font-size: .8rem; color: rgba(150,170,220,.75);
 }
-.pg-body-btn:hover { background: rgba(100,150,255,.12); border-color: rgba(100,150,255,.35); }
+.pg-body-btn:hover { background: rgba(var(--ac-rgb,100,170,255),.12); border-color: rgba(var(--ac-rgb,100,170,255),.35); }
 .pg-body-btn--on { background: rgba(100,220,180,.12)!important; border-color: rgba(100,220,180,.55)!important; color: rgba(100,220,180,.98)!important; }
 .pg-body-icon  { font-size: 1.1rem; }
 .pg-body-label { flex: 1; letter-spacing: .04em; }
@@ -6490,7 +6527,7 @@ document.addEventListener('keydown', function(e){
 .pg-tune-label    { font-size: .75rem; color: rgba(140,160,210,.75); margin-bottom: 5px; letter-spacing: .03em; }
 .pg-tune-controls { display: flex; align-items: center; gap: 10px; }
 .pg-tune-input {
-  flex: 1; background: rgba(10,16,40,.85); border: 1px solid rgba(100,150,255,.28);
+  flex: 1; background: rgba(var(--dp-rgb,9,16,32),.85); border: 1px solid rgba(var(--ac-rgb,100,170,255),.28);
   border-radius: 4px; color: rgba(100,220,180,.98); font-family: 'JetBrains Mono', monospace;
   font-size: .82rem; padding: 7px 10px; width: 100%; box-sizing: border-box;
   -moz-appearance: textfield;
@@ -6532,15 +6569,15 @@ document.addEventListener('keydown', function(e){
   border-color: rgba(100,220,180,.8);
 }
 .pg-btn--apply {
-  border-color: rgba(80,140,255,.55);
-  background: linear-gradient(135deg, rgba(80,140,255,.18) 0%, rgba(50,100,220,.08) 100%);
-  color: rgba(130,185,255,.95);
-  box-shadow: 0 0 8px rgba(80,140,255,.1), inset 0 1px 0 rgba(80,140,255,.12);
+  border-color: rgba(var(--ac-rgb,100,170,255),.55);
+  background: linear-gradient(135deg, rgba(var(--ac-rgb,100,170,255),.18) 0%, rgba(var(--ac-rgb,100,170,255),.08) 100%);
+  color: rgba(var(--ac-rgb,100,170,255),.95);
+  box-shadow: 0 0 8px rgba(var(--ac-rgb,100,170,255),.1), inset 0 1px 0 rgba(var(--ac-rgb,100,170,255),.12);
 }
 .pg-btn--apply:hover {
-  background: linear-gradient(135deg, rgba(80,140,255,.3) 0%, rgba(50,100,220,.15) 100%);
-  box-shadow: 0 0 14px rgba(80,140,255,.22), inset 0 1px 0 rgba(80,140,255,.18);
-  border-color: rgba(80,140,255,.8);
+  background: linear-gradient(135deg, rgba(var(--ac-rgb,100,170,255),.3) 0%, rgba(var(--ac-rgb,100,170,255),.15) 100%);
+  box-shadow: 0 0 14px rgba(var(--ac-rgb,100,170,255),.22), inset 0 1px 0 rgba(var(--ac-rgb,100,170,255),.18);
+  border-color: rgba(var(--ac-rgb,100,170,255),.8);
 }
 .pg-btn--danger {
   border-color: rgba(255,80,80,.35);
@@ -6585,7 +6622,7 @@ document.addEventListener('keydown', function(e){
   }
   .pg-panel {
     border-left: none;
-    border-top: 1px solid rgba(100,150,255,.2);
+    border-top: 1px solid rgba(var(--ac-rgb,100,170,255),.2);
   }
   #pg-header { padding: 8px 10px; }
   .pg-btn { padding: 8px 10px; font-size: .68rem; }
@@ -6595,8 +6632,8 @@ document.addEventListener('keydown', function(e){
 .pg-presets-search {
   width: 100%; box-sizing: border-box;
   padding: 8px 12px; border-radius: 5px;
-  border: 1px solid rgba(100,150,255,.25);
-  background: rgba(4,8,22,.8); color: rgba(190,210,255,.9);
+  border: 1px solid rgba(var(--ac-rgb,100,170,255),.25);
+  background: rgba(var(--dp-rgb,9,16,32),.8); color: rgba(190,210,255,.9);
   font-family: 'JetBrains Mono', monospace; font-size: .7rem;
   outline: none; transition: border-color .15s;
 }
@@ -6607,14 +6644,14 @@ document.addEventListener('keydown', function(e){
 }
 .pg-preset-filter-btn {
   padding: 4px 9px; border-radius: 3px; cursor: pointer;
-  border: 1px solid rgba(100,150,255,.28);
+  border: 1px solid rgba(var(--ac-rgb,100,170,255),.28);
   background: rgba(30,40,80,.5);
-  color: rgba(140,165,220,.7);
+  color: rgba(var(--ac-rgb,100,170,255),.7);
   font-family: 'JetBrains Mono', monospace; font-size: .58rem;
   letter-spacing: .06em; transition: all .12s;
 }
-.pg-preset-filter-btn:hover { border-color: rgba(100,150,255,.55); color: rgba(180,200,255,.9); }
-.pg-preset-filter-btn--on  { background: rgba(100,150,255,.18)!important; border-color: rgba(100,150,255,.6)!important; color: rgba(180,205,255,.98)!important; }
+.pg-preset-filter-btn:hover { border-color: rgba(var(--ac-rgb,100,170,255),.55); color: rgba(180,200,255,.9); }
+.pg-preset-filter-btn--on  { background: rgba(var(--ac-rgb,100,170,255),.18)!important; border-color: rgba(var(--ac-rgb,100,170,255),.6)!important; color: rgba(180,205,255,.98)!important; }
 .pg-preset-filter-btn--user { border-color: rgba(100,220,180,.28); color: rgba(100,220,180,.7); }
 .pg-preset-filter-btn--user.pg-preset-filter-btn--on { background: rgba(100,220,180,.15)!important; border-color: rgba(100,220,180,.65)!important; color: rgba(100,220,180,.98)!important; }
 
@@ -6622,10 +6659,10 @@ document.addEventListener('keydown', function(e){
   display: flex; align-items: center; gap: 8px;
   padding: 7px 10px; border-radius: 5px;
   border: 1px solid rgba(60,80,140,.3);
-  background: rgba(8,14,36,.5);
+  background: rgba(var(--dp-rgb,9,16,32),.5);
   transition: all .12s; cursor: default;
 }
-.pg-preset-row:hover { border-color: rgba(100,150,255,.4); background: rgba(20,30,70,.6); }
+.pg-preset-row:hover { border-color: rgba(var(--ac-rgb,100,170,255),.4); background: rgba(var(--dp-rgb,9,16,32),.6); }
 .pg-preset-row--user { border-color: rgba(100,220,180,.28); background: rgba(100,220,180,.05); }
 .pg-preset-row--user:hover { border-color: rgba(100,220,180,.5); background: rgba(100,220,180,.1); }
 .pg-preset-row-icon { font-size: 1rem; min-width: 20px; }
@@ -6633,7 +6670,7 @@ document.addEventListener('keydown', function(e){
 .pg-preset-row-tag {
   font-size: .55rem; padding: 2px 6px; border-radius: 2px;
   background: rgba(60,80,160,.3); border: 1px solid rgba(80,110,200,.3);
-  color: rgba(120,155,230,.75); letter-spacing: .05em; white-space: nowrap;
+  color: rgba(var(--ac-rgb,100,170,255),.75); letter-spacing: .05em; white-space: nowrap;
 }
 .pg-preset-row-tag--user { background: rgba(100,220,180,.12); border-color: rgba(100,220,180,.3); color: rgba(100,220,180,.85); }
 .pg-preset-del-btn {
@@ -6649,13 +6686,13 @@ document.addEventListener('keydown', function(e){
 .pg-preset-add-btn {
   display: flex; align-items: center; gap: 7px;
   padding: 8px 14px; border-radius: 5px; cursor: pointer;
-  border: 1px solid rgba(100,150,255,.4);
-  background: rgba(80,120,255,.1);
+  border: 1px solid rgba(var(--ac-rgb,100,170,255),.4);
+  background: rgba(var(--ac-rgb,100,170,255),.1);
   color: rgba(150,185,255,.9);
   font-family: 'JetBrains Mono', monospace; font-size: .68rem;
   letter-spacing: .05em; transition: all .14s;
 }
-.pg-preset-add-btn:hover { background: rgba(80,120,255,.2); border-color: rgba(100,150,255,.7); color: rgba(180,210,255,.98); }
+.pg-preset-add-btn:hover { background: rgba(var(--ac-rgb,100,170,255),.2); border-color: rgba(var(--ac-rgb,100,170,255),.7); color: rgba(180,210,255,.98); }
 .pg-preset-add-btn--from-body { border-color: rgba(100,220,180,.35); background: rgba(100,220,180,.08); color: rgba(100,220,180,.85); }
 .pg-preset-add-btn--from-body:hover { background: rgba(100,220,180,.18); border-color: rgba(100,220,180,.65); }
 
@@ -6668,7 +6705,7 @@ document.addEventListener('keydown', function(e){
 }
 .pg-dialog-overlay.open { display: flex; }
 .pg-dialog-box {
-  background: rgba(5,9,24,.98); border: 1px solid rgba(100,150,255,.35);
+  background: rgba(var(--dp-rgb,9,16,32),.98); border: 1px solid rgba(var(--ac-rgb,100,170,255),.35);
   border-radius: 8px; padding: 24px 26px; width: 90%; max-width: 440px;
   box-shadow: 0 24px 70px rgba(0,0,0,.85); max-height: 90vh; overflow-y: auto;
 }
@@ -6681,8 +6718,8 @@ document.addEventListener('keydown', function(e){
 .pg-dialog-input, .pg-dialog-select, .pg-dialog-textarea {
   width: 100%; box-sizing: border-box;
   padding: 8px 11px; border-radius: 5px;
-  border: 1px solid rgba(100,150,255,.28);
-  background: rgba(4,8,22,.9); color: rgba(190,210,255,.9);
+  border: 1px solid rgba(var(--ac-rgb,100,170,255),.28);
+  background: rgba(var(--dp-rgb,9,16,32),.9); color: rgba(190,210,255,.9);
   font-family: 'JetBrains Mono', monospace; font-size: .7rem;
   outline: none; transition: border-color .15s;
 }
@@ -6693,7 +6730,7 @@ document.addEventListener('keydown', function(e){
 .pg-dialog-body-item {
   display: flex; align-items: center; gap: 9px;
   padding: 8px 10px; border-radius: 5px; cursor: pointer;
-  border: 1px solid rgba(60,80,140,.35); background: rgba(8,14,36,.5);
+  border: 1px solid rgba(60,80,140,.35); background: rgba(var(--dp-rgb,9,16,32),.5);
   transition: all .12s;
 }
 .pg-dialog-body-item:hover { border-color: rgba(100,220,180,.45); background: rgba(100,220,180,.07); }
@@ -6706,7 +6743,7 @@ document.addEventListener('keydown', function(e){
   font-family: 'JetBrains Mono', monospace; font-size: .68rem;
   letter-spacing: .05em; border: 1px solid; transition: all .14s;
 }
-.pg-dialog-btn--cancel { border-color: rgba(100,130,200,.3); background: none; color: rgba(140,165,220,.65); }
+.pg-dialog-btn--cancel { border-color: rgba(100,130,200,.3); background: none; color: rgba(var(--ac-rgb,100,170,255),.65); }
 .pg-dialog-btn--cancel:hover { border-color: rgba(100,130,200,.55); color: rgba(175,200,255,.9); }
 .pg-dialog-btn--ok { border-color: rgba(100,220,180,.5); background: rgba(100,220,180,.12); color: rgba(100,220,180,.95); }
 .pg-dialog-btn--ok:hover { background: rgba(100,220,180,.22); border-color: rgba(100,220,180,.8); }
@@ -6818,7 +6855,7 @@ document.addEventListener('keydown', function(e){
       </div>
 
       <!-- Options row -->
-      <div style="display:flex;gap:16px;align-items:center;padding:8px 10px;background:rgba(10,14,30,.5);border:1px solid var(--rim);border-radius:6px">
+      <div style="display:flex;gap:16px;align-items:center;padding:8px 10px;background:rgba(var(--dp-rgb,9,16,32),.5);border:1px solid var(--rim);border-radius:6px">
         <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-family:'JetBrains Mono',monospace;font-size:.62rem;color:var(--ink3)">
           <input type="checkbox" id="plm-use-suffix" checked style="accent-color:var(--jade);width:12px;height:12px">
           SCIENTIFIC SUFFIX
@@ -6831,7 +6868,7 @@ document.addEventListener('keydown', function(e){
       </div>
 
       <!-- Scan progress -->
-      <div id="plm-progress-wrap" style="display:none;background:rgba(10,14,30,.6);border:1px solid var(--rim);border-radius:6px;padding:10px 12px">
+      <div id="plm-progress-wrap" style="display:none;background:rgba(var(--dp-rgb,9,16,32),.6);border:1px solid var(--rim);border-radius:6px;padding:10px 12px">
         <div style="font-family:'JetBrains Mono',monospace;font-size:.6rem;color:var(--ink4);margin-bottom:6px" id="plm-progress-label">Analysing heightmap…</div>
         <div style="background:var(--panel);border-radius:3px;height:4px;overflow:hidden">
           <div id="plm-progress-bar" style="height:100%;width:0%;background:linear-gradient(90deg,var(--sky),var(--jade));transition:width .06s linear;border-radius:3px"></div>
@@ -6844,7 +6881,7 @@ document.addEventListener('keydown', function(e){
       <!-- Action buttons -->
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button onclick="runProceduralScan()" style="flex:1;padding:9px 14px;background:rgba(68,170,119,.15);border:1px solid rgba(68,170,119,.4);border-radius:6px;color:var(--jade);font-family:'JetBrains Mono',monospace;font-size:.65rem;font-weight:700;letter-spacing:.06em;cursor:pointer;transition:all .18s" onmouseover="this.style.background='rgba(68,170,119,.25)'" onmouseout="this.style.background='rgba(68,170,119,.15)'"><svg class="icon"><use href="#icon-hexagon"></use></svg> SCAN &amp; GENERATE</button>
-        <button id="plm-add-btn" onclick="applyProceduralLandmarks()" style="display:none;flex:1;padding:9px 14px;background:rgba(64,128,255,.15);border:1px solid rgba(64,128,255,.4);border-radius:6px;color:var(--sky2);font-family:'JetBrains Mono',monospace;font-size:.65rem;font-weight:700;letter-spacing:.06em;cursor:pointer;transition:all .18s" onmouseover="this.style.background='rgba(64,128,255,.25)'" onmouseout="this.style.background='rgba(64,128,255,.15)'">✓ ADD TO LANDMARKS</button>
+        <button id="plm-add-btn" onclick="applyProceduralLandmarks()" style="display:none;flex:1;padding:9px 14px;background:rgba(var(--ac-rgb,100,170,255),.15);border:1px solid rgba(var(--ac-rgb,100,170,255),.4);border-radius:6px;color:var(--sky2);font-family:'JetBrains Mono',monospace;font-size:.65rem;font-weight:700;letter-spacing:.06em;cursor:pointer;transition:all .18s" onmouseover="this.style.background='rgba(var(--ac-rgb,100,170,255),.25)'" onmouseout="this.style.background='rgba(var(--ac-rgb,100,170,255),.15)'">✓ ADD TO LANDMARKS</button>
         <button onclick="closeProceduralLandmarks()" style="padding:9px 14px;background:none;border:1px solid var(--rim);border-radius:6px;color:var(--ink4);font-family:'JetBrains Mono',monospace;font-size:.65rem;cursor:pointer;transition:all .18s" onmouseover="this.style.borderColor='var(--rim3)';this.style.color='var(--ink2)'" onmouseout="this.style.borderColor='var(--rim)';this.style.color='var(--ink4)'">CANCEL</button>
       </div>
 
@@ -6867,7 +6904,7 @@ document.addEventListener('keydown', function(e){
     <div style="padding:14px;display:flex;flex-direction:column;gap:10px">
 
       <!-- Base name display -->
-      <div style="padding:8px 12px;background:rgba(10,14,30,.6);border:1px solid var(--rim);border-radius:6px;font-family:'JetBrains Mono',monospace;font-size:.65rem;color:var(--ink4)">
+      <div style="padding:8px 12px;background:rgba(var(--dp-rgb,9,16,32),.6);border:1px solid var(--rim);border-radius:6px;font-family:'JetBrains Mono',monospace;font-size:.65rem;color:var(--ink4)">
         EDITING: <span id="suffix-base-display" style="color:var(--sky2);font-weight:700"></span>
       </div>
 
@@ -6903,7 +6940,7 @@ document.addEventListener('keydown', function(e){
       <div id="suffix-list" style="display:flex;flex-direction:column;gap:4px;max-height:260px;overflow-y:auto;padding-right:3px"></div>
 
       <!-- Live preview -->
-      <div style="padding:10px 14px;background:rgba(10,14,30,.7);border:1px solid rgba(204,153,68,.2);border-radius:7px">
+      <div style="padding:10px 14px;background:rgba(var(--dp-rgb,9,16,32),.7);border:1px solid rgba(204,153,68,.2);border-radius:7px">
         <div style="font-size:.55rem;color:var(--ink4);font-family:'JetBrains Mono',monospace;letter-spacing:.06em;margin-bottom:5px">PREVIEW</div>
         <div id="suffix-preview-name" style="font-family:'JetBrains Mono',monospace;font-size:.95rem;color:var(--ink3)">—</div>
         <div id="suffix-preview-desc" style="font-size:.6rem;color:var(--ink4);margin-top:3px;font-style:italic"></div>

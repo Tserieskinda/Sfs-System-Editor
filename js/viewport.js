@@ -87,6 +87,7 @@ function clearViewportRenderCaches(){
   drawViewport._iconColCache   = {};
   drawViewport._atmoStopCache  = {};
   drawViewport._ringStopCache  = {};
+  if(typeof clearRockCache === 'function') clearRockCache();
 }
 
 // Draw a high-sided polygon approximating a circle — avoids the per-frame bezier
@@ -460,7 +461,7 @@ if(typeof window !== 'undefined') window.toggleFcDebug = toggleFcDebug;
 let _accurateDepthMode = false;
 function toggleAccurateDepth(force){
   _accurateDepthMode = (typeof force === 'boolean') ? force : !_accurateDepthMode;
-  console.log('[ACCURATE_DEPTH]', _accurateDepthMode ? 'ON (global positionZ depth sorting enabled)' : 'OFF');
+  console.log('[ACCURATE_DEPTH]', _accurateDepthMode ? 'ON (3D perspective Z-parallax + SFS SortingLayer depth enabled, FOV 38°)' : 'OFF');
   if(typeof drawViewport === 'function') drawViewport();
   return _accurateDepthMode;
 }
@@ -471,6 +472,7 @@ if(typeof window !== 'undefined'){
   window.accurateDepth = toggleAccurateDepth;
   window.setAccurateDepth = setAccurateDepth;
   window.enableAccurateDepth = enableAccurateDepth;
+  window.parallaxMode = toggleAccurateDepth;
   Object.defineProperty(window, 'accurateDepthMode', {
     get: () => _accurateDepthMode,
     set: v => toggleAccurateDepth(!!v),
@@ -487,6 +489,7 @@ const envFlags = {
   fog:       true,
   water:     true,
   surface:   true,
+  rocks:     true,
   physAtmo:  false,
   postProc:  false,
   heightmaps: false,
@@ -494,6 +497,7 @@ const envFlags = {
 
 function toggleEnvFlag(key){
   envFlags[key] = !envFlags[key];
+  if(typeof SFX !== 'undefined') SFX.click();
   // Keep legacy alias in sync
   if(key === 'fclouds') showFrontClouds = envFlags.fclouds;
   // Remove GPU tint filter from canvas when post-proc is turned off
@@ -1458,7 +1462,12 @@ function _drawViewportNow(){
     // close-orbit shadow disc) instead of just fading its OWN disc/label,
     // which is all the original fade was ever meant to do.
     const fcd = b.data.FRONT_CLOUDS_DATA;
-    if((fcd && fcd.cloudsTexture && fcd.cloudsTexture !== 'None') || _isCloudVfxCarrier(b)){
+    const _gradParallax = _accurateDepthMode &&
+      b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT &&
+      b.data.ATMOSPHERE_VISUALS_DATA.GRADIENT.texture &&
+      b.data.ATMOSPHERE_VISUALS_DATA.GRADIENT.texture !== 'None' &&
+      Math.abs(b.data.ATMOSPHERE_VISUALS_DATA.GRADIENT.positionZ || 0) > 1;
+    if((fcd && fcd.cloudsTexture && fcd.cloudsTexture !== 'None') || _isCloudVfxCarrier(b) || _gradParallax){
       bodyVisible[name] = true;
       bodyFadeVal[name] = 1;
       // Label fade stays as computed — we still don't want a label floating
@@ -1835,6 +1844,32 @@ function _drawViewportNow(){
   const _depthQueue = _accurateDepthMode ? [] : null;
   let _depthSeq = 0;
   const _overlayQueue = _accurateDepthMode ? [] : null;
+  // SFS perspective camera projection (World_PC.unity: fieldOfView = 38°, CameraManager.cs: z = -camDist).
+  // Moving the camera (vpOffX/vpOffY) or zooming (vpZ) shifts & scales Z-offset layers relative to z=0.
+  const _SFS_TAN_HALF_FOV = Math.tan(19 * Math.PI / 180); // tan(38° / 2) ≈ 0.3443276
+  const _frameSMAScale = getSMAScale();
+  const _framePxPerM = _frameSMAScale * vpZ;
+  const _camDist_m = _framePxPerM > 0 ? (H * 0.5) / (_framePxPerM * _SFS_TAN_HALF_FOV) : 1e12;
+  const _halfW = W * 0.5, _halfH = H * 0.5;
+  function _projectZ(sp2, z_m, isAtmoGradient){
+    if(!_accurateDepthMode || !Number.isFinite(z_m) || Math.abs(z_m) < 1e-6){
+      return { x: sp2.x, y: sp2.y, persp: 1, visible: true, zEff: 0 };
+    }
+    // WorldEnvironment.cs UpdateAtmospherePosition: positive GRADIENT positionZ shifts by -0.25 * viewDistance
+    const zEff = (isAtmoGradient && z_m > 0) ? Math.max(0, z_m - _camDist_m * 0.25) : z_m;
+    const denom = _camDist_m + zEff;
+    if(denom <= Math.max(0.05, _camDist_m * 0.02)){
+      return { x: sp2.x, y: sp2.y, persp: 0, visible: false, zEff };
+    }
+    const persp = _camDist_m / denom;
+    return {
+      x: _halfW + (sp2.x - _halfW) * persp,
+      y: _halfH + (sp2.y - _halfH) * persp,
+      persp,
+      visible: true,
+      zEff
+    };
+  }
   // Screen-space discs drawn so far this frame, used by the icon-overlap cull
   // below to keep bigger bodies visually on top of smaller ones.
   const _drawnDiscs = [];
@@ -1888,39 +1923,74 @@ function _drawViewportNow(){
     const r = Math.max(iconR, physR_px);
     if(!Number.isFinite(sp.x) || !Number.isFinite(sp.y) || !Number.isFinite(physR_px) || !Number.isFinite(r) || r <= 0) return;
 
-    // Screen-space cull: use atmosphere outer radius so atmo doesn't flicker
-    // when the planet disc goes off-screen but the halo is still visible.
-    // Also extend for rings — physR_px * (endRadius/bodyRadius) is the physical ring outer extent.
+    // Difficulty-scaled SFS Z positions (mirrors Difficulty.ScalePlanetData):
+    //   GRADIENT.positionZ (default -1)  *= atmoMult
+    //   RINGS.positionZ    (default  0)  *= radiusMult
+    //   FRONT_CLOUDS.positionZ (default -5000) *= atmoMult
+    const _atmoMultDepth = getAtmoDifficultyMult(b.data);
+    const _gradZRaw = b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT?.positionZ;
+    const _atmoGradZ = (typeof _gradZRaw === 'number' ? _gradZRaw : -1) * _atmoMultDepth;
+    const _atmoProj = _projectZ(sp, _atmoGradZ, true);
+    const _atmoSp = { x: _atmoProj.x, y: _atmoProj.y };
+
+    // Screen-space cull: check orthographic z=0 bounds AND any Z-projected layer bounds
+    // so parallax planets (high +Z) whose projected disc is on-screen are never culled.
     let _cullR = r;
-    if((b.data.ATMOSPHERE_PHYSICS_DATA || !_effectiveHasTerrain || _isVfxZero) && b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT){
+    let _anyProjOnScreen = false;
+    if((b.data.ATMOSPHERE_PHYSICS_DATA || !_effectiveHasTerrain || _isVfxZero || (_accurateDepthMode && Math.abs(_atmoGradZ) > 1)) && b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT){
       const _GRD = b.data.ATMOSPHERE_VISUALS_DATA.GRADIENT;
-      const _cAtmoMult = getAtmoDifficultyMult(b.data);
+      const _cAtmoMult = _atmoMultDepth;
       const _outerM = (_isVfxZero ? (_GRD.height || 0) : ((b.data.ATMOSPHERE_PHYSICS_DATA?.height || 0) + (_GRD.height || 0))) * _cAtmoMult;
       if(Number.isFinite(_outerM) && _outerM > 0){
-        if(_isVfxZero){
-          _cullR = Math.max(_cullR, _outerM * scale * vpZ);
-        } else {
-          const _cReff = Math.max(1e-6, bodyRadius_m * radiusMult);
-          _cullR = Math.max(_cullR, Math.max(r, physR_px * (_cReff + _outerM) / _cReff));
+        const _rawAtmoR = _isVfxZero
+          ? (_outerM * scale * vpZ)
+          : Math.max(r, physR_px * (Math.max(1e-6, bodyRadius_m * radiusMult) + _outerM) / Math.max(1e-6, bodyRadius_m * radiusMult));
+        _cullR = Math.max(_cullR, _rawAtmoR);
+        if(_accurateDepthMode && _atmoProj.visible){
+          const _pAtmoR = _rawAtmoR * _atmoProj.persp;
+          if(_atmoSp.x + _pAtmoR >= 0 && _atmoSp.x - _pAtmoR <= W && _atmoSp.y + _pAtmoR >= 0 && _atmoSp.y - _pAtmoR <= H){
+            _anyProjOnScreen = true;
+          }
         }
       }
     }
     if(b.data.RINGS_DATA && b.data.RINGS_DATA.endRadius){
-      // Use r (display-clamped radius) times the ring ratio for cull — safe and bounded
       const _ringRatio = b.data.RINGS_DATA.endRadius / bodyRadius_m;
-      if(Number.isFinite(_ringRatio) && _ringRatio > 0) _cullR = Math.max(_cullR, r * _ringRatio);
+      if(Number.isFinite(_ringRatio) && _ringRatio > 0){
+        const _rawRingR = r * _ringRatio;
+        _cullR = Math.max(_cullR, _rawRingR);
+        if(_accurateDepthMode){
+          const _rZ = ((typeof b.data.RINGS_DATA.positionZ === 'number') ? b.data.RINGS_DATA.positionZ : 0) * radiusMult;
+          const _rP = _projectZ(sp, _rZ, false);
+          if(_rP.visible){
+            const _prR = _rawRingR * _rP.persp;
+            if(_rP.x + _prR >= 0 && _rP.x - _prR <= W && _rP.y + _prR >= 0 && _rP.y - _prR <= H) _anyProjOnScreen = true;
+          }
+        }
+      }
     }
     if(b.data.FRONT_CLOUDS_DATA && b.data.FRONT_CLOUDS_DATA.cloudsTexture &&
        b.data.FRONT_CLOUDS_DATA.cloudsTexture !== 'None'){
-      const _fcAtmoMult  = getAtmoDifficultyMult(b.data);
+      const _fcAtmoMult  = _atmoMultDepth;
       const _fcR_eff_px   = bodyRadius_m * radiusMult;
       const _fcHeight_m   = Math.max(-_fcR_eff_px * 0.99, (b.data.FRONT_CLOUDS_DATA.height || 0) * _fcAtmoMult);
       const _fcCullR_px   = (_fcR_eff_px + _fcHeight_m) * scale * vpZ;
       _cullR = Math.max(_cullR, _fcCullR_px);
+      if(_accurateDepthMode){
+        const _fZ = ((typeof b.data.FRONT_CLOUDS_DATA.positionZ === 'number') ? b.data.FRONT_CLOUDS_DATA.positionZ : -5000) * _fcAtmoMult;
+        const _fP = _projectZ(sp, _fZ, false);
+        if(_fP.visible){
+          const _pfR = _fcCullR_px * _fP.persp;
+          if(_fP.x + _pfR >= 0 && _fP.x - _pfR <= W && _fP.y + _pfR >= 0 && _fP.y - _pfR <= H) _anyProjOnScreen = true;
+        }
+      }
     }
-    if(sp.x + _cullR < 0 || sp.x - _cullR > W || sp.y + _cullR < 0 || sp.y - _cullR > H) return;
+    const _orthoOffScreen = sp.x + _cullR < 0 || sp.x - _cullR > W || sp.y + _cullR < 0 || sp.y - _cullR > H;
+    if(_orthoOffScreen && !_anyProjOnScreen) return;
 
-    if(iconR >= physR_px && !_isCloudVfxCarrier(b)){
+    const _isParallaxGrad = _accurateDepthMode && _atmoGradZ > 1 &&
+      !!(b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT?.texture && b.data.ATMOSPHERE_VISUALS_DATA.GRADIENT.texture !== 'None');
+    if(iconR >= physR_px && !_isCloudVfxCarrier(b) && !_isParallaxGrad){
       for(let _oi = 0; _oi < _drawnDiscs.length; _oi++){
         const _d = _drawnDiscs[_oi];
         if(_d.r <= r * 1.05) continue; // not meaningfully bigger — no cull
@@ -1931,7 +2001,7 @@ function _drawViewportNow(){
         }
       }
     }
-    _drawnDiscs.push({x: sp.x, y: sp.y, r, name});
+    if(!_isParallaxGrad) _drawnDiscs.push({x: sp.x, y: sp.y, r, name});
 
     const bodyFadeA  = bodyFadeVal[name]  ?? 1;
     const labelFadeA = labelFadeVal[name] ?? 1;
@@ -1952,13 +2022,6 @@ function _drawViewportNow(){
       ? (fn) => { _overlayQueue.push(fn); }
       : (fn) => fn();
 
-    // Difficulty-scaled SFS Z positions (mirrors Difficulty.ScalePlanetData):
-    //   GRADIENT.positionZ (default -1)  *= atmoMult
-    //   RINGS.positionZ    (default  0)  *= radiusMult
-    //   FRONT_CLOUDS.positionZ (default -5000) *= atmoMult
-    const _atmoMultDepth = getAtmoDifficultyMult(b.data);
-    const _gradZRaw = b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT?.positionZ;
-    const _atmoGradZ = (typeof _gradZRaw === 'number' ? _gradZRaw : -1) * _atmoMultDepth;
     const _isPureVfxCarrier = !_effectiveHasTerrain && !b.data.ATMOSPHERE_PHYSICS_DATA &&
       (!b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT?.texture || b.data.ATMOSPHERE_VISUALS_DATA.GRADIENT.texture === 'None') &&
       !!(b.data.FRONT_CLOUDS_DATA || (b.data.ATMOSPHERE_VISUALS_DATA?.CLOUDS?.texture && b.data.ATMOSPHERE_VISUALS_DATA.CLOUDS.texture !== 'None'));
@@ -2022,6 +2085,8 @@ function _drawViewportNow(){
     const _atmoOuterPx = (_atmoH_m > 0 || _gradOnly)
       ? (_isVfxZero ? (_gradH_m * scale * vpZ) : (physR_px * (_R_eff_px + _gradH_m) / _R_eff_px))
       : physR_px;
+    const _projAtmoOuterPx = _atmoProj.visible ? (_atmoOuterPx * _atmoProj.persp) : 0;
+    const _projPhysR_px    = _atmoProj.visible ? (physR_px * _atmoProj.persp) : 0;
 
     // ── Barycentre: small cross marker ──
     if(b.preset === 'barycentre'){
@@ -2030,6 +2095,8 @@ function _drawViewportNow(){
                                  b.data.RINGS_DATA || _effectiveHasTerrain ||
                                  (b.data.LANDMARKS && b.data.LANDMARKS.length));
       const _hideBaryMarker = _accurateDepthMode && _hasOwnVisuals && (_gradOnly || _isVfxZero || _isCloudVfxCarrier(b));
+      const _bDrawSp = (_hideBaryMarker && _isParallaxGrad && _atmoProj.visible) ? _atmoSp : sp;
+      if(_hideBaryMarker && _isParallaxGrad && _atmoProj.visible) bodyScreenPos[name] = _atmoSp;
       _emitOverlay(() => {
         ctx2.save();
         ctx2.globalAlpha = bodyFadeA;
@@ -2041,12 +2108,12 @@ function _drawViewportNow(){
           ctx2.beginPath(); ctx2.arc(sp.x,sp.y,4,0,Math.PI*2);
           ctx2.strokeStyle='rgba(180,180,255,0.35)'; ctx2.stroke();
         }
-        const _bSelR = _hideBaryMarker ? Math.max(10, Math.min(_atmoOuterPx, diagPx * 0.45)) : 10;
-        if(selectedBody===name){ ctx2.beginPath(); polygonCircle(ctx2,sp.x,sp.y,_bSelR,64); ctx2.closePath(); ctx2.strokeStyle='rgba(80,180,255,0.75)'; ctx2.lineWidth=1.5; ctx2.setLineDash([3,3]); ctx2.stroke(); ctx2.setLineDash([]); }
-        if(typeof groupSelectMode !== 'undefined' && groupSelectMode && typeof groupSelected !== 'undefined' && groupSelected.has(name)){ ctx2.beginPath(); polygonCircle(ctx2,sp.x,sp.y,_bSelR+1,64); ctx2.closePath(); ctx2.strokeStyle='rgba(255,155,40,0.9)'; ctx2.lineWidth=2; ctx2.setLineDash([3,3]); ctx2.stroke(); ctx2.setLineDash([]); }
+        const _bSelR = _hideBaryMarker ? Math.max(10, Math.min(_projAtmoOuterPx || _atmoOuterPx, diagPx * 0.45)) : 10;
+        if(selectedBody===name){ ctx2.beginPath(); polygonCircle(ctx2,_bDrawSp.x,_bDrawSp.y,_bSelR,64); ctx2.closePath(); ctx2.strokeStyle='rgba(80,180,255,0.75)'; ctx2.lineWidth=1.5; ctx2.setLineDash([3,3]); ctx2.stroke(); ctx2.setLineDash([]); }
+        if(typeof groupSelectMode !== 'undefined' && groupSelectMode && typeof groupSelected !== 'undefined' && groupSelected.has(name)){ ctx2.beginPath(); polygonCircle(ctx2,_bDrawSp.x,_bDrawSp.y,_bSelR+1,64); ctx2.closePath(); ctx2.strokeStyle='rgba(255,155,40,0.9)'; ctx2.lineWidth=2; ctx2.setLineDash([3,3]); ctx2.stroke(); ctx2.setLineDash([]); }
         if(!_hideBaryMarker || labelFadeA > 0.01){
           ctx2.fillStyle='rgba(150,200,240,0.7)'; ctx2.font='9px "JetBrains Mono",monospace'; ctx2.textAlign='center';
-          ctx2.fillText(name, sp.x, sp.y + (_hideBaryMarker ? Math.min(_bSelR, 28) : 18));
+          ctx2.fillText(name, _bDrawSp.x, _bDrawSp.y + (_hideBaryMarker ? Math.min(_bSelR, 28) : 18));
         }
         ctx2.restore();
       });
@@ -2063,7 +2130,7 @@ function _drawViewportNow(){
        b.data.FRONT_CLOUDS_DATA.cloudsTexture !== 'None')
     );
     const glowSuppressFade = hasCloudDisc ? Math.max(0, 1 - (physR_px - 10) / 20) : 1;
-    if((b.preset==='star' || b.preset==='blackhole') && glowSuppressFade > 0){
+    if((b.preset==='star' || b.preset==='blackhole') && glowSuppressFade > 0 && _atmoProj.visible){
       const isBH = b.preset === 'blackhole';
 
       let sr = 255, sg = 255, sb = 255;
@@ -2084,10 +2151,10 @@ function _drawViewportNow(){
         }
         [sr, sg, sb] = drawViewport._glowRGBCache[b.glow];
       }
-      const glowR = Math.min(r * (isBH ? 5 : 4), diagPx * 1.5);
+      const glowR = Math.min(r * (isBH ? 5 : 4) * _atmoProj.persp, diagPx * 1.5);
       if(Number.isFinite(glowR) && glowR > 0){
         _runDepth(0, 0, _atmoGradZ + 0.01, 0, () => {
-          const grd = ctx2.createRadialGradient(sp.x, sp.y, 0, sp.x, sp.y, glowR);
+          const grd = ctx2.createRadialGradient(_atmoSp.x, _atmoSp.y, 0, _atmoSp.x, _atmoSp.y, glowR);
           if(isBH){
             grd.addColorStop(0,    `rgba(0,0,0,1)`);
             grd.addColorStop(0.08, `rgba(${sr},${sg},${sb},0.9)`);
@@ -2106,7 +2173,7 @@ function _drawViewportNow(){
           ctx2.save();
           ctx2.globalAlpha *= glowSuppressFade;
           ctx2.globalCompositeOperation = 'lighter';
-          ctx2.beginPath(); ctx2.arc(sp.x, sp.y, glowR, 0, Math.PI*2);
+          ctx2.beginPath(); ctx2.arc(_atmoSp.x, _atmoSp.y, glowR, 0, Math.PI*2);
           ctx2.fillStyle = grd; ctx2.fill();
           ctx2.restore();
         });
@@ -2122,41 +2189,46 @@ function _drawViewportNow(){
         const startR_m = RD.startRadius || 0;
         const endR_m   = RD.endRadius   || 0;
         if(endR_m > startR_m && startR_m > 0){
-          const ringScale  = physR_px / bodyRadius_m;
-          const inner_px   = Math.max(ringScale * startR_m, physR_px);
-          const outer_px   = ringScale * endR_m;
-          const ringFade   = Math.max(0, Math.min(1, 1 - (inner_px - diagPx) / (2 * diagPx)));
-          if(ringFade > 0.01){
-            const safeOuter  = Math.min(outer_px, diagPx * 4);
-            const safeInner  = Math.min(inner_px, safeOuter * 0.9999);
-            if(Number.isFinite(safeInner) && Number.isFinite(safeOuter) && safeOuter > 0.5 && safeOuter > safeInner){
-              if(!drawViewport._ringStopCache) drawViewport._ringStopCache = {};
-              const ringStopKey = ringTex + '|' + ringFade.toFixed(3);
-              if(!drawViewport._ringStopCache[ringStopKey]){
-                const N = 64;
-                const stops = [];
-                for(let i = 0; i <= N; i++){
-                  const t  = i / N;
-                  const ci = Math.round(t * 63) * 4;
-                  const cr = pxCache[ci], cg = pxCache[ci+1], cb = pxCache[ci+2], ca = pxCache[ci+3];
-                  const alpha = (ca / 255) * ringFade;
-                  stops.push([t, `rgba(${cr},${cg},${cb},${Math.min(1,alpha).toFixed(3)})`]);
+          const _ringZ     = ((typeof RD.positionZ === 'number') ? RD.positionZ : 0) * radiusMult;
+          const _ringProj  = _projectZ(sp, _ringZ, false);
+          if(_ringProj.visible){
+            const ringScale  = (physR_px / bodyRadius_m) * _ringProj.persp;
+            const inner_px   = Math.max(ringScale * startR_m, physR_px * _ringProj.persp);
+            const outer_px   = ringScale * endR_m;
+            const ringFade   = Math.max(0, Math.min(1, 1 - (inner_px - diagPx) / (2 * diagPx)));
+            if(ringFade > 0.01){
+              const safeOuter  = Math.min(outer_px, diagPx * 4);
+              const safeInner  = Math.min(inner_px, safeOuter * 0.9999);
+              if(Number.isFinite(safeInner) && Number.isFinite(safeOuter) && safeOuter > 0.5 && safeOuter > safeInner &&
+                 _ringProj.x + safeOuter > 0 && _ringProj.x - safeOuter < W && _ringProj.y + safeOuter > 0 && _ringProj.y - safeOuter < H){
+                if(!drawViewport._ringStopCache) drawViewport._ringStopCache = {};
+                const ringStopKey = ringTex + '|' + ringFade.toFixed(3);
+                if(!drawViewport._ringStopCache[ringStopKey]){
+                  const N = 64;
+                  const stops = [];
+                  for(let i = 0; i <= N; i++){
+                    const t  = i / N;
+                    const ci = Math.round(t * 63) * 4;
+                    const cr = pxCache[ci], cg = pxCache[ci+1], cb = pxCache[ci+2], ca = pxCache[ci+3];
+                    const alpha = (ca / 255) * ringFade;
+                    stops.push([t, `rgba(${cr},${cg},${cb},${Math.min(1,alpha).toFixed(3)})`]);
+                  }
+                  drawViewport._ringStopCache[ringStopKey] = stops;
                 }
-                drawViewport._ringStopCache[ringStopKey] = stops;
+                const stops = drawViewport._ringStopCache[ringStopKey];
+                const _rCx = _ringProj.x, _rCy = _ringProj.y;
+                _runDepth(0, 0, _ringZ, 4, () => {
+                  const grad = ctx2.createRadialGradient(_rCx, _rCy, safeInner, _rCx, _rCy, safeOuter);
+                  for(const [t, col] of stops) grad.addColorStop(t, col);
+                  ctx2.save();
+                  ctx2.beginPath();
+                  ctx2.arc(_rCx, _rCy, safeOuter, 0, Math.PI*2);
+                  ctx2.arc(_rCx, _rCy, safeInner, 0, Math.PI*2, true);
+                  ctx2.fillStyle = grad;
+                  ctx2.fill();
+                  ctx2.restore();
+                });
               }
-              const stops = drawViewport._ringStopCache[ringStopKey];
-              const _ringZ = ((typeof RD.positionZ === 'number') ? RD.positionZ : 0) * radiusMult;
-              _runDepth(0, 0, _ringZ, 4, () => {
-                const grad = ctx2.createRadialGradient(sp.x, sp.y, safeInner, sp.x, sp.y, safeOuter);
-                for(const [t, col] of stops) grad.addColorStop(t, col);
-                ctx2.save();
-                ctx2.beginPath();
-                ctx2.arc(sp.x, sp.y, safeOuter, 0, Math.PI*2);
-                ctx2.arc(sp.x, sp.y, safeInner, 0, Math.PI*2, true);
-                ctx2.fillStyle = grad;
-                ctx2.fill();
-                ctx2.restore();
-              });
             }
           }
         }
@@ -2165,10 +2237,13 @@ function _drawViewportNow(){
 
     // ── Atmosphere LOD fade computation ──
     const _atmoPhysOuter_m = _R_eff_px + _gradH_m;
-    const _atmoLod = _atmoPhysOuter_m > 0
-      ? Math.min(32, Math.max(2, 2 * Math.log10(Math.max(1, _atmoPhysOuter_m / 1e5))))
-      : 2;
-    const atmoFade = Math.max(0, Math.min(1, (_atmoOuterPx - _atmoLod) / Math.max(_atmoLod, 0.01)));
+    const _atmoLod = _isParallaxGrad
+      ? 0.75
+      : (_atmoPhysOuter_m > 0
+          ? Math.min(32, Math.max(2, 2 * Math.log10(Math.max(1, _atmoPhysOuter_m / 1e5))))
+          : 2);
+    const _atmoSizeForFade = _accurateDepthMode ? _projAtmoOuterPx : _atmoOuterPx;
+    const atmoFade = Math.max(0, Math.min(1, (_atmoSizeForFade - _atmoLod) / Math.max(_atmoLod, 0.01)));
 
     // ── Physical atmosphere overlay (debug) ────────────────────────────────
     if(envFlags.physAtmo && b.data.ATMOSPHERE_PHYSICS_DATA){
@@ -2226,9 +2301,9 @@ function _drawViewportNow(){
     }
 
     // ── Surface base fill — non-terrain bodies only ──
-    if(atmoFade > 0 && !_effectiveHasTerrain && !(_accurateDepthMode && (_gradOnly || _isVfxZero)) &&
+    if(atmoFade > 0 && _atmoProj.visible && !_effectiveHasTerrain && !(_accurateDepthMode && (_gradOnly || _isVfxZero)) &&
        b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT &&
-       physR_px > 0 && sp.x + physR_px > 0 && sp.x - physR_px < W && sp.y + physR_px > 0 && sp.y - physR_px < H){
+       _projPhysR_px > 0 && _atmoSp.x + _projPhysR_px > 0 && _atmoSp.x - _projPhysR_px < W && _atmoSp.y + _projPhysR_px > 0 && _atmoSp.y - _projPhysR_px < H){
       const atmoTex0 = b.data.ATMOSPHERE_VISUALS_DATA.GRADIENT.texture;
       if(atmoTex0 && atmoTex0 !== 'None'){
         let fr0 = 255, fg0 = 255, fb0 = 255;
@@ -2239,13 +2314,13 @@ function _drawViewportNow(){
           ctx2.globalAlpha = atmoFade;
           ctx2.globalCompositeOperation = 'source-over';
           ctx2.fillStyle = `rgb(${fr0},${fg0},${fb0})`;
-          if(_circleCoversVP(sp, physR_px, W, H, diagPx)){
+          if(_circleCoversVP(_atmoSp, _projPhysR_px, W, H, diagPx)){
             ctx2.fillRect(0, 0, W, H);
-          } else if(physR_px > diagPx * 4){
-            _clipCircleFast(ctx2, sp, physR_px, W, H, diagPx);
+          } else if(_projPhysR_px > diagPx * 4){
+            _clipCircleFast(ctx2, _atmoSp, _projPhysR_px, W, H, diagPx);
             ctx2.fillRect(0, 0, W, H);
           } else {
-            ctx2.beginPath(); ctx2.arc(sp.x, sp.y, physR_px, 0, Math.PI*2);
+            ctx2.beginPath(); ctx2.arc(_atmoSp.x, _atmoSp.y, _projPhysR_px, 0, Math.PI*2);
             ctx2.fill();
           }
           ctx2.restore();
@@ -2253,7 +2328,7 @@ function _drawViewportNow(){
       }
     }
 
-    if(envFlags.atmo && !envFlags.heightmaps && atmoFade > 0 && (b.data.ATMOSPHERE_PHYSICS_DATA || _gradOnly) && b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT){
+    if(envFlags.atmo && (!envFlags.heightmaps || _isParallaxGrad) && _atmoProj.visible && atmoFade > 0 && (b.data.ATMOSPHERE_PHYSICS_DATA || _gradOnly || _isParallaxGrad) && b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT){
       const APD = b.data.ATMOSPHERE_PHYSICS_DATA || {};
       const GRD = b.data.ATMOSPHERE_VISUALS_DATA.GRADIENT;
       const atmosH_m = (APD.height || 0) * getAtmoDifficultyMult(b.data);
@@ -2261,18 +2336,19 @@ function _drawViewportNow(){
       const atmoTex  = GRD.texture;
       const _gradZ   = _atmoGradZ;
 
-      if((atmosH_m > 0 || _gradOnly) && atmoTex && atmoTex !== 'None'){
+      if((atmosH_m > 0 || _gradOnly || _isParallaxGrad) && atmoTex && atmoTex !== 'None'){
         const srcImg = textureCache[atmoTex];
         if(srcImg && srcImg.complete && srcImg.naturalWidth > 0){
           const R_eff_px_atmo = Math.max(1e-6, bodyRadius_m * radiusMult);
-          const outer_r_px = _isVfxZero
+          const raw_outer_r_px = _isVfxZero
             ? (gradH_m * scale * vpZ)
             : (physR_px * (R_eff_px_atmo + gradH_m) / R_eff_px_atmo);
+          const outer_r_px = raw_outer_r_px * _atmoProj.persp;
           if(Number.isFinite(outer_r_px) && outer_r_px > 0.5 &&
-             sp.x + outer_r_px > 0 && sp.x - outer_r_px < W && sp.y + outer_r_px > 0 && sp.y - outer_r_px < H){
-            const hasTerrain = _effectiveHasTerrain;
+             _atmoSp.x + outer_r_px > 0 && _atmoSp.x - outer_r_px < W && _atmoSp.y + outer_r_px > 0 && _atmoSp.y - outer_r_px < H){
+            const hasTerrain = _effectiveHasTerrain && !_isParallaxGrad;
             const drawR = outer_r_px;
-            const innerFrac = _isVfxZero ? 0 : (physR_px / drawR);
+            const innerFrac = (_isVfxZero || _isParallaxGrad) ? 0 : (_projPhysR_px / drawR);
             if(hasTerrain && innerFrac >= 1.0){
               // Planet disc fills atmosphere — nothing to draw
             } else {
@@ -2306,14 +2382,14 @@ function _drawViewportNow(){
                     ctx2.globalAlpha *= atmoFade;
                     ctx2.globalCompositeOperation = 'lighter';
                     ctx2.fillStyle = `rgba(${inner_r},${inner_g},${inner_b},${(inner_a/255).toFixed(3)})`;
-                    if(_circleCoversVP(sp, drawR, W, H, diagPx)){
+                    if(_circleCoversVP(_atmoSp, drawR, W, H, diagPx)){
                       ctx2.fillRect(0, 0, W, H);
                     } else if(drawR > diagPx * 4){
-                      _clipCircleFast(ctx2, sp, drawR, W, H, diagPx);
+                      _clipCircleFast(ctx2, _atmoSp, drawR, W, H, diagPx);
                       ctx2.fillRect(0, 0, W, H);
                     } else {
                       ctx2.beginPath();
-                      ctx2.arc(sp.x, sp.y, drawR, 0, Math.PI*2);
+                      ctx2.arc(_atmoSp.x, _atmoSp.y, drawR, 0, Math.PI*2);
                       ctx2.fill();
                     }
                     ctx2.restore();
@@ -2323,7 +2399,7 @@ function _drawViewportNow(){
                 const innerFracClamped = Math.min(0.999, innerFrac);
                 const innerFracQ = (Math.round(innerFracClamped / 0.025) * 0.025).toFixed(3);
                 const atmoBandFrac = 1 - innerFracClamped;
-                const targetSZ = (atmoBandFrac < 0.15 || physR_px > 120 || outer_r_px > 120) ? 1024 : 512;
+                const targetSZ = (atmoBandFrac < 0.15 || _projPhysR_px > 120 || outer_r_px > 120) ? 1024 : 512;
                 const SZ = _zoomSettled ? targetSZ : Math.min(512, targetSZ);
 
                 if(!drawViewport._atmoPolarCache) drawViewport._atmoPolarCache = {};
@@ -2368,12 +2444,12 @@ function _drawViewportNow(){
                 _runDepth(0, 0, _gradZ, 2, () => {
                   ctx2.save();
                   ctx2.globalAlpha *= atmoFade;
-                  ctx2.globalCompositeOperation = hasTerrain ? 'source-over' : 'lighter';
-                  _clipCircleFast(ctx2, sp, drawR, W, H, diagPx);
+                  ctx2.globalCompositeOperation = (hasTerrain || _isParallaxGrad) ? 'source-over' : 'lighter';
+                  _clipCircleFast(ctx2, _atmoSp, drawR, W, H, diagPx);
 
                   const pSZ = polarCanvas.width;
                   const fullD = drawR * 2;
-                  const discL = sp.x - drawR, discT = sp.y - drawR;
+                  const discL = _atmoSp.x - drawR, discT = _atmoSp.y - drawR;
                   const dstX = Math.max(0, discL);
                   const dstY = Math.max(0, discT);
                   const dstR = Math.min(W, discL + fullD);
@@ -2534,6 +2610,15 @@ function _drawViewportNow(){
       const mc_disc = b.data.BASE_DATA?.mapColor;
       const _terrainDrawn = envFlags.heightmaps && _effectiveHasTerrain && physR_px > terrainDrawThreshold && LOD > 0 &&
         drawTerrainBody(ctx2, b, name, sp, Math.max(r, physR_px), bodyRadius_m * radiusMult, mc_disc, terrN, _arcInfo, texImg);
+
+      // Surface rocks — SFS DynamicTerrain.GenerateRocks, active only when LAND (heightmaps) + rocks toggle are ON
+      if(_terrainDrawn && envFlags.rocks && b.data.TERRAIN_DATA?.rocks && typeof drawSurfaceRocks === 'function'){
+        const _rockR_m = bodyRadius_m * radiusMult;
+        const _rockSamples = _getTerrainSamples(name, b, _rockR_m, terrN, _arcInfo);
+        if(_rockSamples && _rockSamples.heights){
+          drawSurfaceRocks(ctx2, b, name, sp, Math.max(r, physR_px), _rockR_m, W, H, _rockSamples, _settled);
+        }
+      }
 
       if(!_terrainDrawn){
         if(envFlags.heightmaps && _effectiveHasTerrain && physR_px > terrainDrawThreshold){
@@ -3110,7 +3195,7 @@ function _drawViewportNow(){
     }
 
     // ── Cloud texture band — SFS Atmosphere.cs renders CLOUDS + GRADIENT on SortingLayer "Back" at GRADIENT.positionZ ──
-    if(envFlags.clouds && !envFlags.heightmaps){
+    if(envFlags.clouds && !envFlags.heightmaps && _atmoProj.visible){
       const CLD = b.data.ATMOSPHERE_VISUALS_DATA?.CLOUDS;
       if(CLD && CLD.texture && CLD.texture !== 'None'){
         const srcImg = textureCache[CLD.texture];
@@ -3123,24 +3208,16 @@ function _drawViewportNow(){
           const widthM    = Math.max(1, (CLD.width || 1)) * atmoMult; // ScalePlanetData: width *= atmoMult
 
           if(rawAlpha > 0.005){
-            // Match Planet.cs exactly:
-            //   _CloudStartY = (R + startH + gradH) / gradH - 1  (line 427)
-            //   _CloudSizeY  = (R + gradH) / cloudH              (line 428)
-            //   _CloudSizeX  = ceil((R + startH) * 2π / width)   (line 429)
-            // Cloud mesh covers the full gradient disc (planet surface → R+gradH).
-            // UV v=0 is disc outer edge, increasing inward. _CloudStartY offsets
-            // where texture starts; _CloudSizeY tiles it radially.
             const R_eff_px    = bodyRadius_m * radiusMult;
             const gradH_cld   = _gradH_m;
             const atmoOuter_m = R_eff_px + gradH_cld;
-            const atmoDisk_px = physR_px * atmoOuter_m / R_eff_px;
-            // Cloud disc spans full gradient disc: planet surface → atmo outer
-            const inner_px    = physR_px;
+            const atmoDisk_px = (physR_px * atmoOuter_m / R_eff_px) * _atmoProj.persp;
+            const inner_px    = physR_px * _atmoProj.persp;
             const outer_px    = atmoDisk_px;
 
             const cldThr = 2;
             if(Number.isFinite(atmoDisk_px) && atmoDisk_px >= cldThr &&
-               sp.x + outer_px > 0 && sp.x - outer_px < W && sp.y + outer_px > 0 && sp.y - outer_px < H){
+               _atmoSp.x + outer_px > 0 && _atmoSp.x - outer_px < W && _atmoSp.y + outer_px > 0 && _atmoSp.y - outer_px < H){
               const cldFade = Math.max(0, Math.min(1, (atmoDisk_px - cldThr) / Math.max(cldThr, 0.01)));
               if(cldFade > 0){
                 const baseAlpha = Math.min(rawAlpha, 1) * cldFade;
@@ -3149,7 +3226,7 @@ function _drawViewportNow(){
                 const cloudStartY_val = (R_eff_px + startH_m + gradH_cld) / gradH_cld - 1;
 
                 if(!drawViewport._cldDbg) drawViewport._cldDbg = {};
-                if(!drawViewport._cldDbg[name]){ drawViewport._cldDbg[name]=true; console.log(`[CLD] ${name}: R=${R_eff_px}, startH=${startH_m}, cloudH=${cloudH_m}, gradH=${gradH_cld}, numTiles=${numTiles}, cloudSizeY=${cloudSizeY.toFixed(3)}, cloudStartY=${cloudStartY_val.toFixed(3)} | PIXELS: physR_px=${physR_px.toFixed(2)}, atmoDisk_px=${atmoDisk_px.toFixed(2)}, outer/inner ratio=${(atmoDisk_px/physR_px).toFixed(4)} (theoretical (R+gradH)/R=${(atmoOuter_m/R_eff_px).toFixed(4)})`); }
+                if(!drawViewport._cldDbg[name]){ drawViewport._cldDbg[name]=true; console.log(`[CLD] ${name}: R=${R_eff_px}, startH=${startH_m}, cloudH=${cloudH_m}, gradH=${gradH_cld}, numTiles=${numTiles}, cloudSizeY=${cloudSizeY.toFixed(3)}, cloudStartY=${cloudStartY_val.toFixed(3)} | PIXELS: physR_px=${physR_px.toFixed(2)}, atmoDisk_px=${atmoDisk_px.toFixed(2)}, outer/inner ratio=${(atmoDisk_px/Math.max(1e-6,inner_px)).toFixed(4)} (theoretical (R+gradH)/R=${(atmoOuter_m/R_eff_px).toFixed(4)})`); }
 
                 const targetCldSZ = _surfaceSZ();
                 const cldSZ = _zoomSettled ? targetCldSZ : Math.min(512, targetCldSZ);
@@ -3193,7 +3270,7 @@ function _drawViewportNow(){
                   const od = wctx.createImageData(SZ, SZ);
                   const out = od.data;
                   const outerN = SZ / 2;
-                  const innerN = outerN * (physR_px / atmoDisk_px);
+                  const innerN = outerN * (inner_px / atmoDisk_px);
                   const edgeFade = 1.5;
                   const _lut = _getPolarLUT(SZ), _lutRad = _lut.rad, _lutU = _lut.uu;
                   const dbg = window._cldDebug;
@@ -3258,7 +3335,7 @@ function _drawViewportNow(){
 
                 // Viewport-crop the cloud disc blit so close-up views only rasterize visible pixels
                 const fullD = outer_px * 2;
-                const discL = sp.x - outer_px, discT = sp.y - outer_px;
+                const discL = _atmoSp.x - outer_px, discT = _atmoSp.y - outer_px;
                 const dstX = Math.max(0, discL), dstY = Math.max(0, discT);
                 const dstW = Math.min(W, discL + fullD) - dstX;
                 const dstH = Math.min(H, discT + fullD) - dstY;
@@ -3362,16 +3439,25 @@ function _drawViewportNow(){
         }
         const fcCutClamped = Math.max(0, Math.min(1, fcCutout));
         const fcAtmoMult  = getAtmoDifficultyMult(b.data);
+        const _fcZDepth   = ((typeof FCD.positionZ === 'number') ? FCD.positionZ : -5000) * fcAtmoMult;
+        const _fcProj     = _projectZ(sp, _fcZDepth, false);
         const R_eff_px_fc = bodyRadius_m * radiusMult;
         const fcHeight_m  = Math.max(-R_eff_px_fc * 0.99, (FCD.height || 0) * fcAtmoMult);
-        const fcR_px      = (R_eff_px_fc + fcHeight_m) * scale * vpZ;
+        const rawFcR_px   = (R_eff_px_fc + fcHeight_m) * scale * vpZ;
+        const fcR_px      = _fcProj.visible ? (rawFcR_px * _fcProj.persp) : 0;
+        const _fcSp       = { x: _fcProj.x, y: _fcProj.y };
         const fcPhysOuter_m = R_eff_px_fc + fcHeight_m;
         const fcLod = fcPhysOuter_m > 0
           ? Math.min(32, Math.max(2, 2 * Math.log10(Math.max(1, fcPhysOuter_m / 1e5))))
           : 2;
-        const fcAlpha = Math.max(0, Math.min(1, (fcR_px - fcLod) / Math.max(fcLod, 0.01)));
-        if(fcAlpha > 0.01 && Number.isFinite(fcR_px) && fcR_px > 0 &&
-           sp.x + fcR_px > 0 && sp.x - fcR_px < W && sp.y + fcR_px > 0 && sp.y - fcR_px < H){
+        let fcAlpha = Math.max(0, Math.min(1, (fcR_px - fcLod) / Math.max(fcLod, 0.01)));
+        // WorldEnvironment.cs UpdateFog: smooth fade as camera approaches |positionZ|
+        if(_accurateDepthMode && _fcZDepth < 0){
+          const _fcAbsZ = Math.abs(_fcZDepth) + 1;
+          fcAlpha *= Math.max(0, Math.min(1, (_camDist_m - _fcAbsZ) / Math.max(1, _fcAbsZ * 0.5)));
+        }
+        if(_fcProj.visible && fcAlpha > 0.01 && Number.isFinite(fcR_px) && fcR_px > 0 &&
+           _fcSp.x + fcR_px > 0 && _fcSp.x - fcR_px < W && _fcSp.y + fcR_px > 0 && _fcSp.y - fcR_px < H){
           const fcFadeZoneSpecified = FCD.fadeZoneHeight != null;
           const fcFadeZone_m = (FCD.fadeZoneHeight || 0) * fcAtmoMult;
           const fadeDenom = Math.max(1e-6, bodyRadius_m + fcHeight_m);
@@ -3474,19 +3560,18 @@ function _drawViewportNow(){
           const _fcEntry = {
             z: (typeof FCD.positionZ === 'number') ? FCD.positionZ : 0,
             scratch: fcCompCanvas,
-            x: sp.x - fcR_px,
-            y: sp.y - fcR_px,
+            x: _fcSp.x - fcR_px,
+            y: _fcSp.y - fcR_px,
             size: fcR_px * 2,
             alpha: fcAlpha,
             _dbgName: name,
-            _dbgSpX: sp.x, _dbgSpY: sp.y,
+            _dbgSpX: _fcSp.x, _dbgSpY: _fcSp.y,
             _dbgFcR_px: fcR_px, _dbgScr: scr,
             _dbgFadeOuterR: fadeOuterR, _dbgFadeZoneSc: fadeZoneQ,
             _dbgAaMargin: AA_MARGIN, _dbgFcTexSZ: fcTexSZ
           };
           if(FC_DEBUG) _fcDebugItems.push(_fcEntry);
           if(_depthQueue){
-            const _fcZDepth = ((typeof FCD.positionZ === 'number') ? FCD.positionZ : -5000) * fcAtmoMult;
             _runDepth(1, 200, _fcZDepth, 0, () => {
               const dstX = Math.max(0, _fcEntry.x);
               const dstY = Math.max(0, _fcEntry.y);
@@ -3556,16 +3641,20 @@ function _drawViewportNow(){
     }
 
     // ── Selection ring + Group-select ring (visible-arc tessellated at close zoom) ──
+    const _useParallaxOverlay = _accurateDepthMode && _isParallaxGrad && (_gradOnly || _isVfxZero) && _atmoProj.visible;
+    const _ovSp = _useParallaxOverlay ? _atmoSp : sp;
     const _hasSelRing = selectedBody === name;
     const _hasGrpRing = typeof groupSelectMode !== 'undefined' && groupSelectMode &&
                         typeof groupSelected !== 'undefined' && groupSelected.has(name);
     if(_hasSelRing || _hasGrpRing){
-      const _ringHBounds = (envFlags.heightmaps && _effectiveHasTerrain && physR_px > terrainDrawThreshold)
+      const _ringHBounds = (!_useParallaxOverlay && envFlags.heightmaps && _effectiveHasTerrain && physR_px > terrainDrawThreshold)
         ? _getTerrainHeightBounds(name, b, _terrRadius_m)
         : null;
-      const _ringRefR = (_accurateDepthMode && (_gradOnly || _isVfxZero) && _atmoOuterPx > r)
-        ? Math.min(_atmoOuterPx, diagPx * 0.45)
-        : r;
+      const _ringRefR = _useParallaxOverlay
+        ? Math.min(_projAtmoOuterPx, diagPx * 0.45)
+        : ((_accurateDepthMode && (_gradOnly || _isVfxZero) && _atmoOuterPx > r)
+            ? Math.min(_atmoOuterPx, diagPx * 0.45)
+            : r);
       const _strokeRing = (gap, color, width) => {
         const minR = _ringHBounds
           ? Math.max(1, physR_px * (1 + _ringHBounds.minH / _terrRadius_m) + gap)
@@ -3574,7 +3663,7 @@ function _drawViewportNow(){
           ? Math.max(minR, physR_px * (1 + _ringHBounds.maxH / _terrRadius_m) + gap)
           : (_ringRefR + gap);
         if(maxR > diagPx * 0.5){
-          const toVX = W * 0.5 - sp.x, toVY = H * 0.5 - sp.y;
+          const toVX = W * 0.5 - _ovSp.x, toVY = H * 0.5 - _ovSp.y;
           const distC = Math.hypot(toVX, toVY);
           const halfDiag = diagPx * 0.55;
           if(distC + halfDiag < minR || distC - halfDiag > maxR) return;
@@ -3586,9 +3675,9 @@ function _drawViewportNow(){
           ctx2.beginPath();
           for(let _si = 0; _si <= ringSteps; _si++){
             const rad = startA + (_si / ringSteps) * spanA;
-            const rPx = _surfaceRpx(rad) + gap;
-            const px = sp.x + rPx * Math.cos(rad);
-            const py = sp.y - rPx * Math.sin(rad);
+            const rPx = (_useParallaxOverlay ? _ringRefR : _surfaceRpx(rad)) + gap;
+            const px = _ovSp.x + rPx * Math.cos(rad);
+            const py = _ovSp.y - rPx * Math.sin(rad);
             _si === 0 ? ctx2.moveTo(px, py) : ctx2.lineTo(px, py);
           }
           if(halfAngle >= Math.PI - 1e-4) ctx2.closePath();
@@ -3597,9 +3686,9 @@ function _drawViewportNow(){
           ctx2.beginPath();
           for(let _si = 0; _si <= ringSteps; _si++){
             const rad = (_si / ringSteps) * Math.PI * 2;
-            const rPx = _surfaceRpx(rad) + gap;
-            const px = sp.x + rPx * Math.cos(rad);
-            const py = sp.y - rPx * Math.sin(rad);
+            const rPx = (_useParallaxOverlay ? _ringRefR : _surfaceRpx(rad)) + gap;
+            const px = _ovSp.x + rPx * Math.cos(rad);
+            const py = _ovSp.y - rPx * Math.sin(rad);
             _si === 0 ? ctx2.moveTo(px, py) : ctx2.lineTo(px, py);
           }
           ctx2.closePath();
@@ -3607,10 +3696,11 @@ function _drawViewportNow(){
         ctx2.strokeStyle = color; ctx2.lineWidth = width;
         ctx2.setLineDash([4,4]); ctx2.stroke(); ctx2.setLineDash([]);
       };
+      const _selColor = (typeof window.uiHueAccentRGBA === 'function') ? window.uiHueAccentRGBA(0.8) : 'rgba(80,180,255,0.75)';
       _emitOverlay(() => {
         ctx2.save();
         ctx2.globalAlpha = bodyFadeA;
-        if(_hasSelRing) _strokeRing(6, 'rgba(80,180,255,0.75)', 1.5);
+        if(_hasSelRing) _strokeRing(6, _selColor, 1.5);
         if(_hasGrpRing) _strokeRing(_hasSelRing ? 10 : 6, 'rgba(255,155,40,0.9)', 2);
         ctx2.restore();
       });
@@ -3623,22 +3713,24 @@ function _drawViewportNow(){
     // ── Label — fades out earlier than the body ──
     let _labelOk = true;
     if(_fastMode && selectedBody !== name){
-      const _gk2 = Math.floor(sp.x / _LABEL_CELL_W) * 100003 + Math.floor(sp.y / _LABEL_CELL_H);
+      const _gk2 = Math.floor(_ovSp.x / _LABEL_CELL_W) * 100003 + Math.floor(_ovSp.y / _LABEL_CELL_H);
       if(_labelGrid.has(_gk2)) _labelOk = false; else _labelGrid.add(_gk2);
     }
     if(labelFadeA > 0.01 && _labelOk){
+      const _lblSelCol = (typeof window.uiHueAccentRGBA === 'function') ? window.uiHueAccentRGBA(0.98, 78) : 'rgba(180,230,255,0.98)';
+      const _lblCol    = (typeof window.uiHueAccentRGBA === 'function') ? window.uiHueAccentRGBA(0.85, 74) : 'rgba(160,210,255,0.85)';
       _emitOverlay(() => {
         const fontSize = Math.round(9 * iconScale);
         ctx2.globalAlpha = labelFadeA;
         ctx2.font = `${fontSize}px "JetBrains Mono",monospace`;
         ctx2.textAlign = 'center';
         const displayName = (selectedBody===name && drawViewport._pendingName) ? drawViewport._pendingName : name;
-        const bottomRpx = _surfaceRpx(Math.PI * 1.5);
-        const labelY = sp.y + bottomRpx + fontSize + 2;
+        const bottomRpx = _useParallaxOverlay ? Math.min(_projAtmoOuterPx, diagPx * 0.45) : _surfaceRpx(Math.PI * 1.5);
+        const labelY = _ovSp.y + bottomRpx + fontSize + 2;
         ctx2.fillStyle = 'rgba(0,0,0,0.65)';
-        ctx2.fillText(displayName, sp.x+1, labelY + 1);
-        ctx2.fillStyle = selectedBody===name ? 'rgba(180,230,255,0.98)' : 'rgba(160,210,255,0.85)';
-        ctx2.fillText(displayName, sp.x, labelY);
+        ctx2.fillText(displayName, _ovSp.x+1, labelY + 1);
+        ctx2.fillStyle = selectedBody===name ? _lblSelCol : _lblCol;
+        ctx2.fillText(displayName, _ovSp.x, labelY);
         ctx2.globalAlpha = 1;
       });
     }
@@ -4078,6 +4170,11 @@ function _drawViewportNow(){
   // ── Image overlays — drawn on top of everything ──
   if(typeof imgDrawOverlays === 'function'){
     imgDrawOverlays(ctx2, vpZ, vpOffX, vpOffY, vp.width, vp.height);
+  }
+
+  // ── Multiplayer presence overlay (peer lock halos + live world cursors) ──
+  if(typeof CollabSync !== 'undefined' && typeof CollabSync.drawViewportPresence === 'function'){
+    CollabSync.drawViewportPresence(ctx2, vp.width, vp.height);
   }
 }
 

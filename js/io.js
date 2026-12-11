@@ -879,6 +879,7 @@ async function loadZipFile(file){
           else if(hasAtmo && r > 1000000)            pid = 'gasgiant';
           else if(hasAtmo && bodyData.ATMOSPHERE_PHYSICS_DATA.density <= 0.001) pid = 'marslike';
           else if(!hasAtmo && r < 200000)            pid = 'mercurylike';
+          if(typeof applyVanillaDefaultTag === 'function') applyVanillaDefaultTag(name, bodyData);
           const _meta = inferPresetMeta(name, bodyData);
           bodies[name] = { data: bodyData, preset: _meta.id, isCenter: false, _lacksOrbit: lacksOrbit, color: _meta.color, glow: _meta.glow, icon: _meta.icon };
           planetCount++;

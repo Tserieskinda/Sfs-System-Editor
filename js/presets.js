@@ -212,6 +212,60 @@ function inferPresetMeta(name, data){
 const systemPresets = {};
 let   systemPresetsName = ''; // display name of the loaded system
 
+// ── Default tags for all vanilla SFS solar system bodies ─────────────────────
+const VANILLA_BODY_TAGS = {
+  'Sun':                 'Star, G-type, Real',
+  'Mercury':             'Planet, Desert, Hot, cratered, barren rock, Real',
+  'Venus':               'Planet, Hot, volcanic, Real',
+  'Earth':               'Planet, Earth-like, Habitable, Ocean, ocean (surface), Real',
+  'Moon':                'Moon, barren rock, cratered, Tidally Locked, Real',
+  'Mars':                'Planet, Desert, Cold, Real',
+  'Phobos':              'Moon, Asteroid, cratered, barren rock, Real',
+  'Deimos':              'Moon, Asteroid, cratered, barren rock, Real',
+  'Ceres':               'Dwarf Planet, Asteroid, cratered, barren rock, Real',
+  'Jupiter':             'Planet, Gas Giant, Ringed, Real',
+  'Io':                  'Moon, volcanic, Lava, Tidally Locked, Real',
+  'Europa':              'Moon, Icy, ocean (subsurface), smooth, Tidally Locked, Real',
+  'Ganymede':            'Moon, Icy, ocean (subsurface), cratered, Tidally Locked, Real',
+  'Callisto':            'Moon, Icy, cratered, ocean (subsurface), Tidally Locked, Real',
+  'Thebe':               'Moon, Asteroid, cratered, Real',
+  'Saturn':              'Planet, Gas Giant, Ringed, Real',
+  'Pan':                 'Moon, Asteroid, Icy, Real',
+  'Mimas':               'Moon, Icy, cratered, Tidally Locked, Real',
+  'Enceladus':           'Moon, Icy, cryo volcanic, ocean (subsurface), Tidally Locked, Real',
+  'Tethys':              'Moon, Icy, cratered, Tidally Locked, Real',
+  'Dione':               'Moon, Icy, cratered, Tidally Locked, Real',
+  'Rhea':                'Moon, Icy, cratered, Tidally Locked, Real',
+  'Titan':               'Moon, Icy, Cold, ocean (surface), Tidally Locked, Real',
+  'Iapetus':             'Moon, Icy, cratered, Tidally Locked, Real',
+  'Uranus':              'Planet, Ice Giant, Ringed, Cold, Real',
+  'Miranda':             'Moon, Icy, cratered, Tidally Locked, Real',
+  'Ariel':               'Moon, Icy, cryo volcanic, Tidally Locked, Real',
+  'Umbriel':             'Moon, Icy, cratered, Tidally Locked, Real',
+  'Titania':             'Moon, Icy, cratered, Tidally Locked, Real',
+  'Oberon':              'Moon, Icy, cratered, Tidally Locked, Real',
+  'Puck':                'Moon, Icy, cratered, Real',
+  'Neptune':             'Planet, Ice Giant, Ringed, Cold, Real',
+  'Naiad':               'Moon, Icy, Asteroid, Real',
+  'Proteus':             'Moon, Icy, cratered, Real',
+  'Triton':              'Moon, Icy, cryo volcanic, Cold, Tidally Locked, Real',
+  'Pluto':               'Dwarf Planet, Icy, Cold, cryo volcanic, Tidally Locked, Real',
+  'Charon':              'Moon, Dwarf Planet, Icy, Cold, Tidally Locked, Real',
+  'Nix':                 'Moon, Icy, Asteroid, Real',
+  'Hydra':               'Moon, Icy, Asteroid, Real',
+  'Near_Earth_Asteroid': 'Asteroid, barren rock, cratered, Real',
+  'Captured Asteroid':   'Asteroid, barren rock, cratered, Real',
+  'Captured_Asteroid':   'Asteroid, barren rock, cratered, Real',
+};
+
+function applyVanillaDefaultTag(name, bodyData){
+  if(!bodyData || typeof bodyData !== 'object') return bodyData;
+  if(bodyData.editor && String(bodyData.editor).trim()) return bodyData;
+  const tag = VANILLA_BODY_TAGS[name];
+  if(tag) bodyData.editor = tag;
+  return bodyData;
+}
+
 // Build a flat list of all presets for use throughout the system.
 // If dynamicPresets have been loaded from a zip, those take priority over
 // the baked-in FILE_PRESETS (dynamic entries can add new ones or override existing).
@@ -231,8 +285,10 @@ function buildAllPresets(){
     : FILE_PRESETS.custom;
 
   Object.entries(vanillaSrc).forEach(([name, data]) => {
-    const meta = inferPresetMeta(name, data);
-    list.push({ key:name, name, category:'vanilla', data:JSON.parse(JSON.stringify(data)), ...meta });
+    const cloned = JSON.parse(JSON.stringify(data));
+    applyVanillaDefaultTag(name, cloned);
+    const meta = inferPresetMeta(name, cloned);
+    list.push({ key:name, name, category:'vanilla', data:cloned, ...meta });
   });
   Object.entries(customSrc).forEach(([name, data]) => {
     const meta = inferPresetMeta(name, data);

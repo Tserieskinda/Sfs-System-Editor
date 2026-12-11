@@ -84,6 +84,7 @@ function _asDeleteAll(db) {
 // ── Write ──────────────────────────────────────────────────────────────────
 async function autosaveWrite() {
   if (_asSaving) return;
+  if (typeof flushSidebarEdits === 'function') flushSidebarEdits();
   if (typeof bodies === 'undefined') return;
   const bodyCount = Object.keys(bodies).length;
   if (bodyCount === 0) return;

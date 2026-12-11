@@ -17,43 +17,163 @@ const PG = {
     star_blue_giant:  { label:'Blue Giant',         icon:'<svg class="icon"><use href="#icon-gem"></use></svg>', enabled:false, weight:0,  color:'#6090ff', eccMax:0.05, soiScale:1.0, isStar:true, presetName:'Blue Giant' },
     star_white_dwarf: { label:'White Dwarf',        icon:'<svg class="icon"><use href="#icon-circle"></use></svg>', enabled:false, weight:0,  color:'#e8e8ff', eccMax:0.05, soiScale:1.0, isStar:true, presetName:'White Dwarf' },
     // Regular bodies
-    planet:      { label:'Planets',      icon:'<svg class="icon"><use href="#icon-globe"></use></svg>', enabled:true,  weight:55, color:'#4488ff', eccMax:0.15, soiScale:1.0 },
-    moon:        { label:'Moons',        icon:'<svg class="icon"><use href="#icon-moon"></use></svg>', enabled:true,  weight:18, color:'#aaaaaa', eccMax:0.05, soiScale:1.0 },
-    asteroid:    { label:'Asteroids',    icon:'<svg class="icon"><use href="#icon-flame"></use></svg>', enabled:false, weight:0,  color:'#886644', eccMax:0.55, soiScale:0.3 },
+    planet:      { label:'Rocky Planets', icon:'<svg class="icon"><use href="#icon-globe"></use></svg>', enabled:true,  weight:45, color:'#4488ff', eccMax:0.12, soiScale:1.0 },
+    gasgiant:    { label:'Gas / Ice Giants', icon:'<svg class="icon"><use href="#icon-disc"></use></svg>', enabled:true, weight:28, color:'#e0b068', eccMax:0.08, soiScale:1.25 },
+    dwarf_planet:{ label:'Dwarf Planets', icon:'<svg class="icon"><use href="#icon-circle-dot"></use></svg>', enabled:true, weight:12, color:'#9bb4c8', eccMax:0.28, soiScale:0.7 },
+    moon:        { label:'Moons',        icon:'<svg class="icon"><use href="#icon-moon"></use></svg>', enabled:true,  weight:15, color:'#aaaaaa', eccMax:0.05, soiScale:1.0 },
+    asteroid:    { label:'Asteroids',    icon:'<svg class="icon"><use href="#icon-flame"></use></svg>', enabled:false, weight:8,  color:'#886644', eccMax:0.45, soiScale:0.3 },
     brown_dwarf: { label:'Brown Dwarfs', icon:'<svg class="icon"><use href="#icon-circle-dot"></use></svg>', enabled:false, weight:0,  color:'#cc6622', eccMax:0.10, soiScale:1.0 },
     blackhole:   { label:'Black Holes',  icon:'<svg class="icon"><use href="#icon-circle"></use></svg>', enabled:false, weight:0,  color:'#8800ff', eccMax:0.05, soiScale:2.0 },
   },
   modes: {
-    asteroid_cluster: { label:'Asteroid Cluster', enabled:false, weight:0 },
-    star_cluster:     { label:'Star Cluster',     enabled:false, weight:0 },
+    asteroid_cluster: { label:'Asteroid Belt', enabled:true,  weight:12 },
+    star_cluster:     { label:'Binary / Multi-Star', enabled:false, weight:0 },
   },
   tune: {
-    bodyCount:    { min:1,    max:9999, val:6,    step:1,    label:'Body Count' },
-    orbitMin:     { min:0,    max:9999, val:0.3,  step:0.1,  label:'Min Orbit (AU)' },
-    orbitMax:     { min:0.1,  max:9999, val:15,   step:1,    label:'Max Orbit (AU)' },
+    bodyCount:    { min:1,    max:9999, val:9,    step:1,    label:'Body Count' },
+    orbitMin:     { min:0.02, max:9999, val:0.35, step:0.05, label:'Min Orbit (AU)' },
+    orbitMax:     { min:0.1,  max:9999, val:28,   step:1,    label:'Max Orbit (AU)' },
     radiusScale:  { min:0.01, max:9999, val:1.0,  step:0.1,  label:'Radius Scale' },
-    eccentricity: { min:0,    max:0.99, val:0.9,  step:0.01, label:'Ecc Ceiling (all types)' },
+    eccentricity: { min:0,    max:0.99, val:0.35, step:0.01, label:'Ecc Ceiling (all types)' },
   },
   misc: {
+    logSpacing:            true,
+    zoneRealistic:         true,
     addMoons:              true,
     addRings:              true,
     addAtmospheres:        true,
-    randomizeTextures:     false,
-    randomizeAtmoTextures: false,
+    addSurfaceRocks:       true,
+    autoTagBodies:         true,
+    randomizeTextures:     true,
+    randomizeAtmoTextures: true,
+    moonRichness:          1.0,
+    ringChance:            0.45,
   },
+  activeArchetype: 'solar_analog',
   preview: { bodies:[], center:null },
   canvas:  { pan:{x:0,y:0}, zoom:1, drag:false, lastP:null, hovered:null, selected:null },
 };
 
-// ── Seed lock ─────────────────────────────────────────────────
-// When locked, pgGenerate() replays the same seeded sequence so
-// the body layout is identical — only the post-generation settings
-// (SOI multipliers, radius scale, etc.) are recalculated fresh.
-let _pgSeedLocked = false;
-let _pgSavedSeed  = null;   // array of random values consumed during last gen
+// ── System Archetypes ─────────────────────────────────────────
+const PG_ARCHETYPES = [
+  {
+    id: 'solar_analog', label: 'Solar Analog', desc: 'G-star · inner rocky · outer giants',
+    star: 'star_G', bodyCount: 9, orbitMin: 0.35, orbitMax: 28, ecc: 0.25,
+    types: { planet: [true,45], gasgiant: [true,30], dwarf_planet: [true,12], moon: [true,12], asteroid: [false,0], brown_dwarf: [false,0], blackhole: [false,0] },
+    modes: { asteroid_cluster: [true,12], star_cluster: [false,0] },
+    misc:  { logSpacing: true, zoneRealistic: true, addMoons: true, addRings: true, addAtmospheres: true, moonRichness: 1.0, ringChance: 0.45 },
+  },
+  {
+    id: 'red_dwarf', label: 'Compact Red Dwarf', desc: 'M-star · tight HZ worlds',
+    star: 'star_M', bodyCount: 7, orbitMin: 0.04, orbitMax: 0.85, ecc: 0.08,
+    types: { planet: [true,68], gasgiant: [true,10], dwarf_planet: [true,14], moon: [true,8], asteroid: [false,0], brown_dwarf: [false,0], blackhole: [false,0] },
+    modes: { asteroid_cluster: [false,0], star_cluster: [false,0] },
+    misc:  { logSpacing: true, zoneRealistic: true, addMoons: true, addRings: false, addAtmospheres: true, moonRichness: 0.5, ringChance: 0.15 },
+  },
+  {
+    id: 'hot_jupiter', label: 'Hot Jupiter', desc: 'F/G-star · close giant + outer worlds',
+    star: 'star_F', bodyCount: 8, orbitMin: 0.06, orbitMax: 18, ecc: 0.22,
+    types: { planet: [true,40], gasgiant: [true,42], dwarf_planet: [true,10], moon: [true,8], asteroid: [false,0], brown_dwarf: [false,0], blackhole: [false,0] },
+    modes: { asteroid_cluster: [true,10], star_cluster: [false,0] },
+    misc:  { logSpacing: true, zoneRealistic: false, addMoons: true, addRings: true, addAtmospheres: true, moonRichness: 1.2, ringChance: 0.55 },
+  },
+  {
+    id: 'giant_moons', label: 'Giant & Moons', desc: 'Rich moon & ring architecture',
+    star: 'star_K', bodyCount: 6, orbitMin: 0.6, orbitMax: 16, ecc: 0.12,
+    types: { planet: [true,25], gasgiant: [true,65], dwarf_planet: [false,0], moon: [true,10], asteroid: [false,0], brown_dwarf: [false,0], blackhole: [false,0] },
+    modes: { asteroid_cluster: [false,0], star_cluster: [false,0] },
+    misc:  { logSpacing: true, zoneRealistic: false, addMoons: true, addRings: true, addAtmospheres: true, moonRichness: 2.0, ringChance: 0.75 },
+  },
+  {
+    id: 'asteroid_frontier', label: 'Asteroid Frontier', desc: 'Belts · dwarfs · rugged worlds',
+    star: 'star_K', bodyCount: 10, orbitMin: 0.25, orbitMax: 22, ecc: 0.45,
+    types: { planet: [true,32], gasgiant: [true,16], dwarf_planet: [true,28], moon: [true,8], asteroid: [true,22], brown_dwarf: [false,0], blackhole: [false,0] },
+    modes: { asteroid_cluster: [true,30], star_cluster: [false,0] },
+    misc:  { logSpacing: true, zoneRealistic: true, addMoons: true, addRings: true, addAtmospheres: true, moonRichness: 0.7, ringChance: 0.35 },
+  },
+  {
+    id: 'exotic_binary', label: 'Binary / Exotic', desc: 'Multi-star or BH · wild orbits',
+    star: 'star_A', bodyCount: 9, orbitMin: 0.5, orbitMax: 38, ecc: 0.48,
+    types: { planet: [true,38], gasgiant: [true,28], dwarf_planet: [true,14], moon: [true,10], asteroid: [false,0], brown_dwarf: [true,12], blackhole: [true,8] },
+    modes: { asteroid_cluster: [true,10], star_cluster: [true,16] },
+    misc:  { logSpacing: true, zoneRealistic: true, addMoons: true, addRings: true, addAtmospheres: true, moonRichness: 1.1, ringChance: 0.5 },
+  },
+];
+
+// ── Deterministic Seeded PRNG (Mulberry32) ────────────────────
+let _pgSeedLocked  = false;
+let _pgSeedString  = '';
+let _pgPrngState   = 0x6d2b79f5;
+
+function _pgHashSeed(str) {
+  let h = 2166136261 >>> 0;
+  const s = String(str || 'SOL');
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0) || 0x12345678;
+}
+
+function _pgMakeRandomSeedCode() {
+  const pre = ['SOL','KEP','TAU','CYG','LYR','VEX','ARC','HEL','NOV','ORB'][Math.floor(Math.random() * 10)];
+  const hex = Math.floor(Math.random() * 0xFFFFF).toString(16).toUpperCase().padStart(5, '0');
+  return `${pre}-${hex}`;
+}
+
+function _pgSetSeed(seedStr) {
+  _pgSeedString = String(seedStr || '').trim() || _pgMakeRandomSeedCode();
+  _pgPrngState  = _pgHashSeed(_pgSeedString);
+  const inp = document.getElementById('pg-seed-input');
+  if (inp && document.activeElement !== inp) inp.value = _pgSeedString;
+}
+
+function _pgRand() {
+  let t = (_pgPrngState = (_pgPrngState + 0x6D2B79F5) | 0);
+  t = Math.imul(t ^ (t >>> 15), t | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+
+function pgOnSeedInput(val) {
+  const clean = String(val || '').trim();
+  if (clean) {
+    _pgSeedString = clean;
+    _pgSeedLocked = true;
+    const btn = document.getElementById('pg-seed-lock-btn');
+    if (btn) {
+      btn.innerHTML = '<svg class="icon"><use href="#icon-lock"></use></svg> SEED';
+      btn.classList.add('seed-locked');
+    }
+    pgShowStatus(`Seed set to "${clean}" (locked)`, 'ok');
+  } else {
+    _pgSeedString = '';
+    _pgSeedLocked = false;
+    const btn = document.getElementById('pg-seed-lock-btn');
+    if (btn) {
+      btn.innerHTML = '<svg class="icon"><use href="#icon-unlock"></use></svg> SEED';
+      btn.classList.remove('seed-locked');
+    }
+  }
+}
+
+function pgCopySeed() {
+  if (!_pgSeedString) { pgShowStatus('Generate a system first to copy its seed.', 'warn'); return; }
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(_pgSeedString).then(() => {
+      if (typeof showEditorToast === 'function') showEditorToast(`Copied seed: ${_pgSeedString}`, 'ok');
+      pgShowStatus(`Copied seed "${_pgSeedString}"`, 'ok');
+    }).catch(() => {});
+  }
+}
 
 function pgToggleSeedLock() {
   _pgSeedLocked = !_pgSeedLocked;
+  if (_pgSeedLocked && !_pgSeedString) {
+    const inp = document.getElementById('pg-seed-input');
+    _pgSeedString = (inp && inp.value.trim()) || _pgMakeRandomSeedCode();
+    if (inp) inp.value = _pgSeedString;
+  }
   const btn = document.getElementById('pg-seed-lock-btn');
   if (btn) {
     btn.innerHTML = _pgSeedLocked
@@ -61,35 +181,53 @@ function pgToggleSeedLock() {
       : '<svg class="icon"><use href="#icon-unlock"></use></svg> SEED';
     btn.classList.toggle('seed-locked', _pgSeedLocked);
     btn.title = _pgSeedLocked
-      ? 'Seed locked — GEN will reuse the same layout. Click to unlock.'
-      : 'Lock seed — regenerate with same body layout but updated settings';
+      ? `Seed locked (${_pgSeedString}) — GEN will reproduce the same layout. Click to unlock.`
+      : 'Lock seed — regenerate same layout with updated settings';
   }
-  if (_pgSeedLocked && !_pgSavedSeed) {
-    pgShowStatus('⚠ Generate first to capture a seed.', 'warn');
-    _pgSeedLocked = false;
-    if (btn) { btn.innerHTML = '<svg class="icon"><use href="#icon-unlock"></use></svg> SEED'; btn.classList.remove('seed-locked'); }
-  } else {
-    pgShowStatus(_pgSeedLocked ? '🔒 Seed locked — layout will be preserved on next GEN' : '🔓 Seed unlocked', _pgSeedLocked ? 'ok' : 'info');
-  }
+  pgShowStatus(_pgSeedLocked ? `🔒 Seed locked (${_pgSeedString})` : '🔓 Seed unlocked — next GEN uses a fresh seed', _pgSeedLocked ? 'ok' : 'info');
   try { SFX.select(); } catch(_) {}
 }
 
-// Seeded RNG — replaces Math.random() during generation so we can replay
-let _pgRngPool = null;
-let _pgRngIdx  = 0;
-let _pgRngRecord = null;   // records values when not locked
-
-function _pgRand() {
-  if (_pgRngPool) {
-    // Replay from saved seed
-    const v = _pgRngPool[_pgRngIdx % _pgRngPool.length];
-    _pgRngIdx++;
-    return v;
+function pgApplyArchetype(id) {
+  const arch = PG_ARCHETYPES.find(a => a.id === id);
+  if (!arch) return;
+  PG.activeArchetype = id;
+  // Enable only the archetype's star class
+  for (const [k, t] of Object.entries(PG.types)) {
+    if (t.isStar) {
+      t.enabled = (k === arch.star);
+      t.weight  = (k === arch.star) ? 20 : 0;
+    }
   }
-  // Fresh random — record for potential future lock
-  const v = Math.random();
-  if (_pgRngRecord) _pgRngRecord.push(v);
-  return v;
+  for (const [k, pair] of Object.entries(arch.types)) {
+    if (PG.types[k]) { PG.types[k].enabled = pair[0]; PG.types[k].weight = pair[1]; }
+  }
+  for (const [k, pair] of Object.entries(arch.modes)) {
+    if (PG.modes[k]) { PG.modes[k].enabled = pair[0]; PG.modes[k].weight = pair[1]; }
+  }
+  PG.tune.bodyCount.val    = arch.bodyCount;
+  PG.tune.orbitMin.val     = arch.orbitMin;
+  PG.tune.orbitMax.val     = arch.orbitMax;
+  PG.tune.eccentricity.val = arch.ecc;
+  Object.assign(PG.misc, arch.misc);
+  pgBuildUI();
+  pgShowStatus(`Archetype: ${arch.label}`, 'ok');
+}
+
+function pgRenderArchetypes() {
+  const grid = document.getElementById('pg-archetype-grid');
+  if (!grid) return;
+  grid.innerHTML = PG_ARCHETYPES.map(a => {
+    const active = PG.activeArchetype === a.id;
+    return `<button onclick="pgApplyArchetype('${a.id}')" style="
+      text-align:left;padding:7px 9px;border-radius:5px;cursor:pointer;
+      background:${active ? 'rgba(var(--ac-rgb,100,170,255),.2)' : 'rgba(var(--ac-rgb,100,170,255),.05)'};
+      border:1px solid ${active ? 'var(--sky2)' : 'rgba(var(--ac-rgb,100,170,255),.2)'};
+      transition:all .14s">
+      <div style="font-size:.66rem;font-weight:600;color:${active ? 'var(--sky3,#e0f4ff)' : 'var(--ink2,#d0dcf0)'}">${a.label}</div>
+      <div style="font-size:.54rem;color:rgba(160,180,215,.65);margin-top:2px;line-height:1.35">${a.desc}</div>
+    </button>`;
+  }).join('');
 }
 
 // ── SOI controls ─────────────────────────────────────────────
@@ -164,6 +302,7 @@ document.addEventListener('DOMContentLoaded', () => {});
 
 // ── Build UI ──────────────────────────────────────────────────
 function pgBuildUI() {
+  pgRenderArchetypes();
   pgRenderBodyTypeGrid();
   pgRenderFrequencyControls();
   pgRenderFineTuning();
@@ -390,20 +529,43 @@ function pgRenderMiscOptions() {
   const container = document.getElementById('pg-misc-options');
   if (!container) return;
   const opts = [
-    { key:'addMoons',              label:'Allow moon generation' },
-    { key:'addRings',              label:'Allow ring systems' },
-    { key:'addAtmospheres',        label:'Allow atmospheres' },
+    { key:'logSpacing',            label:'Logarithmic / Titius-Bode orbital spacing' },
+    { key:'zoneRealistic',         label:'Habitable & thermal zone placement' },
+    { key:'addMoons',              label:'Generate planetary moons' },
+    { key:'addRings',              label:'Generate ring systems' },
+    { key:'addAtmospheres',        label:'Generate atmospheres' },
+    { key:'addSurfaceRocks',       label:'Add surface rocks on rocky worlds & moons' },
+    { key:'autoTagBodies',         label:'Auto-tag generated bodies' },
     { key:'randomizeTextures',     label:'Randomize surface textures' },
     { key:'randomizeAtmoTextures', label:'Randomize atmosphere textures' },
   ];
+  const moonRich = PG.misc.moonRichness ?? 1.0;
+  const ringPct  = Math.round((PG.misc.ringChance ?? 0.45) * 100);
   container.innerHTML = opts.map(o => `
     <label class="pg-misc-row">
       <input type="checkbox" ${PG.misc[o.key]?'checked':''}
-        onchange="PG.misc['${o.key}']=this.checked" style="accent-color:#64dcb4;width:18px;height:18px">
+        onchange="PG.misc['${o.key}']=this.checked" style="accent-color:var(--sky2,#64dcb4);width:17px;height:17px">
       <span>${o.label}</span>
     </label>`).join('')
-    + `<div style="margin-top:6px;padding:7px 10px;border-radius:4px;background:rgba(100,220,180,.05);border:1px solid rgba(100,220,180,.12);font-family:'JetBrains Mono',monospace;font-size:.58rem;color:rgba(100,220,180,.55);letter-spacing:.04em">
-        🔒 Lock texture to surface is always enabled
+    + `<div style="margin-top:8px;padding-top:12px;border-top:1px solid rgba(var(--ac-rgb,100,170,255),.14);display:flex;flex-direction:column;gap:12px">
+        <div>
+          <div class="pg-tune-label" style="display:flex;justify-content:space-between">
+            <span>Moon System Richness</span>
+            <span id="pg-moon-rich-val" style="color:var(--sky2)">${moonRich.toFixed(1)}×</span>
+          </div>
+          <input type="range" min="0.2" max="2.5" step="0.1" value="${moonRich}"
+            style="width:100%;accent-color:var(--sky2,#64dcb4);margin-top:5px"
+            oninput="PG.misc.moonRichness=parseFloat(this.value)||1;document.getElementById('pg-moon-rich-val').textContent=PG.misc.moonRichness.toFixed(1)+'×'">
+        </div>
+        <div>
+          <div class="pg-tune-label" style="display:flex;justify-content:space-between">
+            <span>Giant Ring Probability</span>
+            <span id="pg-ring-ch-val" style="color:var(--sky2)">${ringPct}%</span>
+          </div>
+          <input type="range" min="0" max="100" step="5" value="${ringPct}"
+            style="width:100%;accent-color:var(--sky2,#64dcb4);margin-top:5px"
+            oninput="PG.misc.ringChance=(parseInt(this.value,10)||0)/100;document.getElementById('pg-ring-ch-val').textContent=this.value+'%'">
+        </div>
       </div>`;
 }
 
@@ -479,16 +641,12 @@ async function pgGenerate() {
     }
   }
 
-  // ── Seed setup ────────────────────────────────────────────────
-  if (_pgSeedLocked && _pgSavedSeed) {
-    // Replay the saved seed
-    _pgRngPool = _pgSavedSeed;
-    _pgRngIdx  = 0;
-    _pgRngRecord = null;
+  // ── Seed setup (Mulberry32 deterministic PRNG) ────────────────
+  const seedInpVal = (document.getElementById('pg-seed-input')?.value || '').trim();
+  if (_pgSeedLocked && (_pgSeedString || seedInpVal)) {
+    _pgSetSeed(_pgSeedString || seedInpVal);
   } else {
-    // Fresh run — record values for future lock
-    _pgRngPool   = null;
-    _pgRngRecord = [];
+    _pgSetSeed(_pgMakeRandomSeedCode());
   }
 
   _pgGenAbort = false;
@@ -503,11 +661,12 @@ async function pgGenerate() {
   const chosenParentBody = (chosenParentName && typeof bodies !== 'undefined') ? bodies[chosenParentName] : null;
 
   let centerName, center;
+  let centerStarClass = 'star_G';
   if (chosenParentBody) {
-    // Use the existing body as the center for orbit math — don't generate a new star
     centerName = chosenParentName;
     center = {
       name:     centerName,
+      type:     chosenParentBody.preset || 'star_G',
       preset:   { data: chosenParentBody.data || {} },
       isCenter: true,
       orbitSMA: 0,
@@ -518,12 +677,14 @@ async function pgGenerate() {
       children: [],
     };
   } else {
-    // New system: pick a center from enabled star types (or fallback to first enabled type)
     const starTypes   = enabled.filter(([,t]) => t.isStar);
-    const centerType  = starTypes.length ? starTypes[0][0] : enabled[0][0];
+    const centerType  = starTypes.length
+      ? starTypes[Math.floor(_pgRand() * starTypes.length)][0]
+      : enabled[0][0];
+    centerStarClass = centerType;
     const centerPreset = pgPickPreset(centerType);
     if (!centerPreset) { pgShowStatus('No presets loaded — load a preset pack first.','warn'); return; }
-    centerName = NameGen.generate();
+    centerName = NameGen.generate({ kind: centerType === 'blackhole' ? 'blackhole' : 'star', rng: _pgRand });
     center = {
       name:     centerName,
       type:     centerType,
@@ -540,18 +701,45 @@ async function pgGenerate() {
   PG.preview.center = center;
   PG.preview.bodies.push(center);
 
+  // Estimate Habitable Zone (in AU) from star spectral class so zone-realistic placement is accurate
+  const _HZ_BY_STAR = {
+    star_O: 18, star_B: 9, star_A: 3.2, star_F: 1.6, star_G: 1.0,
+    star_K: 0.55, star_M: 0.16, star_blue_giant: 12, star_white_dwarf: 0.04,
+  };
+  const hzCenterAU = _HZ_BY_STAR[centerStarClass] ?? 1.0;
+
   const count    = Math.max(0, PG.tune.bodyCount.val - 1);
-  const orbitMin = PG.tune.orbitMin.val * AU;
-  const orbitMax = PG.tune.orbitMax.val * AU;
+  const orbitMin = Math.max(0.01, PG.tune.orbitMin.val) * AU;
+  const orbitMax = Math.max(orbitMin * 1.5, PG.tune.orbitMax.val * AU);
   const spacing  = (orbitMax - orbitMin) / Math.max(count, 1);
+  const logRatio = count > 1 ? Math.pow(orbitMax / orbitMin, 1 / (count - 1)) : 1;
 
   const starRadius    = center.radius || 34817000;
-  const safeClearance = Math.max(orbitMin, starRadius * 8);
+  const safeClearance = Math.max(orbitMin, starRadius * 6);
 
-  // Stars never orbit another body unless star_cluster mode is active
   const starClusterMode = PG.modes.star_cluster?.enabled || false;
   const orbitTypes = enabled.filter(([k,t]) => !t.isStar || starClusterMode);
   const pickPool   = orbitTypes.length ? orbitTypes : enabled;
+
+  function _slotSMA(slotIdx) {
+    if (PG.misc.logSpacing && count > 1) {
+      const base = orbitMin * Math.pow(logRatio, slotIdx);
+      const jitter = base * (0.14 * (_pgRand() - 0.5));
+      return Math.max(safeClearance, Math.min(orbitMax, base + jitter));
+    }
+    const baseSma = orbitMin + spacing * slotIdx;
+    const jitter  = spacing * (0.36 * _pgRand() - 0.18);
+    return Math.max(safeClearance, Math.min(orbitMax, baseSma + jitter));
+  }
+
+  function _thermalZone(smaM) {
+    const ratio = (smaM / AU) / Math.max(0.02, hzCenterAU);
+    if (ratio < 0.58) return 'scorched';
+    if (ratio < 1.55) return 'habitable';
+    if (ratio < 3.40) return 'cold_rocky';
+    if (ratio < 18.0) return 'giant_zone';
+    return 'outer_dwarf';
+  }
 
   if (count === 0) {
     _pgCommitToSystem();
@@ -561,121 +749,173 @@ async function pgGenerate() {
   _pgShowLoader('GENERATING…', 0);
 
   let i = 0;
+  let _habCount = 0;
+  let _moonTotal = 0;
+  let _astTotal = 0;
+
   function _chunk() {
     if (_pgGenAbort) { _pgHideLoader(); return; }
     const end = Math.min(i + _PG_CHUNK, count);
 
     for (; i < end; i++) {
-      // Check if we should generate a cluster instead of a normal body
+      const slotSma = _slotSMA(i);
+      const zone    = _thermalZone(slotSma);
+
+      // Build weighted choices, nudging weights toward astrophysically plausible types when zoneRealistic is ON
       const enabledModes = Object.entries(PG.modes).filter(([,m]) => m.enabled);
       const allChoices = [
-        ...pickPool.map(([k]) => [k, PG.types[k].weight, 'type']),
-        ...enabledModes.map(([k,m]) => [k, m.weight, 'mode']),
+        ...pickPool.map(([k]) => {
+          let w = PG.types[k].weight || 1;
+          if (PG.misc.zoneRealistic) {
+            if (zone === 'scorched' || zone === 'habitable') {
+              if (k === 'planet') w *= 2.4;
+              if (k === 'gasgiant') w *= 0.25;
+              if (k === 'dwarf_planet') w *= 0.2;
+            } else if (zone === 'cold_rocky') {
+              if (k === 'planet') w *= 1.6;
+              if (k === 'dwarf_planet') w *= 1.3;
+            } else if (zone === 'giant_zone') {
+              if (k === 'gasgiant') w *= 2.8;
+              if (k === 'planet') w *= 0.45;
+            } else if (zone === 'outer_dwarf') {
+              if (k === 'dwarf_planet') w *= 2.6;
+              if (k === 'gasgiant') w *= 1.4;
+              if (k === 'planet') w *= 0.35;
+            }
+          }
+          return [k, w, 'type'];
+        }),
+        ...enabledModes.map(([k,m]) => {
+          let w = m.weight || 1;
+          if (PG.misc.zoneRealistic && k === 'asteroid_cluster') {
+            w *= (zone === 'cold_rocky' || zone === 'outer_dwarf') ? 2.2 : 0.35;
+          }
+          return [k, w, 'mode'];
+        }),
       ];
-      const [chosen, chosenWeight, chosenKind] = pgWeightedPickWithKind(allChoices);
-      
+      const [chosen, , chosenKind] = pgWeightedPickWithKind(allChoices);
+
       if (chosenKind === 'mode' && chosen === 'asteroid_cluster') {
-        // Generate asteroid cluster: 5-15 asteroids in a tight band
-        const clusterCount = 5 + Math.floor(_pgRand() * 11);
-        const clusterOrbit = orbitMin + spacing * i;
-        const clusterWidth = spacing * 0.3;
+        const clusterCount = 5 + Math.floor(_pgRand() * 9);
+        const clusterWidth = slotSma * 0.16;
         for (let c = 0; c < clusterCount; c++) {
-          const preset = pgPickPreset('asteroid');
+          const preset = pgPickPreset('asteroid', zone);
           if (!preset) continue;
-          const sma    = clusterOrbit + (_pgRand() - 0.5) * clusterWidth;
-          const ecc    = _pgRand() * 0.3;
-          const name   = NameGen.generate();
-          const radius = (preset.data.BASE_DATA?.radius || 50000) * (0.2 + _pgRand() * 0.6);
+          const sma    = Math.max(safeClearance, slotSma + (_pgRand() - 0.5) * clusterWidth);
+          const ecc    = _pgRand() * Math.min(0.28, PG.tune.eccentricity.val);
+          const name   = NameGen.generate({ kind: 'asteroid', rng: _pgRand });
+          const radius = (preset.data.BASE_DATA?.radius || 45000) * (0.25 + _pgRand() * 0.55) * PG.tune.radiusScale.val;
           const body = {
-            name, type: 'asteroid', preset, isCenter: false,
+            name, type: 'asteroid', zone, preset, isCenter: false,
             parent: centerName, orbitSMA: sma, orbitEcc: ecc,
-            orbitDir: _pgRand() > 0.1 ? 1 : -1,
+            orbitDir: _pgRand() > 0.08 ? 1 : -1,
             orbitAoP: _pgRand() * 360,
             radius, color: '#886644', icon: '<svg class="icon"><use href="#icon-flame"></use></svg>',
             _angle: _pgRand() * Math.PI * 2, children: [],
           };
+          PG.preview.bodies.push(body);
           center.children.push(body);
+          _astTotal++;
         }
         continue;
       }
-      
+
       if (chosenKind === 'mode' && chosen === 'star_cluster') {
-        // Star cluster: pick a random enabled star type
         const starChoices = pickPool.filter(([,t]) => t.isStar);
         if (!starChoices.length) continue;
         const starType = starChoices[Math.floor(_pgRand() * starChoices.length)][0];
         const preset = pgPickPreset(starType);
         if (!preset) continue;
-        const sma  = orbitMin + spacing * i;
-        const ecc  = _pgRand() * 0.05;
-        const name = NameGen.generate();
+        const ecc    = _pgRand() * 0.06;
+        const name   = NameGen.generate({ kind: 'star', rng: _pgRand });
         const radius = (preset.data.BASE_DATA?.radius || 34817000) * PG.tune.radiusScale.val;
         const body = {
-          name, type: starType, preset, isCenter: false,
-          parent: centerName, orbitSMA: sma, orbitEcc: ecc,
+          name, type: starType, zone, preset, isCenter: false,
+          parent: centerName, orbitSMA: slotSma, orbitEcc: ecc,
           orbitDir: 1, orbitAoP: _pgRand() * 360,
           radius, color: PG.types[starType]?.color || '#ffd060',
           icon: PG.types[starType]?.icon || '<svg class="icon"><use href="#icon-star"></use></svg>',
           _angle: _pgRand() * Math.PI * 2, children: [],
         };
+        PG.preview.bodies.push(body);
         center.children.push(body);
         continue;
       }
-      
+
       // Normal body generation
       const type   = chosen;
-      const preset = pgPickPreset(type);
+      const preset = pgPickPreset(type, PG.misc.zoneRealistic ? zone : null);
       if (!preset) continue;
 
-      const baseSma    = orbitMin + spacing * i;
-      const jitter     = spacing * (0.4 * _pgRand() - 0.2);
-      const sma        = Math.max(safeClearance, Math.min(orbitMax, baseSma + jitter));
       const typeEccMax = Math.min(PG.types[type]?.eccMax ?? 0.15, PG.tune.eccentricity.val);
       const ecc        = _pgRand() * typeEccMax;
-      const name       = NameGen.generate();
-      const radius     = (preset.data.BASE_DATA?.radius || 600000) * PG.tune.radiusScale.val;
+      const nameKind   = type === 'gasgiant' ? (zone === 'outer_dwarf' ? 'iceGiant' : 'gasGiant')
+                       : type === 'dwarf_planet' ? 'icy'
+                       : type === 'blackhole' ? 'blackhole'
+                       : type === 'asteroid' ? 'asteroid'
+                       : type === 'moon' ? 'moon'
+                       : zone === 'scorched' ? 'hot'
+                       : zone === 'habitable' ? 'earthlike'
+                       : zone === 'outer_dwarf' ? 'icy' : 'hot';
+      const name       = NameGen.generate({ kind: nameKind, parent: centerName, rng: _pgRand });
+      const sizeVar    = 0.78 + _pgRand() * 0.48;
+      const baseR      = preset.data.BASE_DATA?.radius || (type === 'gasgiant' ? 4500000 : type === 'dwarf_planet' ? 95000 : 350000);
+      const radius     = baseR * sizeVar * PG.tune.radiusScale.val;
 
-      const bodyGrav   = preset.data.BASE_DATA?.gravity  || 9.8;
-      const centerGrav = center.preset.data.BASE_DATA?.gravity || 274;
-      const centerR    = center.radius;
-      const massRatio  = (bodyGrav * radius * radius) / (centerGrav * centerR * centerR);
+      const isHabitable = (type === 'planet' && zone === 'habitable' && PG.misc.addAtmospheres);
+      if (isHabitable) _habCount++;
+      if (type === 'asteroid') _astTotal++;
 
       const body = {
-        name, type, preset, isCenter: false,
+        name, type, zone, isHabitable, preset, isCenter: false,
         parent:   centerName,
-        orbitSMA: sma,
+        orbitSMA: slotSma,
         orbitEcc: ecc,
-        orbitDir: _pgRand() > 0.1 ? 1 : -1,
+        orbitDir: _pgRand() > 0.07 ? 1 : -1,
         orbitAoP: _pgRand() * 360,
         radius,
+        hasRingRoll: type === 'gasgiant' ? (_pgRand() < (PG.misc.ringChance ?? 0.45)) : (_pgRand() < 0.08),
         color: PG.types[type]?.color || '#aaaaaa',
         icon:  PG.types[type]?.icon  || '<svg class="icon"><use href="#icon-globe"></use></svg>',
         _angle: _pgRand() * Math.PI * 2,
         children: [],
       };
 
-      if (PG.misc.addMoons && (type === 'planet' || type === 'gasgiant') && _pgRand() > 0.5) {
-        const moonCount  = Math.floor(_pgRand() * 3) + 1;
-        const moonEccMax = PG.types['moon']?.eccMax ?? 0.05;
-        for (let m = 0; m < moonCount; m++) {
-          const moonPreset = pgPickPreset('moon');   // fresh pick per moon
-          if (!moonPreset) continue;
-          const moon = {
-            name:     NameGen.generate(),
-            type:     'moon',
-            parent:   name,
-            preset:   moonPreset,
-            orbitSMA: radius * (8 + m * 6 + _pgRand() * 3),
-            orbitEcc: _pgRand() * moonEccMax,
-            orbitAoP: _pgRand() * 360,
-            orbitDir: 1,
-            radius:   (moonPreset.data?.BASE_DATA?.radius || 300000) * 0.3,
-            color:    '#999999',
-            icon:     '<svg class="icon"><use href="#icon-moon"></use></svg>',
-            _angle:   _pgRand() * Math.PI * 2,
-            children: [],
-          };
-          body.children.push(moon);
+      // Moons — scaled realistically to planet class & moon richness
+      if (PG.misc.addMoons && (type === 'planet' || type === 'gasgiant' || type === 'dwarf_planet')) {
+        const rich = PG.misc.moonRichness ?? 1.0;
+        const chance = type === 'gasgiant' ? Math.min(0.96, 0.72 * rich)
+                     : type === 'planet'   ? Math.min(0.85, (zone === 'scorched' ? 0.15 : 0.48) * rich)
+                     : Math.min(0.50, 0.25 * rich);
+        if (_pgRand() < chance) {
+          const maxMoons = type === 'gasgiant' ? Math.max(1, Math.round(4 * rich)) : Math.max(1, Math.round(2 * rich));
+          const moonCount = 1 + Math.floor(_pgRand() * maxMoons);
+          const moonEccMax = PG.types['moon']?.eccMax ?? 0.05;
+          let moonSMA = radius * (type === 'gasgiant' ? (3.8 + _pgRand() * 2.0) : (6.5 + _pgRand() * 4.0));
+          for (let m = 0; m < moonCount; m++) {
+            const moonPreset = pgPickPreset('moon', zone);
+            if (!moonPreset) continue;
+            const moonR = Math.min(radius * 0.34, (moonPreset.data?.BASE_DATA?.radius || 110000) * (0.45 + _pgRand() * 0.65) * PG.tune.radiusScale.val);
+            const moon = {
+              name:     NameGen.generate({ kind: 'moon', parent: name, rng: _pgRand }),
+              type:     'moon',
+              zone,
+              parent:   name,
+              preset:   moonPreset,
+              orbitSMA: moonSMA,
+              orbitEcc: _pgRand() * moonEccMax,
+              orbitAoP: _pgRand() * 360,
+              orbitDir: (m === moonCount - 1 && _pgRand() < 0.14) ? -1 : 1,
+              radius:   moonR,
+              color:    '#999999',
+              icon:     '<svg class="icon"><use href="#icon-moon"></use></svg>',
+              _angle:   _pgRand() * Math.PI * 2,
+              children: [],
+            };
+            body.children.push(moon);
+            moonSMA *= (1.55 + _pgRand() * 0.55);
+            _moonTotal++;
+          }
         }
       }
 
@@ -692,13 +932,6 @@ async function pgGenerate() {
     if (i < count) {
       setTimeout(_chunk, 0);
     } else {
-      // Save the recorded random sequence for future seed-lock replays
-      if (_pgRngRecord) {
-        _pgSavedSeed = _pgRngRecord.slice();
-        _pgRngRecord = null;
-      }
-
-      // Compute gap-based SOI multipliers
       const cGrav    = center.preset.data.BASE_DATA?.gravity || 274;
       const cR       = center.radius;
       const orbiters = PG.preview.bodies.filter(b => !b.isCenter);
@@ -710,8 +943,18 @@ async function pgGenerate() {
         }
       }
 
+      // Render crisp system summary banner
+      const sumEl = document.getElementById('pg-summary');
+      if (sumEl) {
+        const planetsOnly = orbiters.filter(b => b.type !== 'asteroid').length;
+        sumEl.innerHTML = `<strong style="color:var(--sky2)">${center.name}</strong> · ${planetsOnly} worlds · ${_moonTotal} moons`
+          + (_astTotal ? ` · ${_astTotal} asteroids` : '')
+          + (_habCount ? ` · <span style="color:#64e8a8">${_habCount} habitable</span>` : '')
+          + ` · <span style="opacity:.7">Seed ${_pgSeedString}</span>`;
+        sumEl.style.display = 'block';
+      }
+
       _pgHideLoader();
-      // Auto-apply directly to main system
       _pgCommitToSystem();
     }
   }
@@ -765,33 +1008,37 @@ function _pgComputeSOIMultipliers(list, parentGrav, parentR) {
   }
 }
 
-function pgPickPreset(type) {
+function pgPickPreset(type, zone) {
   if (typeof buildAllPresets !== 'function') return null;
   const all = buildAllPresets();
   if (!all.length) return null;
 
-  // Check if type has a specific presetName (star subtypes e.g. 'Sun', 'K', 'Blue Giant')
   const typeObj = PG.types[type];
   if (typeObj?.presetName) {
     const match = all.find(p => p.name === typeObj.presetName);
     if (match) return match;
-    // Fallback: any star preset
     const starFallback = all.find(p => p.id === 'star');
     if (starFallback) return starFallback;
   }
 
   const typeMap = {
-    planet:      ['planet', 'mercurylike', 'marslike', 'gasgiant', 'ringedgiant'],
-    moon:        ['moon'],
-    asteroid:    ['asteroid'],
-    gasgiant:    ['gasgiant', 'ringedgiant', 'planet'],
-    brown_dwarf: ['star'],
-    blackhole:   ['blackhole', 'star'],
+    planet:       ['planet', 'mercurylike', 'marslike'],
+    dwarf_planet: ['moon', 'mercurylike', 'marslike'],
+    moon:         ['moon'],
+    asteroid:     ['asteroid', 'moon'],
+    gasgiant:     ['gasgiant', 'ringedgiant'],
+    brown_dwarf:  ['star'],
+    blackhole:    ['blackhole', 'star'],
   };
 
-  const ids     = typeMap[type] || (typeObj?.isStar ? ['star'] : ['planet', 'moon']);
+  let ids = typeMap[type] || (typeObj?.isStar ? ['star'] : ['planet', 'moon']);
+  if (type === 'planet' && zone) {
+    if (zone === 'scorched')   ids = ['mercurylike', 'marslike', 'planet'];
+    else if (zone === 'habitable') ids = ['planet'];
+    else if (zone === 'cold_rocky') ids = ['marslike', 'mercurylike', 'planet'];
+    else if (zone === 'outer_dwarf') ids = ['moon', 'mercurylike'];
+  }
   const matches = all.filter(p => ids.includes(p.id));
-  // Always return something — fall back to full pool if no type match
   const pool    = matches.length ? matches : all;
   return pool[Math.floor(_pgRand() * pool.length)];
 }
@@ -843,6 +1090,12 @@ function _pgCommitToSystem() {
     const c  = PG.preview.center;
     const cd = JSON.parse(JSON.stringify(c.preset.data));
     delete cd.ORBIT_DATA;
+    if (PG.misc.autoTagBodies) {
+      const starTag = c.type === 'blackhole' ? 'Black Hole, Fictional'
+        : c.type?.startsWith('star_') ? `Star, ${c.type.replace('star_','').replace(/_/g,' ')}-type, Fictional`
+        : 'Star, Fictional';
+      cd.editor = starTag;
+    }
     const cm = typeof inferPresetMeta === 'function' ? inferPresetMeta(c.name, cd) : {};
     bodies[c.name] = { data:cd, preset:cm.id||'star', isCenter:true,
       color:cm.color||c.color, glow:cm.glow||c.color, icon:cm.icon||c.icon };
@@ -1327,7 +1580,13 @@ function _pgAddBody(body, parentName) {
   if (bd.BASE_DATA) bd.BASE_DATA.radius = body.radius;
 
   // Randomize surface textures if the option is enabled
-  if (PG.misc.randomizeTextures) _pgRandomizeTextures(bd, body.type);
+  if (PG.misc.randomizeTextures) {
+    const texType = (body.type === 'planet' && body.zone === 'scorched') ? 'mercurylike'
+                  : (body.type === 'planet' && body.zone === 'cold_rocky') ? 'marslike'
+                  : (body.type === 'planet' && body.zone === 'outer_dwarf') ? 'dwarf_planet'
+                  : body.type;
+    _pgRandomizeTextures(bd, texType);
+  }
 
   // Randomize atmosphere texture separately if enabled
   if (PG.misc.randomizeAtmoTextures) _pgRandomizeAtmoTexture(bd, body.type);
@@ -1335,6 +1594,19 @@ function _pgAddBody(body, parentName) {
   // Always lock texture to surface (planetTextureDontDistort)
   if (bd?.TERRAIN_DATA?.TERRAIN_TEXTURE_DATA) {
     bd.TERRAIN_DATA.TERRAIN_TEXTURE_DATA.planetTextureDontDistort = true;
+  }
+
+  // Add realistic surface rocks to rocky worlds, moons, dwarfs, and asteroids
+  if (PG.misc.addSurfaceRocks && bd.TERRAIN_DATA && !bd.TERRAIN_DATA.rocks && body.type !== 'gasgiant' && body.type !== 'blackhole') {
+    const isJagged = body.type === 'asteroid' || body.zone === 'scorched' || _pgRand() < 0.35;
+    bd.TERRAIN_DATA.rocks = {
+      rockType:    isJagged ? 'Rock Square' : 'Rock Round',
+      rockDensity: +(0.25 + _pgRand() * 0.45).toFixed(2),
+      minSize:     +(0.12 + _pgRand() * 0.14).toFixed(2),
+      maxSize:     +(0.65 + _pgRand() * 0.65).toFixed(2),
+      powerCurve:  +(1.8  + _pgRand() * 1.4).toFixed(2),
+      maxAngle:    Math.round(18 + _pgRand() * 18),
+    };
   }
 
   bd.ORBIT_DATA = {
@@ -1345,8 +1617,29 @@ function _pgAddBody(body, parentName) {
     direction:           body.orbitDir    || 1,
     multiplierSOI:       body.soiMultiplier ?? 1.0,
   };
-  if (!PG.misc.addRings)       delete bd.RINGS_DATA;
+  if (!PG.misc.addRings || (body.hasRingRoll === false && body.type !== 'gasgiant')) delete bd.RINGS_DATA;
   if (!PG.misc.addAtmospheres) { delete bd.ATMOSPHERE_PHYSICS_DATA; delete bd.ATMOSPHERE_VISUALS_DATA; }
+
+  // Auto-tag generated bodies so the system is immediately organized & searchable
+  if (PG.misc.autoTagBodies) {
+    const tags = [];
+    if (body.type === 'gasgiant')          tags.push('Planet', body.zone === 'outer_dwarf' ? 'Ice Giant' : 'Gas Giant');
+    else if (body.type === 'dwarf_planet') tags.push('Dwarf Planet', 'Icy', 'Cold');
+    else if (body.type === 'moon')         tags.push('Moon', body.zone === 'outer_dwarf' || body.zone === 'giant_zone' ? 'Icy' : 'barren rock');
+    else if (body.type === 'asteroid')     tags.push('Asteroid', 'barren rock');
+    else if (body.type === 'blackhole')    tags.push('Black Hole');
+    else if (body.type?.startsWith('star')) tags.push('Star');
+    else {
+      tags.push('Planet');
+      if (body.isHabitable)                tags.push('Earth-like', 'Habitable');
+      else if (body.zone === 'scorched')   tags.push('Hot', 'Desert');
+      else if (body.zone === 'cold_rocky') tags.push('Cold', 'Desert');
+      else if (body.zone === 'outer_dwarf') tags.push('Icy', 'Cold');
+    }
+    if (bd.RINGS_DATA) tags.push('Ringed');
+    tags.push('Fictional');
+    bd.editor = [...new Set(tags)].join(', ');
+  }
 
   const m = typeof inferPresetMeta === 'function' ? inferPresetMeta(name, bd) : {};
   bodies[name] = {
@@ -1359,8 +1652,9 @@ function _pgAddBody(body, parentName) {
 function _pgFinish(selectName) {
   if (typeof drawViewport    === 'function') drawViewport();
   if (typeof updateStatusBar === 'function') updateStatusBar();
+  if (typeof tagDdSyncBtn    === 'function') tagDdSyncBtn();
   if (selectName && typeof selectBody === 'function') selectBody(selectName);
-  pgShowStatus('✓ System applied successfully!', 'ok');
+  pgShowStatus(`✓ System generated (Seed: ${_pgSeedString})`, 'ok');
 }
 
 function pgClear() {
@@ -1370,11 +1664,12 @@ function pgClear() {
   PG.preview.center  = null;
   PG.canvas.selected = null;
   PG.canvas.hovered  = null;
-  // Unlock seed and clear saved seed so next GEN starts fresh
   _pgSeedLocked = false;
-  _pgSavedSeed  = null;
-  _pgRngPool    = null;
-  _pgRngRecord  = null;
+  _pgSeedString = '';
+  const inp = document.getElementById('pg-seed-input');
+  if (inp) inp.value = '';
+  const sumEl = document.getElementById('pg-summary');
+  if (sumEl) sumEl.style.display = 'none';
   const btn = document.getElementById('pg-seed-lock-btn');
   if (btn) { btn.innerHTML = '<svg class="icon"><use href="#icon-unlock"></use></svg> SEED'; btn.classList.remove('seed-locked'); }
 }

@@ -46,9 +46,9 @@
     if(!el){
       el = document.createElement('div');
       el.id = 'cs-join-overlay';
-      el.style.cssText = 'position:fixed; inset:0; z-index:99999; background:rgba(8,8,10,.94);'
+      el.style.cssText = 'position:fixed; inset:0; z-index:99999; background:rgba(var(--dp-rgb,9,16,32),.94);'
         + 'display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px;'
-        + 'font-family:inherit; color:var(--ink2, #ddd); backdrop-filter:blur(2px);';
+        + 'font-family:inherit; color:var(--ink2, #ddd); backdrop-filter:blur(4px);';
       el.innerHTML = `
         <div style="width:34px;height:34px;border-radius:50%;border:3px solid var(--ac28);border-top-color:var(--sky2);animation:cs-spin 0.8s linear infinite"></div>
         <div style="font-size:.8rem;letter-spacing:.04em;color:var(--ink2, #ddd)">Syncing system from host…</div>
@@ -214,7 +214,7 @@
       _syncPillEl = document.createElement('div');
       _syncPillEl.id = 'cs-sync-pill';
       _syncPillEl.style.cssText = 'position:fixed; top:12px; left:50%; transform:translateX(-50%); z-index:99997;'
-        + 'background:rgba(20,20,24,.95); border:1px solid var(--ac28); border-radius:20px; padding:6px 14px;'
+        + 'background:rgba(var(--dp-rgb,9,16,32),.95); border:1px solid var(--ac28); border-radius:20px; padding:6px 14px;'
         + 'font-size:.7rem; color:var(--ink2, #ddd); display:flex; align-items:center; gap:7px;'
         + 'box-shadow:0 2px 10px rgba(0,0,0,.4); opacity:0; transition:opacity .2s; pointer-events:none;'
         + 'font-family:inherit;';
@@ -243,33 +243,45 @@
     _statusPillEl = document.createElement('div');
     _statusPillEl.id = 'cs-status-pill';
     _statusPillEl.style.cssText = 'position:fixed; top:56px; right:10px; z-index:99996;'
-      + 'background:rgba(20,20,24,.95); border:1px solid var(--ac28); border-radius:16px; padding:6px 12px;'
+      + 'background:rgba(var(--dp-rgb,9,16,32),.95); border:1px solid var(--ac28); border-radius:16px; padding:6px 12px;'
       + 'font-size:.66rem; color:var(--ink2, #ddd); display:none; align-items:center; gap:7px;'
       + 'box-shadow:0 2px 10px rgba(0,0,0,.4); font-family:\'JetBrains Mono\', monospace; letter-spacing:.03em;'
-      + 'cursor:pointer; max-width:min(220px, calc(100vw - 20px));';
+      + 'cursor:pointer; max-width:min(280px, calc(100vw - 20px));';
     _statusPillEl.title = 'Click to open the Multiplayer panel';
     _statusPillEl.onclick = () => { if(typeof MP !== 'undefined' && MP.openModal) MP.openModal(); };
     document.body.appendChild(_statusPillEl);
   }
+  function _rttColor(ms){
+    if(ms == null) return 'var(--jade, #30e090)';
+    if(ms < 100) return 'var(--jade, #30e090)';
+    if(ms < 250) return 'var(--amber, #f5a623)';
+    return 'var(--rose, #ff4060)';
+  }
   function _refreshStatusPill(){
     _ensureStatusPill();
+    const tbBtn = document.getElementById('tb-mp-btn');
     if(!Collab.isActive()){
       _statusPillEl.style.display = 'none';
+      if(tbBtn){ tbBtn.classList.remove('mp-live'); }
       return;
     }
+    if(tbBtn){ tbBtn.classList.add('mp-live'); }
     const me = Collab.getMyInfo();
-    const peerCount = Object.keys(peerInfo).length;
-    const dotColor = 'var(--jade, #30e090)';
+    const peerCount = Math.max(0, Object.keys(peerInfo).filter(pid => pid !== me.peerId).length);
+    const myRtt = typeof Collab.getMyRtt === 'function' ? Collab.getMyRtt() : null;
+    const dotColor = me.isHost ? 'var(--jade, #30e090)' : _rttColor(myRtt);
     let text;
     if(me.isHost){
-      text = `HOSTING${peerCount ? ' · ' + peerCount + ' peer' + (peerCount > 1 ? 's' : '') : ' · alone'}`;
+      const codeTag = me.code ? ` [${me.code}]` : '';
+      text = `HOST${codeTag}${peerCount ? ' · ' + peerCount + ' peer' + (peerCount > 1 ? 's' : '') : ' · waiting'}`;
     } else {
       const hostInfo = me.hostPeerId ? peerInfo[me.hostPeerId] : null;
       const hostName = hostInfo?.name || 'host';
       const roleLabel = { manager: 'Manager', member: 'Member', visitor: 'Visitor' }[me.role] || me.role;
-      text = `CONNECTED to ${hostName} · ${roleLabel}`;
+      const pingTxt = myRtt != null ? ` · ${myRtt}ms` : '';
+      text = `${hostName} · ${roleLabel}${pingTxt}`;
     }
-    _statusPillEl.innerHTML = `<span style="width:7px;height:7px;border-radius:50%;background:${dotColor};flex-shrink:0"></span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${text}</span>`;
+    _statusPillEl.innerHTML = `<span style="width:7px;height:7px;border-radius:50%;background:${dotColor};box-shadow:0 0 6px ${dotColor};flex-shrink:0"></span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${text}</span>`;
     _statusPillEl.style.display = 'flex';
   }
   Collab.on('hosted',            _refreshStatusPill);
@@ -280,6 +292,7 @@
   Collab.on('left',              _refreshStatusPill);
   Collab.on('host-disconnected', _refreshStatusPill);
   Collab.on('role-changed',      _refreshStatusPill);
+  Collab.on('rtt-updated',       _refreshStatusPill);
 
 
   // Unlike the sync pill, this STAYS visible until explicitly cleared — an
@@ -298,7 +311,7 @@
       document.body.appendChild(_reconnectBannerEl);
     }
     const isWarn = tone === 'warn';
-    _reconnectBannerEl.style.background = isWarn ? 'rgba(90,30,30,.95)' : 'rgba(20,20,24,.95)';
+    _reconnectBannerEl.style.background = isWarn ? 'rgba(90,30,30,.95)' : 'rgba(var(--dp-rgb,9,16,32),.95)';
     _reconnectBannerEl.style.border = '1px solid ' + (isWarn ? 'var(--rose)' : 'var(--ac28)');
     _reconnectBannerEl.style.color = isWarn ? '#ffb3b3' : 'var(--ink2, #ddd)';
     const spinner = isWarn ? '' : `<span style="width:10px;height:10px;border-radius:50%;border:2px solid var(--ac28);border-top-color:var(--sky2);animation:cs-spin .8s linear infinite;display:inline-block;flex-shrink:0"></span>`;
@@ -665,10 +678,10 @@
       // rather than leaving people to notice the system just looks
       // different now.
       const newCenter = Object.keys(bodies).find(n => bodies[n]?.isCenter) || null;
-      if(newCenter !== prevCenter && chatBubbleEl){
-        if(!prevCenter && newCenter) _pushChatMsg({ system: true, text: `System center set to ${newCenter}` });
-        else if(prevCenter && !newCenter) _pushChatMsg({ system: true, text: `System center (${prevCenter}) was removed` });
-        else if(prevCenter && newCenter) _pushChatMsg({ system: true, text: `System center changed from ${prevCenter} to ${newCenter}` });
+      if(newCenter !== prevCenter && typeof MP !== 'undefined' && typeof MP.pushSystemNotice === 'function'){
+        if(!prevCenter && newCenter) MP.pushSystemNotice(`System center set to ${newCenter}`);
+        else if(prevCenter && !newCenter) MP.pushSystemNotice(`System center (${prevCenter}) was removed`);
+        else if(prevCenter && newCenter) MP.pushSystemNotice(`System center changed from ${prevCenter} to ${newCenter}`);
       }
 
       const hasCenter = !!newCenter;
@@ -783,23 +796,230 @@
 
   // Host: 'locks-changed' always carries the full current snapshot, so it's
   // the single source of truth on that side.
-  Collab.on('locks-changed', snapshot => _setLockOwnersFromSnapshot(snapshot));
+  Collab.on('locks-changed', snapshot => {
+    _setLockOwnersFromSnapshot(snapshot);
+    if(typeof drawViewport === 'function') drawViewport();
+  });
 
   // Peer: only incremental updates arrive after the initial snapshot in
   // 'state-sync' above — track them ourselves.
-  Collab.on('lock-ack', d => { lockOwners[d.body] = d.peerId; _refreshLockUI(); });
-  Collab.on('unlock',   d => { delete lockOwners[d.body]; _refreshLockUI(); });
+  Collab.on('lock-ack', d => {
+    lockOwners[d.body] = d.peerId;
+    _refreshLockUI();
+    if(typeof drawViewport === 'function') drawViewport();
+  });
+  Collab.on('unlock', d => {
+    delete lockOwners[d.body];
+    _refreshLockUI();
+    if(typeof drawViewport === 'function') drawViewport();
+  });
   Collab.on('lock-deny', d => {
     // Someone else already had it (race on simultaneous select) — reflect
     // reality instead of pretending we got the lock.
     lockOwners[d.body] = d.lockedBy;
     _refreshLockUI();
+    const who = peerInfo[d.lockedBy]?.name || 'Another player';
+    if(typeof showEditorToast === 'function') showEditorToast(`${d.body} is being edited by ${who}`, 'warn');
+    if(typeof SFX !== 'undefined' && SFX.warning) SFX.warning();
+    if(typeof drawViewport === 'function') drawViewport();
   });
 
+  // ── Live Remote Cursors & Viewport Presence ──
+  const remoteCursors = new Map(); // peerId -> { wx, wy, selected, ts }
+  let cursorsEnabled = true;
+  try {
+    const saved = localStorage.getItem('sfs_mp_cursors');
+    if(saved === '0') cursorsEnabled = false;
+  } catch(e){}
+
+  let _cursorFadeTimer = null;
+  function _scheduleCursorRedraw(){
+    if(typeof drawViewport === 'function') drawViewport();
+    clearTimeout(_cursorFadeTimer);
+    if(remoteCursors.size > 0 && Collab.isActive()){
+      _cursorFadeTimer = setTimeout(() => {
+        const now = Date.now();
+        let any = false;
+        for(const [pid, cur] of remoteCursors){
+          if(now - cur.ts > 6500) remoteCursors.delete(pid);
+          else any = true;
+        }
+        if(typeof drawViewport === 'function') drawViewport();
+        if(any) _scheduleCursorRedraw();
+      }, 1500);
+    }
+  }
+
+  Collab.on('cursor', d => {
+    if(!d || !d.peerId || d.peerId === _me().peerId) return;
+    remoteCursors.set(d.peerId, { wx: d.wx, wy: d.wy, selected: d.selected || null, ts: Date.now() });
+    if(cursorsEnabled) _scheduleCursorRedraw();
+  });
+
+  // Broadcast local pointer world-position over the viewport when in a session
+  const _vpEl = document.getElementById('viewport');
+  if(_vpEl){
+    _vpEl.addEventListener('pointermove', e => {
+      if(!Collab.isActive() || typeof screenToWorld !== 'function') return;
+      const rect = _vpEl.getBoundingClientRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
+      const w = screenToWorld(sx, sy);
+      if(w && Number.isFinite(w.x) && Number.isFinite(w.y)){
+        Collab.sendCursor(w.x, w.y, typeof selectedBody !== 'undefined' ? selectedBody : null);
+      }
+    }, { passive: true });
+  }
+
+  function drawViewportPresence(ctx2, W, H){
+    if(!Collab.isActive() || !ctx2) return;
+    const meId = _me().peerId;
+    const now = Date.now();
+
+    ctx2.save();
+
+    // 1. Remote lock halos + editor badges around bodies locked by other peers
+    if(typeof bodyWorldPos !== 'undefined' && typeof worldToScreen === 'function' && typeof bodies !== 'undefined'){
+      for(const [bodyName, ownerId] of Object.entries(lockOwners)){
+        if(!ownerId || ownerId === meId) continue;
+        const wp = bodyWorldPos[bodyName];
+        const b = bodies[bodyName];
+        if(!wp || !b) continue;
+        const sp = worldToScreen(wp.x, wp.y);
+        if(!sp || sp.x < -200 || sp.x > W + 200 || sp.y < -200 || sp.y > H + 200) continue;
+
+        const info = peerInfo[ownerId] || {};
+        const col = info.color || '#ffd54f';
+        const peerName = info.name || 'Peer';
+        const physR = (b.data?.BASE_DATA?.radius || 0) * (typeof AU_PX !== 'undefined' && typeof AU_METERS !== 'undefined' ? (AU_PX / AU_METERS) : 0) * (typeof vpZ !== 'undefined' ? vpZ : 1);
+        const haloR = Math.max(14, Math.min(Math.max(physR + 8, 16), Math.hypot(W, H) * 0.42));
+
+        ctx2.save();
+        ctx2.strokeStyle = col;
+        ctx2.lineWidth = 2;
+        ctx2.setLineDash([6, 4]);
+        ctx2.globalAlpha = 0.9;
+        ctx2.beginPath();
+        ctx2.arc(sp.x, sp.y, haloR, 0, Math.PI * 2);
+        ctx2.stroke();
+        ctx2.setLineDash([]);
+
+        // Floating pill badge above the locked body
+        const tag = `✎ ${peerName}`;
+        ctx2.font = '600 10px "JetBrains Mono", monospace';
+        const tw = ctx2.measureText(tag).width;
+        const bx = Math.max(8, Math.min(W - tw - 16, sp.x - (tw + 12) * 0.5));
+        const by = Math.max(8, sp.y - haloR - 22);
+        ctx2.fillStyle = 'rgba(10,14,24,0.88)';
+        ctx2.strokeStyle = col;
+        ctx2.lineWidth = 1.2;
+        ctx2.beginPath();
+        if(ctx2.roundRect) ctx2.roundRect(bx, by, tw + 12, 17, 8);
+        else ctx2.rect(bx, by, tw + 12, 17);
+        ctx2.fill();
+        ctx2.stroke();
+        ctx2.fillStyle = col;
+        ctx2.textAlign = 'left';
+        ctx2.textBaseline = 'middle';
+        ctx2.fillText(tag, bx + 6, by + 8.8);
+        ctx2.restore();
+      }
+    }
+
+    // 2. Remote peer world-space cursors
+    if(cursorsEnabled && typeof worldToScreen === 'function'){
+      for(const [pid, cur] of remoteCursors){
+        if(pid === meId) continue;
+        const age = now - cur.ts;
+        if(age > 6500){ remoteCursors.delete(pid); continue; }
+        const alpha = age > 3500 ? Math.max(0, 1 - (age - 3500) / 3000) : 0.95;
+        if(alpha <= 0.02) continue;
+
+        const sp = worldToScreen(cur.wx, cur.wy);
+        if(!sp || sp.x < -40 || sp.x > W + 40 || sp.y < -40 || sp.y > H + 40) continue;
+
+        const info = peerInfo[pid] || {};
+        const col = info.color || '#4fc3f7';
+        const peerName = info.name || 'Peer';
+
+        ctx2.save();
+        ctx2.globalAlpha = alpha;
+        ctx2.translate(sp.x, sp.y);
+
+        // Crisp pointer arrow
+        ctx2.beginPath();
+        ctx2.moveTo(0, 0);
+        ctx2.lineTo(0, 15);
+        ctx2.lineTo(4.2, 11.4);
+        ctx2.lineTo(7.4, 17.2);
+        ctx2.lineTo(9.8, 16);
+        ctx2.lineTo(6.6, 10.2);
+        ctx2.lineTo(11.6, 10.2);
+        ctx2.closePath();
+        ctx2.fillStyle = col;
+        ctx2.fill();
+        ctx2.strokeStyle = 'rgba(6,10,18,0.92)';
+        ctx2.lineWidth = 1.4;
+        ctx2.stroke();
+
+        // Compact name pill beside cursor
+        ctx2.font = '600 9.5px "JetBrains Mono", monospace';
+        const tw = ctx2.measureText(peerName).width;
+        const px = 12, py = 11;
+        ctx2.fillStyle = 'rgba(10,14,24,0.88)';
+        ctx2.strokeStyle = col;
+        ctx2.lineWidth = 1;
+        ctx2.beginPath();
+        if(ctx2.roundRect) ctx2.roundRect(px, py, tw + 10, 16, 4);
+        else ctx2.rect(px, py, tw + 10, 16);
+        ctx2.fill();
+        ctx2.stroke();
+        ctx2.fillStyle = '#eaf2ff';
+        ctx2.textAlign = 'left';
+        ctx2.textBaseline = 'middle';
+        ctx2.fillText(peerName, px + 5, py + 8.3);
+        ctx2.restore();
+      }
+    }
+
+    ctx2.restore();
+  }
+
+  window.CollabSync = {
+    getRemoteLocks: () => ({ ...lockOwners }),
+    getPeerEditingBody: (peerId) => {
+      for(const [body, owner] of Object.entries(lockOwners)){
+        if(owner === peerId) return body;
+      }
+      const cur = remoteCursors.get(peerId);
+      return cur?.selected || null;
+    },
+    getRemoteCursors: () => remoteCursors,
+    isCursorsEnabled: () => cursorsEnabled,
+    setCursorsEnabled: (v) => {
+      cursorsEnabled = !!v;
+      try { localStorage.setItem('sfs_mp_cursors', cursorsEnabled ? '1' : '0'); } catch(e){}
+      if(typeof drawViewport === 'function') drawViewport();
+    },
+    drawViewportPresence
+  };
+
   Collab.on('peer-joined', d => { peerInfo[d.peerId] = d.info || {}; });
-  Collab.on('peer-left',   d => { delete peerInfo[d.peerId]; }); // any locks they held are released host-side via individual 'unlock' broadcasts already
-  Collab.on('left',              () => { lockOwners = {}; peerInfo = {}; _refreshLockUI(); _hideJoinLoadingScreen(); _hideReconnectBanner(); });
-  Collab.on('host-disconnected', () => { lockOwners = {}; peerInfo = {}; _refreshLockUI(); _hideJoinLoadingScreen(); });
+  Collab.on('peer-left',   d => {
+    delete peerInfo[d.peerId];
+    remoteCursors.delete(d.peerId);
+    if(typeof drawViewport === 'function') drawViewport();
+  });
+  Collab.on('left', () => {
+    lockOwners = {}; peerInfo = {}; remoteCursors.clear();
+    _refreshLockUI(); _hideJoinLoadingScreen(); _hideReconnectBanner();
+    if(typeof drawViewport === 'function') drawViewport();
+  });
+  Collab.on('host-disconnected', () => {
+    lockOwners = {}; peerInfo = {}; remoteCursors.clear();
+    _refreshLockUI(); _hideJoinLoadingScreen();
+    if(typeof drawViewport === 'function') drawViewport();
+  });
 
   // ── Remote edits: apply the incoming patch. broadcastEdit() below always
   // sends the WHOLE rebuilt `data` object for a body (matching how
@@ -880,7 +1100,9 @@
     const rank = { visitor: 0, member: 1, manager: 2 };
     const myRole = Collab.getMyInfo().role;
     if(rank[myRole] < rank[minRole]){
-      alert(`Your role (${myRole}) doesn't allow ${what}.${myRole === 'member' ? ' Ask a manager.' : ''}`);
+      const msg = `Your role (${myRole}) doesn't allow ${what}.${myRole === 'member' ? ' Ask a manager.' : ''}`;
+      if(typeof showEditorToast === 'function') showEditorToast(msg, 'warn');
+      if(typeof SFX !== 'undefined' && SFX.warning) SFX.warning();
       return true;
     }
     return false;

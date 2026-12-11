@@ -113,6 +113,7 @@ function fillTagRow(name) {
 // Open/close picker
 function sbTagOpenPicker() {
   if(!selectedBody) return;
+  if(typeof SFX !== 'undefined') SFX.click();
   const picker = document.getElementById('sbb-tag-picker');
   picker.style.display = picker.style.display === 'none' ? '' : 'none';
   if(picker.style.display !== 'none') {
@@ -168,6 +169,7 @@ function sbTagToggle(name, tag) {
   // Always operate on selectedBody — name may be stale if body was switched
   const target = (name && bodies[name]) ? name : selectedBody;
   if(!target || !bodies[target]) return;
+  if(typeof SFX !== 'undefined') SFX.click();
   const tags = _sbGetTags(target);
   const idx  = tags.findIndex(t => t.toLowerCase() === tag.toLowerCase());
   if(idx >= 0) tags.splice(idx, 1);
@@ -181,6 +183,7 @@ function sbTagToggle(name, tag) {
 function sbTagRemove(name, tag) {
   const target = (name && bodies[name]) ? name : selectedBody;
   if(!target || !bodies[target]) return;
+  if(typeof SFX !== 'undefined') SFX.click();
   const tags = _sbGetTags(target).filter(t => t.toLowerCase() !== tag.toLowerCase());
   _sbSetTags(target, tags);
   fillTagRow(target);
@@ -373,7 +376,8 @@ function updateBodyIcon(r, g, b, a){
 }
 
 function selectBody(name){
-  // Blur any focused input before switching bodies to prevent data transfer
+  // Commit any in-progress text edits or pending rename BEFORE switching bodies
+  if (typeof flushSidebarEdits === 'function') flushSidebarEdits();
   if (document.activeElement && document.activeElement.blur) {
     document.activeElement.blur();
   }
@@ -393,6 +397,11 @@ function openSidebar(){
   setTimeout(resizeViewport, 360);
 }
 function closeSidebar(){
+  // Commit any uncommitted text edits / pending rename before closing
+  if (typeof flushSidebarEdits === 'function') flushSidebarEdits();
+  if (document.activeElement && document.activeElement.closest?.('#sidebar') && document.activeElement.blur) {
+    document.activeElement.blur();
+  }
   document.getElementById('sidebar').classList.remove('open');
   document.getElementById('statusbar').style.right='0';
   selectedBody=null;
@@ -1487,10 +1496,10 @@ function fillSidebar(name){
   const hdrScale = hdrMult > 1 ? hdrMult : 1;
   setCpick('b-cpick','b-chex','b-cr','b-cg','b-cb',
     mc.r/hdrScale, mc.g/hdrScale, mc.b/hdrScale,
-    'b-ca-slider','b-ca-val','b-ca', mc.a||1);
+    'b-ca-slider','b-ca-val','b-ca', mc.a ?? 1);
   setVal('b-hdr', hdrScale.toFixed(1));
   // Draw map-color sphere icon (uses clamped 0-1 values for the picker)
-  updateBodyIcon(mc.r/hdrScale, mc.g/hdrScale, mc.b/hdrScale, mc.a||1);
+  updateBodyIcon(mc.r/hdrScale, mc.g/hdrScale, mc.b/hdrScale, mc.a ?? 1);
   setTog('b-sig', BD.significant); setTog('b-rc', BD.rotateCamera);
 
   // Achievements
@@ -2022,6 +2031,40 @@ function getCpick(rId, gId, bId, aHid, hdrId){
 // Every input/change in the sidebar instantly writes back to bodies[selectedBody].data
 // and redraws. "Apply Changes" is now just a save-confirmation, not the only sync point.
 
+let _liveSyncRafId = null;
+let _sbTextDebounceTimer = null;
+
+function flushSidebarEdits(){
+  if(_sbTextDebounceTimer){ clearTimeout(_sbTextDebounceTimer); _sbTextDebounceTimer = null; }
+  if(liveSync._rafPending){
+    if(_liveSyncRafId != null) cancelAnimationFrame(_liveSyncRafId);
+    _liveSyncRafId = null;
+    liveSync._rafPending = false;
+  }
+  if(!selectedBody || !bodies[selectedBody] || liveSync._filling) return;
+  // Flush any pending body rename typed into #sbb-name-input without pressing Enter
+  const nameInp = document.getElementById('sbb-name-input');
+  if(nameInp && nameInp.value.trim() && nameInp.value.trim() !== selectedBody){
+    if(typeof finaliseRename === 'function') finaliseRename(nameInp.value);
+  }
+  // Synchronously commit all sidebar fields right now
+  if(!liveSync._undoPending){
+    liveSync._preEditSnapshot = JSON.stringify(bodies);
+  }
+  _liveSyncNow();
+  if(liveSync._preEditSnapshot){
+    const after = JSON.stringify(bodies);
+    if(liveSync._preEditSnapshot !== after){
+      undoStack.push(liveSync._preEditSnapshot);
+      if(undoStack.length > MAX_UNDO) undoStack.shift();
+      const ub = document.getElementById('undo-btn');
+      if(ub){ ub.disabled = false; ub.classList.add('undo-active'); }
+    }
+    liveSync._undoPending = false;
+    liveSync._preEditSnapshot = null;
+  }
+}
+
 function liveSync(){
   if(liveSync._filling) return;
   if(!selectedBody) return;
@@ -2034,11 +2077,11 @@ function liveSync(){
     liveSync._preEditSnapshot = JSON.stringify(bodies);
     setTimeout(()=>{
       const after = JSON.stringify(bodies);
-      if(liveSync._preEditSnapshot !== after){
+      if(liveSync._preEditSnapshot && liveSync._preEditSnapshot !== after){
         undoStack.push(liveSync._preEditSnapshot);
         if(undoStack.length > MAX_UNDO) undoStack.shift();
-        document.getElementById('undo-btn').disabled = false;
-        document.getElementById('undo-btn').classList.add('undo-active');
+        const ub = document.getElementById('undo-btn');
+        if(ub){ ub.disabled = false; ub.classList.add('undo-active'); }
       }
       liveSync._undoPending = false;
       liveSync._preEditSnapshot = null;
@@ -2050,8 +2093,9 @@ function liveSync(){
   // without this every keystroke queues a synchronous full render.
   if(liveSync._rafPending) return;
   liveSync._rafPending = true;
-  requestAnimationFrame(() => {
+  _liveSyncRafId = requestAnimationFrame(() => {
     liveSync._rafPending = false;
+    _liveSyncRafId = null;
     _liveSyncNow();
   });
 }
@@ -2331,10 +2375,12 @@ function _liveSyncNow(){
 
 // Wire liveSync to every input element inside the sidebar body
 // Delegated real-time sync: catches all current AND dynamically-added sidebar inputs/selects.
-// This fires liveSync on any input or change event bubbling up from the sidebar.
+// Text/textarea inputs commit via a fast 180ms debounce while typing AND synchronously on
+// blur/change/body-switch/sidebar-close so edits always save even if Enter is never pressed.
 document.getElementById('sidebar').addEventListener('input',  e => {
   // bsearch-input is a search filter, not a body-data field — don't trigger liveSync
   if(e.target.id === 'bsearch-input') return;
+  if(e.target.id === 'sbb-name-input' || e.target.id === 'sbb-tag-custom-input') return;
   // or-period / or-period-unit: handled by updateSMAFromPeriod / attachPeriodParser — skip here
   if(e.target.id === 'or-period' || e.target.id === 'or-period-unit') return;
   // hm-raw-view: live sync — push raw text into the hidden textarea then refresh
@@ -2352,20 +2398,49 @@ document.getElementById('sidebar').addEventListener('input',  e => {
     if(!liveSync._filling) liveSync();
     return;
   }
-  // Defer liveSync on text inputs to blur event — prevents lag while typing
-  if(e.target.type === 'text') return;
+  // Debounced live save for text/textarea inputs — avoids per-keystroke lag while
+  // ensuring values save automatically even without pressing Enter or blurring.
+  if(e.target.type === 'text' || e.target.tagName === 'TEXTAREA'){
+    if(!liveSync._filling){
+      clearTimeout(_sbTextDebounceTimer);
+      _sbTextDebounceTimer = setTimeout(() => {
+        _sbTextDebounceTimer = null;
+        if(!liveSync._filling) liveSync();
+      }, 180);
+    }
+    return;
+  }
   if(!liveSync._filling) liveSync();
 });
 document.getElementById('sidebar').addEventListener('change', e => {
-  if(e.target.id === 'bsearch-input') return;
+  if(e.target.id === 'bsearch-input' || e.target.id === 'sbb-tag-custom-input') return;
   if(e.target.id === 'hm-raw-view') return;
   if(e.target.id === 'or-period-unit') return;  // handled by attachPeriodParser
-  if(!liveSync._filling) liveSync();
+  if(e.target.id === 'sbb-name-input'){
+    finaliseRename(e.target.value);
+    return;
+  }
+  if(!liveSync._filling){
+    clearTimeout(_sbTextDebounceTimer);
+    _sbTextDebounceTimer = null;
+    if(e.target.type === 'text' || e.target.tagName === 'TEXTAREA') flushSidebarEdits();
+    else liveSync();
+  }
 });
-// Catch blur on text inputs to trigger liveSync after typing is done
+// Catch blur on text/number/textarea inputs to commit synchronously right away
 document.getElementById('sidebar').addEventListener('blur', e => {
-  if(e.target.type === 'text' && e.target.id !== 'bsearch-input' && e.target.id !== 'hm-raw-view'){
-    if(!liveSync._filling) liveSync();
+  const id = e.target.id;
+  if(id === 'bsearch-input' || id === 'hm-raw-view' || id === 'sbb-tag-custom-input') return;
+  if(id === 'sbb-name-input'){
+    finaliseRename(e.target.value);
+    return;
+  }
+  if(e.target.type === 'text' || e.target.type === 'number' || e.target.tagName === 'TEXTAREA'){
+    if(!liveSync._filling){
+      clearTimeout(_sbTextDebounceTimer);
+      _sbTextDebounceTimer = null;
+      flushSidebarEdits();
+    }
   }
 }, true);  // use capture to catch blur events
 // Delegated click on all toggles — fires after their own onclick toggles the class
@@ -3164,10 +3239,11 @@ function addDayNightCycle(opts){
   }
 
   const bodyData = {
+    editor: 'Day/Night',
     BASE_DATA: {
       radius: invisRadius,
       gravity: 0,
-      mapColor: { r: 0, g: 0, b: 0, a: 0 },   // fully transparent — the body itself is invisible
+      mapColor: { r: 0, g: 0, b: 0, a: 0 },   // black & fully transparent — shadow body itself is invisible
       significant: false,
       rotateCamera: false
     },
@@ -3177,7 +3253,7 @@ function addDayNightCycle(opts){
       eccentricity: 0,
       argumentOfPeriapsis: 0,
       direction: 1,
-      multiplierSOI: 2.5,
+      multiplierSOI: 0,
       smaDifficultyScale: {},
       soiDifficultyScale: {}
     },
@@ -3200,6 +3276,7 @@ function addDayNightCycle(opts){
     icon: 'moon'
   };
 
+  if(typeof SFX !== 'undefined') SFX.positive();
   syncAddBodyBtn();
   if(typeof tagDdSyncBtn === 'function') tagDdSyncBtn();
   updateStatusBar();
@@ -3217,6 +3294,13 @@ function updateDayNightCycle(name, opts){
   if(!b || !b.data?.FRONT_CLOUDS_DATA) return;
   const o = opts || {};
   const d = b.data;
+
+  // Keep shadow body invisible, black, 0 SOI, and without any atmosphere height
+  if(d.BASE_DATA) d.BASE_DATA.mapColor = { r: 0, g: 0, b: 0, a: 0 };
+  b.color = '#000000';
+  if(d.ORBIT_DATA) d.ORBIT_DATA.multiplierSOI = 0;
+  delete d.ATMOSPHERE_PHYSICS_DATA;
+  delete d.ATMOSPHERE_VISUALS_DATA;
 
   if(o.darkness != null){
     const oldTex = d.FRONT_CLOUDS_DATA.cloudsTexture;

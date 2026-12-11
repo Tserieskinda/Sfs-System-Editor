@@ -1,195 +1,334 @@
 /**
- * namegen.js — Linguistic Planet Name Generator
+ * namegen.js — Context-Aware Astronomical & Linguistic Name Generator
+ * Generates rich, pronounceable, body-type-aware names (stars, black holes,
+ * gas/ice giants, earth-like, desert/lava, icy, moons, asteroids, barycentres)
+ * with clean phonotactics, catalog/mythic variety, and system-wide uniqueness.
  */
 
 const NameGen = (() => {
 
-  // ── Phoneme pools ──────────────────────────────────────────────────────
-
-  const ONSET = {
-    // Planets & Stars — harsh/majestic consonant clusters, balanced A-Z
-    cosmic:   ['Drak','Brak','Kron','Vron','Thal','Ghal','Ghor','Bron',
-               'Krad','Vrax','Grax','Drex','Klex','Thrak','Vryn','Blax',
-               'Strax','Chron','Brax','Tron','Gryn','Wrath','Stak','Sprak',
-               'Aldr','Andr','Athr','Abr','Morn','Sorn','Rhal','Neth'],
-
-    // Moons & Ice — soft, melodic, goddess-like
-    feminine: ['Syl','Lyn','Cael','Ner','Pho','Cyr','Lys','Nyv',
-               'Ith','Ely','Myv','Orph','Lyv','Nev','Sylv','Celyn',
-               'Myra','Lyra','Vera','Gai','Selar','Nyra','Thei',
-               'Aria','Aela','Alys','Avra','Caer','Phel','Miren'],
-
-    // Gas Giants — flowing L/R
-    liquid:   ['Lun','Lyr','Lax','Lom','Lox','Luv','Laz','Lyv',
-               'Ran','Ral','Rim','Rix','Riv','Ron','Rul','Rum','Ryn','Raz',
-               'Lan','Ren','Alun','Aran','Aral','Alon','Alyr','Aryn'],
+  // ── Archetype-specific syllable & root pools ───────────────────────────
+  const POOLS = {
+    star: {
+      onset: ['Sol','Hel','Aur','Vael','Kael','Alt','Rig','Cyg','Den','Ald','Syr','Veg','Ant','Pol','Arc','Cap','Oph','Lyr','Cen','Ser','Thal','Hyper','Eos','Aet','Phoeb','Zeph','Or','Tar','Val','Kor'],
+      mid:   ['ar','el','or','an','ir','al','en','ul','is','os','ae','ia','eo','io','au','ra','la','na','ri','va'],
+      coda:  ['ion','is','os','us','ar','or','on','an','el','a','ia','ea','eus','ius','aeon','aris','oris','alis','en'],
+      rare:  ['Solara','Aurelion','Helios','Vaelor','Altairis','Cygnara','Aldebara','Vespera','Caelestis','Hyperion','Luminar','Pyrelis','Sovereign','Radiant','Kaelen'],
+      suffix:[' Prime',' Major',' Minor',' A',' B',' Alpha',' Australis',' Borealis'],
+      suffixChance: 0.14,
+      catalogChance: 0.14,
+      catalogPrefixes: ['HD','HIP','HR','Gliese','Kepler','TRAPPIST','Wolf','Ross','LHS','TOI','Tau','Epsilon','Sigma','Delta','Gamma'],
+    },
+    blackhole: {
+      onset: ['Nox','Umb','Ereb','Abyss','Vesp','Khar','Nih','Mael','Vor','Styg','Obs','Shad','Tart','Chth','Acher','Teneb','Sable','Rift','Null','Onyx'],
+      mid:   ['ar','or','ul','ix','en','os','an','ir','um','ra','ro','va','th','k'],
+      coda:  ['on','is','us','ax','ix','or','um','ar','os','eth','oth','yn','a'],
+      rare:  ['Erebus','Noxis','Umbrax','Abyssar','Vesperon','Acheron','Tartarus','Maelstrom','Singularis','Oblivion','Eventide','Darkstar'],
+      suffix:[' X-1',' X-2',' X-3',' IX',' Omega',' Void',' Deep',' Zero',' Prime'],
+      suffixChance: 0.25,
+      catalogChance: 0.24,
+      catalogPrefixes: ['SGR','Cygnus X','GRS','V404','TON','M87','PSR','XTE','GW','NGC'],
+    },
+    gasGiant: {
+      onset: ['Jov','Zeph','Aeth','Bor','Cael','Thal','Vort','Nimb','Temp','Bar','Gal','Khor','Kron','Mag','Olym','Sol','Str','Torn','Tyr','Ur','Val','Vey','Xan','Zor','Bram','Ghor','Lom','Ral','Alon'],
+      mid:   ['ar','or','al','ol','er','ul','an','on','ara','ora','ala','era','ula','ona','ir','um'],
+      coda:  ['on','or','ar','us','os','an','is','ax','ox','urn','orm','alis','ion','eus','a'],
+      rare:  ['Jovara','Zephiron','Aetheris','Thalassor','Vortalis','Nimbora','Boreon','Tempestia','Kronara','Solvane','Colossus','Goliath'],
+      suffix:[' Major',' Prime',' IV',' V',' VI',' VII',' Magnus',' Maxima'],
+      suffixChance: 0.12,
+      catalogChance: 0.08,
+      catalogPrefixes: ['HD','Kepler','WASP','HAT-P','KELT','XO'],
+    },
+    iceGiant: {
+      onset: ['Cael','Bor','Neph','Glac','Cry','Thal','Vey','Lyr','Ael','Cer','Mir','Ner','Pel','Syr','Teth','Var','Zep','Alv','Brin','Fros','Kyr','Niv'],
+      mid:   ['ar','el','il','or','ur','an','en','in','ia','ea','ir','ul'],
+      coda:  ['us','is','on','ia','ea','ar','or','en','a','alis','ion','eus'],
+      rare:  ['Caelum','Borealis','Nephelis','Cryon','Veyra','Thalassa','Nereus','Syrinx','Glaciara','Aurelia'],
+      suffix:[' Outer',' Far',' VII',' VIII',' IX',' Borealis',' Minor'],
+      suffixChance: 0.12,
+      catalogChance: 0.08,
+      catalogPrefixes: ['GJ','Kepler','TOI','HD'],
+    },
+    earthlike: {
+      onset: ['Verd','Aur','Thal','Cal','Sylv','Elyr','Mar','Sol','Aval','Lum','Terr','Gai','Eden','Flor','Ser','Val','Mir','Cael','Alv','Bel','Cor','Del','El','Lar','Ner','Or','Pel','Syr','Vyr'],
+      mid:   ['an','en','in','ar','er','ir','al','el','il','or','ia','ea','ra','la','na','va','li'],
+      coda:  ['ia','ea','a','is','on','en','ar','or','in','al','el','ra','la','na','tis','lia','ria','via'],
+      rare:  ['Aurelia','Verdantia','Thalassa','Elyria','Sylvania','Calypso','Avalon','Lumina','Terra Nova','Arcadia','Hesperia','Pacifica'],
+      suffix:[' Prime',' Nova',' II',' III',' IV'],
+      suffixChance: 0.10,
+      catalogChance: 0.06,
+      catalogPrefixes: ['Kepler','TOI','GJ','TRAPPIST'],
+    },
+    hot: {
+      onset: ['Pyr','Ign','Khar','Cind','Sir','Vulc','Ash','Scor','Ferr','Ar','Brak','Drak','Krad','Morn','Rhal','Sorn','Thrak','Vrax','Cald','Embr','Fyr','Heph','Krak','Magm','Solf','Torr','Zhar'],
+      mid:   ['ar','er','or','ur','an','on','ak','ek','ok','ra','ro','ri','al','el'],
+      coda:  ['is','us','os','ar','or','ax','ex','ox','a','ia','on','an','um','es','ath'],
+      rare:  ['Pyrrha','Ignis','Kharak','Cinderis','Vulcanis','Sirocco','Scoria','Ashara','Hephaestus','Caldera','Solferino','Brimstone'],
+      suffix:[' Prime',' I',' II',' Inferna',' Minor'],
+      suffixChance: 0.12,
+      catalogChance: 0.07,
+      catalogPrefixes: ['CoRoT','Kepler','K2','HD'],
+    },
+    icy: {
+      onset: ['Glac','Bor','Niv','Cry','Valk','Ym','Eir','Sval','Tund','Fros','Kald','Rime','Skad','Vint','Ael','Cyr','Isk','Kyr','Lyr','Myr','Nyr','Syr','Thul','Vyr'],
+      mid:   ['ar','er','ir','or','al','el','il','an','en','in','is','ri','li','ni'],
+      coda:  ['is','a','ia','ea','on','en','ir','ar','or','us','yn','yra','na','la','ra'],
+      rare:  ['Glacis','Nivis','Eira','Valkyra','Thule','Skadi','Ymiris','Tundris','Rimefall','Boreas','Kaldora','Svalbard'],
+      suffix:[' Far',' Rim',' VIII',' IX',' X',' Minor'],
+      suffixChance: 0.12,
+      catalogChance: 0.07,
+      catalogPrefixes: ['GJ','LHS','TOI','OGLE'],
+    },
+    moon: {
+      onset: ['Sel','Lyr','Ner','Cal','Phaed','Orph','El','Mir','Thal','Cer','Syl','Cael','Pho','Lys','Nyv','Ith','Ely','Myr','Ver','Ael','Al','Ar','Av','Caer','Phel','Hal','Lar','Mel','Nai','Teth'],
+      mid:   ['a','e','i','o','ra','la','na','ma','va','li','ni','ri','el','il','ar','er','in','en'],
+      coda:  ['a','ia','ea','na','ra','la','is','e','o','on','en','in','lia','ria','nia','una','era','ina','ova','ara','ela','yra','via','mia'],
+      rare:  ['Selene','Lyra','Nereis','Elara','Phaedra','Miriel','Thalia','Orphia','Caelia','Callia','Naiada','Halcyon','Vesper','Alcyone'],
+      suffix:[' Minor',' II',' III',' IV',' V'],
+      suffixChance: 0.08,
+      catalogChance: 0.04,
+      catalogPrefixes: ['S/2024','S/2025','S/2026'],
+    },
+    asteroid: {
+      onset: ['Vest','Pall','Korr','Benn','Ryug','Er','Juno','Hyg','Psy','Id','Gasp','Math','Itok','Apoph','Ceres','Dact','Hekt','Ikar','Kall','Lutet','Nem','Ork','Phol','Quao','Sedn','Varun'],
+      mid:   ['a','e','i','o','u','ar','er','or','an','on','al','el'],
+      coda:  ['a','o','us','is','os','on','ar','or','es','ix','ax','um','u','e'],
+      rare:  ['Vesta','Pallas','Bennu','Ryugu','Psyche','Hygiea','Lutetia','Mathilde','Itokawa','Eros','Gaspra','Ida','Dactyl'],
+      suffix:[''],
+      suffixChance: 0.0,
+      catalogChance: 0.30,
+      catalogPrefixes: ['2024','2025','2026','1998','2004','2019','2021'],
+    },
   };
 
-  const MID = {
-    // Hard consonant bridge — fits cosmic/liquid onsets
-    closed:   ['an','en','in','on','un','ar','er','ir','or','ur',
-               'al','el','il','ol','ul','am','em','im','om','um'],
-    // Light vowel bridge — fits feminine onsets, avoids double-vowel pile-up
-    soft:     ['ra','la','na','ma','sa','va','li','ni','ri','mi',
-               'ta','ca','da','fa','ga','ha','ka','pa','wa','xa'],
-    // Rich vowel bridge — gas giants
-    flowing:  ['ara','era','ira','ora','ura','ala','ela','ila','ola','ula',
-               'ana','ena','ina','ona','una','ama','ema','ima','oma','uma'],
-  };
-
-  const CODA = {
-    // Planet/Star endings — strong, archaic
-    archaic:  ['ion','eon','ium','eum','ius','eus','aus','ous','ias','eas',
-               'aon','yon','uon','aum','yum','uum','yus','yas','oas','uas'],
-    // Moon/Ice endings — goddess-like, all start with consonant
-    feminine: ['na','ra','la','nia','lia','ria','una','era','ina','ona',
-               'ura','ela','ira','ova','ava','eva','ara','ola','yna','yra',
-               'illa','ella','essa','enna','issa','arra','etta','olia','via','mia'],
-    // Gas giant endings
-    resonant: ['or','ar','ur','on','an','un','ax','ix','ox','ex',
-               'orm','arn','urm','onx','anx','unx','arl','orl','url','erl'],
-  };
-
-  // ── Suffixes ───────────────────────────────────────────────────────────
-
-  const SUFFIX = {
-    scientific: [' Prime',' Major',' Minor',' Proxima',' Secundus',' Tertius',
-                 ' Maximus',' Minimus',' Centralis',' Australis',' Borealis',
-                 ' Orientalis',' Occidentalis',' Superior',' Inferior',
-                 ' Novus',' Vetus',' Magnus',' Altus',' Profundus',
-                 ' Caelestis',' Solaris',' Lunaris',' Stellaris',' Medius'],
-    greek:      [' Alpha',' Beta',' Gamma',' Delta',' Epsilon',' Zeta',
-                 ' Eta',' Theta',' Iota',' Kappa',' Lambda',' Mu',
-                 ' Nu',' Xi',' Omicron',' Pi',' Rho',' Sigma',
-                 ' Tau',' Upsilon',' Phi',' Chi',' Psi',' Omega'],
-    numeral:    [' I',' II',' III',' IV',' V',' VI',' VII',' VIII',' IX',' X',
-                 ' XI',' XII',' XIII',' XIV',' XV',' XVI',' XVII',' XVIII',' XIX',' XX'],
-    descriptor: [' Deep',' Far',' Dark',' Bright',' Lost',' Void',
-                 ' Grey',' Red',' Blue',' Gold',' Black',' White',
-                 ' Silent',' Hollow',' Ashen',' Pale',' Dim',' Cold',
-                 ' Burning',' Frozen',' Broken',' Drifting',' Wandering',' Forsaken',
-                 ' Ancient',' Sunken',' Ruined',' Scarred',' Veiled',' Hidden',
-                 ' New',' Old',' Twin',' Dead',' Fading',' Shattered'],
-    station:    [' Station',' Outpost',' Relay',' Beacon',' Depot',' Nexus',
-                 ' Hub',' Node',' Port',' Gate',' Bastion',' Citadel',
-                 ' Watch',' Keep',' Hold',' Reach',' Crossing',' Junction'],
-    none:       [''],
-  };
-
-  const PREFIX_ROMAN   = ['I','II','III','IV','V','VI','VII','VIII','IX','X','XI','XII','XIII','XIV','XV','XVI','XVII','XVIII','XIX','XX'];
-  const PREFIX_GREEK   = ['Alpha','Beta','Gamma','Delta','Epsilon','Zeta','Eta','Theta','Iota','Kappa','Lambda','Mu','Nu','Xi','Pi','Rho','Sigma','Tau','Phi','Chi','Psi','Omega'];
-  const PREFIX_NUMERIC = ['2','3','4','5','6','7','8','9','10','11','12','13','14','15','16','17','18','19','20','21','22'];
-  const PREFIX_CATALOG = ['AC','BD','CD','CP','GJ','HD','HIP','HR','IC','KIC','LHS','NGC','PSR','SAO','TYC','WD','XO','YZ'];
-
-  const ALL_PREFIXES = [
-    ...PREFIX_ROMAN  .map(p => ({ label: p, kind: 'roman' })),
-    ...PREFIX_GREEK  .map(p => ({ label: p, kind: 'greek' })),
-    ...PREFIX_NUMERIC.map(p => ({ label: p, kind: 'num'   })),
-    ...PREFIX_CATALOG.map(p => ({ label: p, kind: 'cat'   })),
-  ];
-  const ALL_PREFIX_LABELS = ALL_PREFIXES.map(p => p.label);
-
-  // ── Profiles — star and planet now share 'cosmic' onset ───────────────
-  // Single unified profile — all bodies use the same pools
-  const PROFILE = { onset: 'all', mid: 'all', coda: 'all', sfx: 'all' };
-
-  // Flatten all pools into unified arrays
-  const ONSET_ALL = Object.values(ONSET).flat();
-  const MID_ALL   = Object.values(MID).flat();
-  const CODA_ALL  = Object.values(CODA).flat();
-  const SUFFIX_ALL = Object.values(SUFFIX).flat().filter(s => s !== '');
+  const ROMAN = ['I','II','III','IV','V','VI','VII','VIII','IX','X','XI','XII'];
+  const EXO_LETTERS = ['b','c','d','e','f','g','h'];
+  const AST_LETTERS = 'ABCDEFGHJKLMNOPQRSTUVWXYZ';
 
   // ── Per-pool cooldown maps ─────────────────────────────────────────────
   const _cooldowns = new Map();
   let _rollCount = 0;
 
-  function _pf(arr, poolId) {
+  function _pf(arr, poolId, rng) {
+    const r = rng || Math.random;
     const map = _cooldowns.get(poolId) || new Map();
     _cooldowns.set(poolId, map);
-    const ttl  = Math.floor(arr.length * 0.6);
+    const ttl  = Math.max(1, Math.floor(arr.length * 0.55));
     const now  = _rollCount;
     const fresh = arr.filter(x => { const e = map.get(x); return e == null || e <= now; });
     const chosen = fresh.length
-      ? fresh[Math.floor(Math.random() * fresh.length)]
+      ? fresh[Math.floor(r() * fresh.length)]
       : arr.reduce((a, b) => (map.get(a) || 0) <= (map.get(b) || 0) ? a : b);
     map.set(chosen, now + ttl);
     return chosen;
   }
 
   // ── Session pair memory ────────────────────────────────────────────────
-  const _usedPairs  = new Set();
+  const _usedNames  = new Set();
   let   _sessionBody = null;
 
   function _clearSession(newBody) {
     if (newBody === _sessionBody) return;
-    _usedPairs.clear();
+    _usedNames.clear();
     _sessionBody = newBody;
-    // Reset onset maps so reopen doesn't inherit alphabet bias
     for (const key of _cooldowns.keys()) {
       if (key.startsWith('onset:')) _cooldowns.delete(key);
     }
   }
 
-  // ── Phoneme join — drop trailing vowel from left if right starts with one
-  const _VOW = new Set(['a','e','i','o','u']);
+  // ── Smart phonotactic join ─────────────────────────────────────────────
+  const _VOW = new Set(['a','e','i','o','u','y']);
+  const _LINK_VOWELS = ['a','e','i','o'];
+  function _isVow(ch) { return !!ch && _VOW.has(ch.toLowerCase()); }
+
   function _join(l, r) {
-    return (_VOW.has(l.slice(-1).toLowerCase()) && _VOW.has(r[0].toLowerCase()))
-      ? l.slice(0, -1) + r
-      : l + r;
+    if (!l) return r;
+    if (!r) return l;
+    const lc = l.slice(-1).toLowerCase();
+    const rc = r[0].toLowerCase();
+    // Avoid identical doubled letters across boundary
+    if (lc === rc) return l + r.slice(1);
+    // Avoid triple-vowel pileups
+    if (_isVow(lc) && _isVow(rc)) {
+      const l2 = l.length >= 2 ? l.slice(-2, -1).toLowerCase() : '';
+      if (_isVow(l2) || lc === 'a' || lc === 'e' || lc === 'o') {
+        return l.slice(0, -1) + r;
+      }
+      return l + r;
+    }
+    // Avoid awkward 3+ consonant clusters (e.g. "Thrak" + "kr" or "st" + "bl")
+    const lEndC = !_isVow(lc) && l.length >= 2 && !_isVow(l.slice(-2, -1));
+    const rStartC = !_isVow(rc) && (r.length >= 2 && !_isVow(r[1]));
+    if (!_isVow(lc) && !_isVow(rc) && (lEndC || rStartC)) {
+      const lv = _LINK_VOWELS[(l.length + r.length) % _LINK_VOWELS.length];
+      return l + lv + r;
+    }
+    return l + r;
   }
 
-  function _cap(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
-  function _chance(p) { return Math.random() < p; }
+  function _cap(s) {
+    if (!s) return '';
+    return s.charAt(0).toUpperCase() + s.slice(1);
+  }
 
-  // ── Generator ──────────────────────────────────────────────────────────
-  function generate() {
+  // ── Detect body archetype from editor body object ──────────────────────
+  function _detectKind(body, bodyName) {
+    if (!body || !body.data) return 'earthlike';
+    const d = body.data;
+    const preset = (body.preset || '').toLowerCase();
+    const tags = (d.editor || '').toLowerCase();
+    if (preset === 'barycentre' || tags.includes('barycentre')) return 'barycentre';
+    if (preset === 'blackhole' || tags.includes('black hole')) return 'blackhole';
+    if (preset === 'star' || body.isCenter || tags.includes('star')) return 'star';
+    if (preset === 'gasgiant' || tags.includes('gas giant')) return 'gasGiant';
+    if (preset === 'icegiant' || tags.includes('ice giant')) return 'iceGiant';
+    if (preset === 'asteroid' || tags.includes('asteroid') || tags.includes('comet')) return 'asteroid';
+
+    const radius = d.BASE_DATA?.radius || 0;
+    const parent = d.ORBIT_DATA?.parent;
+    const parentBody = (typeof bodies !== 'undefined' && parent) ? bodies[parent] : null;
+    if (parentBody && !parentBody.isCenter) {
+      if (radius > 0 && radius < 25000) return 'asteroid';
+      return 'moon';
+    }
+    if (radius > 0 && radius < 30000) return 'asteroid';
+    if (radius >= 2.5e6 && !d.TERRAIN_DATA) return 'gasGiant';
+    if (tags.includes('icy') || tags.includes('cold') || tags.includes('dwarf')) return 'icy';
+    if (tags.includes('hot') || tags.includes('lava') || tags.includes('desert') || tags.includes('volcanic')) return 'hot';
+    if (tags.includes('earth') || tags.includes('ocean') || tags.includes('habitable') || d.WATER_DATA) return 'earthlike';
+    if (d.ATMOSPHERE_PHYSICS_DATA?.density > 0.008) return 'hot';
+    if (!d.ATMOSPHERE_PHYSICS_DATA && radius < 200000) return 'icy';
+    return 'earthlike';
+  }
+
+  function _makeCatalog(pool, kind, rng) {
+    const r = rng || Math.random;
+    const pre = _pf(pool.catalogPrefixes, 'cat:' + kind, r);
+    if (kind === 'asteroid') {
+      const l1 = AST_LETTERS[Math.floor(r() * AST_LETTERS.length)];
+      const l2 = AST_LETTERS[Math.floor(r() * AST_LETTERS.length)];
+      const num = Math.floor(r() * 290) + 1;
+      return `${pre} ${l1}${l2}${num}`;
+    }
+    if (kind === 'blackhole') {
+      const num = Math.floor(r() * 8900 + 100);
+      return `${pre}-${num}`;
+    }
+    if (kind === 'star') {
+      if (['Tau','Epsilon','Sigma','Delta','Gamma'].includes(pre)) {
+        const cons = ['Ceti','Eridani','Draconis','Cygni','Lyrae','Scorpii','Centauri','Aurigae','Persei','Orionis','Aquilae','Tauri'];
+        return `${pre} ${_pf(cons, 'cons', r)}`;
+      }
+      return `${pre} ${Math.floor(r() * 8900 + 100)}`;
+    }
+    if (kind === 'moon') {
+      return `${pre} M${Math.floor(r() * 24 + 1)}`;
+    }
+    // Exoplanet catalog name
+    const num = Math.floor(r() * 890 + 100);
+    const letIdx = Math.floor(r() * EXO_LETTERS.length);
+    return `${pre}-${num} ${EXO_LETTERS[letIdx]}`;
+  }
+
+  function _normalizeKind(kind) {
+    if (!kind) return null;
+    const k = String(kind).toLowerCase();
+    if (k.includes('black') || k === 'bh') return 'blackhole';
+    if (k.includes('bary')) return 'barycentre';
+    if (k.includes('star') || k.includes('sun')) return 'star';
+    if (k.includes('gas') || k.includes('jupiter') || k.includes('saturn')) return 'gasGiant';
+    if (k.includes('icegiant') || k.includes('ice_giant') || k.includes('neptune') || k.includes('uranus')) return 'iceGiant';
+    if (k.includes('asteroid') || k.includes('comet') || k.includes('belt')) return 'asteroid';
+    if (k.includes('moon') || k.includes('sat')) return 'moon';
+    if (k.includes('icy') || k.includes('cold') || k.includes('dwarf') || k.includes('frozen')) return 'icy';
+    if (k.includes('hot') || k.includes('lava') || k.includes('desert') || k.includes('venus') || k.includes('merc') || k.includes('mars') || k.includes('rocky')) return 'hot';
+    if (k.includes('earth') || k.includes('ocean') || k.includes('temp') || k.includes('hab')) return 'earthlike';
+    return 'earthlike';
+  }
+
+  // ── Main generator ─────────────────────────────────────────────────────
+  function generate(opts) {
     _rollCount++;
+    let kind = null;
+    let parentName = null;
+    let rng = Math.random;
 
-    for (let attempt = 0; attempt < 8; attempt++) {
+    if (typeof opts === 'string') {
+      kind = _normalizeKind(opts);
+    } else if (opts && typeof opts === 'object') {
+      if (typeof opts.rng === 'function') rng = opts.rng;
+      if (opts.kind) kind = _normalizeKind(opts.kind);
+      else if (opts.body) kind = _detectKind(opts.body, opts.name);
+      parentName = opts.parent || opts.body?.data?.ORBIT_DATA?.parent || null;
+    }
 
-      // Length: 30% short · 70% medium
-      let root;
-      if (Math.random() < 0.30) {
-        const o = _pf(ONSET_ALL, 'onset:all');
-        const m = _pf(MID_ALL,   'mid:all');
-        root = _cap(_join(o, m));
-      } else {
-        const o = _pf(ONSET_ALL, 'onset:all');
-        const m = _pf(MID_ALL,   'mid:all');
-        const c = _pf(CODA_ALL,  'coda:all');
-        root = _cap(_join(_join(o, m), c));
+    if (!kind) {
+      const keys = ['star','earthlike','gasGiant','iceGiant','hot','icy','moon','asteroid'];
+      kind = keys[Math.floor(rng() * keys.length)];
+    }
+
+    if (kind === 'barycentre') {
+      const tag = Math.floor(rng() * 89 + 10);
+      return `Barycentre_${tag}`;
+    }
+
+    const pool = POOLS[kind] || POOLS.earthlike;
+    const existing = (typeof bodies !== 'undefined' && bodies) ? bodies : {};
+
+    for (let attempt = 0; attempt < 16; attempt++) {
+      let name = '';
+
+      // Moons orbiting a named planet occasionally take clean Roman numeral designations
+      if (kind === 'moon' && parentName && rng() < 0.22) {
+        const cleanParent = parentName.replace(/\s+(I|II|III|IV|V|VI|VII|VIII|IX|X)$/i, '');
+        for (const rNum of ROMAN) {
+          const cand = `${cleanParent} ${rNum}`;
+          if (!existing[cand] && !_usedNames.has(cand)) { name = cand; break; }
+        }
       }
 
-      // Suffix (75% chance)
-      const sfx = _chance(0.75)
-        ? _pf(SUFFIX_ALL, 'sfx:all').trim()
-        : '';
-
-      // Prefix (20% chance, no suffix)
-      let pre = '';
-      if (!sfx && _chance(0.20)) {
-        const label = _pf(ALL_PREFIX_LABELS, 'prefix:all');
-        const entry = ALL_PREFIXES.find(p => p.label === label);
-        pre = (entry && entry.kind === 'cat')
-          ? label + '-' + Math.floor(Math.random() * 900 + 100)
-          : label;
+      if (!name && rng() < pool.catalogChance) {
+        name = _makeCatalog(pool, kind, rng);
       }
 
-      const key = (pre ? pre + '·' : '') + root + (sfx ? '·' + sfx : '');
-      if (!_usedPairs.has(key) || attempt === 7) {
-        _usedPairs.add(key);
-        let name = root;
-        if (sfx) name += ' ' + sfx;
-        if (pre) name  = pre + ' ' + name;
+      if (!name && pool.rare && rng() < 0.18) {
+        name = _pf(pool.rare, 'rare:' + kind, rng);
+      }
+
+      if (!name) {
+        const rollLen = rng();
+        const o = _pf(pool.onset, 'onset:' + kind, rng);
+        const c = _pf(pool.coda,  'coda:' + kind, rng);
+        if (rollLen < 0.42) {
+          // Crisp 2-part name (Onset + Coda): e.g. "Solara", "Vaelion", "Glacis"
+          name = _cap(_join(o, c));
+        } else {
+          // Rich 3-part name (Onset + Mid + Coda): e.g. "Aurelion", "Thalassor"
+          const m = _pf(pool.mid, 'mid:' + kind, rng);
+          name = _cap(_join(_join(o, m), c));
+        }
+        if (pool.suffixChance > 0 && rng() < pool.suffixChance) {
+          const sfx = _pf(pool.suffix, 'sfx:' + kind, rng);
+          if (sfx) name += sfx;
+        }
+      }
+
+      // Clean double spaces & sanitize SFS filename-illegal characters
+      name = name.replace(/\s+/g, ' ').replace(/[\/\\:*?"<>|]/g, '').trim();
+      if (!name || name.length < 3) continue;
+
+      if ((!existing[name] && !_usedNames.has(name)) || attempt === 15) {
+        _usedNames.add(name);
         return name;
       }
     }
+    return 'Aurelia ' + Math.floor(rng() * 900 + 100);
   }
 
   // ── Public API ─────────────────────────────────────────────────────────
   return {
-    generate() {
-      return generate();
+    generate(opts) {
+      return generate(opts);
     },
     clearSession(bodyName) {
       _clearSession(bodyName || null);
@@ -197,13 +336,26 @@ const NameGen = (() => {
     roll() {
       const input = document.getElementById('sbb-name-input');
       if (!input) return;
-      _clearSession(typeof selectedBody !== 'undefined' ? selectedBody : null);
-      const name = generate();
+      const curName = (typeof selectedBody !== 'undefined' && selectedBody) ? selectedBody : null;
+      const curBody = (curName && typeof bodies !== 'undefined') ? bodies[curName] : null;
+      _clearSession(curName);
+      const kind = curBody ? _detectKind(curBody, curName) : null;
+      const parent = curBody?.data?.ORBIT_DATA?.parent || null;
+      const name = generate({ kind, parent, body: curBody });
       input.value = name;
       if (typeof renameBody     === 'function') renameBody(name);
       if (typeof finaliseRename === 'function') finaliseRename(name);
       input.classList.add('namegen-flash');
-      setTimeout(() => input.classList.remove('namegen-flash'), 400);
+      setTimeout(() => input.classList.remove('namegen-flash'), 420);
+      // Spin the dice icon for tactile feedback
+      const btn = document.querySelector('.namegen-dice');
+      if (btn) {
+        btn.classList.remove('rolling');
+        void btn.offsetWidth;
+        btn.classList.add('rolling');
+        setTimeout(() => btn.classList.remove('rolling'), 380);
+      }
+      if (typeof SFX !== 'undefined') SFX.select();
     },
   };
 })();

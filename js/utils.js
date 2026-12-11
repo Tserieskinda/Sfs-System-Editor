@@ -2,6 +2,32 @@
 //  utils.js  —  UTILS topbar dropdown + Calculator modal
 // ════════════════════════════════════════════════════════════
 
+// ── Non-blocking hue-aware toast notification (replaces blocking alerts) ─────
+function showEditorToast(msg, kind) {
+  if (typeof document === 'undefined' || !document.body) return;
+  let host = document.getElementById('editor-toast-host');
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'editor-toast-host';
+    host.style.cssText = 'position:fixed;bottom:34px;left:50%;transform:translateX(-50%);z-index:100001;display:flex;flex-direction:column;align-items:center;gap:6px;pointer-events:none;max-width:min(92vw,420px)';
+    document.body.appendChild(host);
+  }
+  const el = document.createElement('div');
+  const isWarn = kind === 'warn' || kind === 'error';
+  const isOk   = kind === 'ok'   || kind === 'success';
+  const border = isWarn ? 'rgba(255,140,80,.55)' : isOk ? 'rgba(48,224,144,.55)' : 'var(--ac50,rgba(100,170,255,.5))';
+  const color  = isWarn ? '#ffb080'              : isOk ? '#70f0b4'              : 'var(--sky3,#d8f2ff)';
+  el.style.cssText = `background:var(--dp6,rgba(8,14,30,.96));border:1px solid ${border};color:${color};font-family:'JetBrains Mono',monospace;font-size:.66rem;letter-spacing:.04em;padding:7px 14px;border-radius:5px;box-shadow:0 6px 24px rgba(0,0,0,.6);opacity:0;transform:translateY(6px);transition:opacity .18s,transform .18s;pointer-events:auto;text-align:center`;
+  el.textContent = String(msg || '');
+  host.appendChild(el);
+  requestAnimationFrame(() => { el.style.opacity = '1'; el.style.transform = 'translateY(0)'; });
+  setTimeout(() => {
+    el.style.opacity = '0';
+    el.style.transform = 'translateY(-4px)';
+    setTimeout(() => el.remove(), 220);
+  }, isWarn ? 3600 : 2400);
+}
+
 // ── Shared toolbar-dropdown positioning ─────────────────────
 // Anchors a fixed-position dropdown below a toolbar button, then clamps it
 // horizontally so it never runs off either edge of the viewport (this

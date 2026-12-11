@@ -43,9 +43,14 @@ const SFX = (() => {
   function setVolume(v) { _volume = Math.max(0, Math.min(1, v)); }
 
   // ── Playback ──────────────────────────────────────────────────────
+  let _lastAnyPlay = 0;
   function _play(key) {
+    const now = performance.now ? performance.now() : Date.now();
+    // Prevent double-firing when both an onclick patch and delegated listener catch the same tap
+    if (now - _lastAnyPlay < 45) return;
     const buf = _bufs[key];
     if (!buf) return;
+    _lastAnyPlay = now;
     try {
       const ctx  = _getCtx();
       const src  = ctx.createBufferSource();
@@ -301,30 +306,62 @@ const SFX = (() => {
     patch('astClearCanvas',    warning);
     patch('bctxCut',           warning);
 
+    // ── TAGS / DAY-NIGHT / CLOUD FIX / RINGS / HABITABILITY / HELP ──
+    patch('toggleTagDropdown',     select);
+    patch('tagDdAddCustom',        positive);
+    patch('tagDdQuickAdd',         select);
+    patch('tagDdRemoveAll',        warning);
+    patch('sbTagAddCustom',        positive);
+    patch('openChangeCenter',      select);
+    patch('closeChangeCenter',     click);
+    patch('executeChangeCenter',   positive);
+    patch('_dncOnGenerateClick',   positive);
+    patch('fixCloudStacking',      positive);
+    patch('clWidthAutoSync',       click);
+    patch('openDistRings',         select);
+    patch('closeDistRings',        click);
+    patch('toggleDistRings',       select);
+    patch('drAddRing',             positive);
+    patch('drRemoveRing',          warning);
+    patch('toggleHabitability',    select);
+    patch('openHabitabilityModal', select);
+    patch('closeHabitabilityModal',click);
+    patch('openHelpModal',         select);
+    patch('closeHelpModal',        click);
+    patch('pgApplyArchetype',      select);
+    patch('pgCopySeed',            click);
+
     // ── Event delegation — elements without named global functions ─
     document.addEventListener('click', e => {
-      const t   = e.target;
+      const raw = e.target;
+      const t   = (raw && raw.closest) ? (raw.closest('button, [onclick], .tog, .env-row, .namegen-dice, .prs-item, .fs-btn, .tq-chip, .mp-tab') || raw) : raw;
+      if (!t) return;
       const oc  = t.getAttribute ? (t.getAttribute('onclick') || '') : '';
 
       // fs-btn (Featured Systems — Import / Open in Editor)
-      if (t.classList.contains('fs-btn')) {
+      if (t.classList?.contains('fs-btn')) {
         if (t.classList.contains('fs-btn-open')) { positive(); return; }
         if (t.classList.contains('fs-btn-dl'))   { select();   return; }
       }
 
       // .tog toggles (atmos, rings, terrain, water, etc.)
-      if (t.classList.contains('tog')) { select(); return; }
+      if (t.classList?.contains('tog')) { select(); return; }
 
       // Env toolbar icon buttons  (#env-btn-*)
       if (t.id && t.id.startsWith('env-btn-')) { select(); return; }
 
       // Preset modal item cards
-      if (t.closest && t.closest('.prs-item')) { select(); return; }
+      if (t.classList?.contains('prs-item')) { select(); return; }
 
       // NameGen dice  onclick="NameGen.roll()"
-      if (t.classList.contains('namegen-dice') || oc.includes('NameGen.roll')) {
-        positive(); return;
+      if (t.classList?.contains('namegen-dice') || oc.includes('NameGen.roll')) {
+        select(); return;
       }
+
+      // Multiplayer actions (MP.*)
+      if (oc.includes('MP.host') || oc.includes('MP.join') || oc.includes('MP.sendChat')) { positive(); return; }
+      if (oc.includes('MP.leave') || oc.includes('MP.kick')) { warning(); return; }
+      if (oc.includes('MP.')) { select(); return; }
 
       // Inline vshift reset button
       if (oc.includes('applyVShift')) { click(); return; }
@@ -332,8 +369,9 @@ const SFX = (() => {
       // modal-*.classList.remove('open') dismiss buttons
       if (oc.includes("classList.remove('open')")) { click(); return; }
 
-      // TC.open() / ET.open() — texture creator launches
-      if (oc.includes('TC.open') || oc.includes('ET.open')) { select(); return; }
+      // Texture/DayCycle/Planet/External tool launches
+      if (oc.includes('TC.open') || oc.includes('ET.open') || oc.includes('PT.open') || oc.includes('DC.open')) { select(); return; }
+      if (oc.includes('TC.close') || oc.includes('ET.close') || oc.includes('PT.close') || oc.includes('DC.close')) { click(); return; }
 
       // triggerFileInput — file pickers
       if (oc.startsWith('triggerFileInput') || (oc.startsWith('document.getElementById(') && oc.includes('.click()'))) {
@@ -348,6 +386,15 @@ const SFX = (() => {
 
       // clearAssetCache inline chain (.then(...))
       if (oc.startsWith('clearAssetCache')) { positive(); return; }
+
+      // Generic button fallback — ensures every clickable button in modals/tools has subtle tactile audio
+      if (t.tagName === 'BUTTON' && !t.disabled) {
+        if (t.classList.contains('del') || t.classList.contains('danger') || t.classList.contains('mp-btn-danger')) {
+          warning();
+        } else {
+          click();
+        }
+      }
 
     }, true); // capture so we hear it even if child stops propagation
   }
