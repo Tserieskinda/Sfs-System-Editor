@@ -148,17 +148,17 @@
     };
   }
 
-  function _inFlatZone(angleRad, flatZones){
-    if(!flatZones || !flatZones.length) return false;
-    let deg = (angleRad * 180 / Math.PI) % 360;
-    if(deg < 0) deg += 360;
+  function _inFlatZone(angleRad, flatZones, radius_m){
+    if(!flatZones || !flatZones.length || !(radius_m > 0)) return false;
+    const TWO_PI = Math.PI * 2;
     for(let i = 0; i < flatZones.length; i++){
       const fz = flatZones[i];
       if(!fz) continue;
-      let diff = Math.abs(deg - (fz.angle || 0));
-      if(diff > 180) diff = 360 - diff;
-      const halfW = (fz.width || 0) * 0.5;
-      if(diff <= halfW) return true;
+      let da = (angleRad - (fz.angle || 0)) % TWO_PI;
+      if(da > Math.PI) da -= TWO_PI;
+      else if(da < -Math.PI) da += TWO_PI;
+      const halfInner = ((fz.width || 0) * 0.5 + (fz.transition || 0) * 0.35) / radius_m;
+      if(Math.abs(da) <= halfInner) return true;
     }
     return false;
   }
@@ -237,33 +237,60 @@
     const maxAngleRad = ((Number(rockData.maxAngle) || 25) * Math.PI) / 180;
     const density = Math.min(3.0, Math.max(0.01, Number(rockData.rockDensity) || 0.5));
 
-    // Close-to-surface LOD gate: rocks only render when the largest rock >= 1.6px on screen
+    // Close-to-surface LOD gate: rocks fade in once largest rock >= 1.6px and NEVER fade out when zoomed closer
     const pxPerM = physR_px / radius_m;
     const maxRockPx = Math.max(dims.w, dims.h) * maxSize * pxPerM;
     if(maxRockPx < 1.6) return 0;
 
     const fadeA = Math.min(1, (maxRockPx - 1.6) / 3.0);
 
-    // Quick radial frustum reject against viewport bounding circle
+    // Compute true terrain height bounds once per terrSamples object so elevated mountains / deep craters
+    // are NEVER mistakenly culled out at extreme surface zoom!
+    if(terrSamples._rockMinH === undefined || terrSamples._rockMaxH === undefined){
+      const hs = terrSamples.heights;
+      let mn = hs[0] || 0, mx = mn;
+      for(let i = 1; i < hs.length; i++){
+        const v = hs[i];
+        if(v < mn) mn = v;
+        if(v > mx) mx = v;
+      }
+      terrSamples._rockMinH = mn;
+      terrSamples._rockMaxH = mx;
+    }
+
+    // Radial frustum reject against viewport bounding circle using true min/max terrain elevation
     const toVX = W * 0.5 - sp.x;
     const toVY = H * 0.5 - sp.y;
     const distC = Math.hypot(toVX, toVY);
-    const halfDiag = Math.hypot(W, H) * 0.55 + Math.max(32, maxRockPx);
-    const minSurfR = Math.max(1, physR_px * (1 + (terrSamples.minH || 0) / radius_m));
-    const maxSurfR = physR_px * (1 + Math.max(0, terrSamples.maxH || 0) / radius_m);
+    const halfDiag = Math.hypot(W, H) * 0.6 + Math.max(64, maxRockPx * 3);
+    const minSurfR = Math.max(0, physR_px * (1 + terrSamples._rockMinH / radius_m) - maxRockPx * 2);
+    const maxSurfR = physR_px * (1 + terrSamples._rockMaxH / radius_m) + maxRockPx * 2;
     if(distC + halfDiag < minSurfR || distC - halfDiag > maxSurfR) return 0;
 
-    // Visible arc window (in standard math angles: 0 = +X, CCW; canvas y = sp.y - r*sin(a))
+    // Narrow visible arc window: intersect terrSamples arc with the exact viewport angular cone
+    // so ultra-close zoom only iterates chunks actually facing the screen (never exhausting MAX_ROCKS off-screen!)
     const TWO_PI = Math.PI * 2;
+    const baseA = Math.atan2(-toVY, toVX);
     let visStart, visEnd;
-    if(terrSamples.arcStart != null && terrSamples.arcEnd != null && terrSamples.arcEnd > terrSamples.arcStart){
+    if(distC > halfDiag && minSurfR > 0){
+      const coneHalfA = Math.min(Math.PI, Math.asin(Math.min(1, halfDiag / Math.max(1, distC))) + (halfDiag / Math.max(1, distC)) * 0.15 + 0.015);
+      visStart = baseA - coneHalfA;
+      visEnd   = baseA + coneHalfA;
+      if(terrSamples.arcStart != null && terrSamples.arcEnd != null && terrSamples.arcEnd > terrSamples.arcStart){
+        // Align cone to terrSamples.arcStart..arcEnd modulo 2π
+        let shift = 0;
+        const midCone = (visStart + visEnd) * 0.5;
+        const midArc  = (terrSamples.arcStart + terrSamples.arcEnd) * 0.5;
+        shift = Math.round((midArc - midCone) / TWO_PI) * TWO_PI;
+        visStart = Math.max(terrSamples.arcStart, visStart + shift);
+        visEnd   = Math.min(terrSamples.arcEnd,   visEnd + shift);
+      }
+    } else if(terrSamples.arcStart != null && terrSamples.arcEnd != null && terrSamples.arcEnd > terrSamples.arcStart){
       visStart = terrSamples.arcStart;
       visEnd   = terrSamples.arcEnd;
     } else {
-      const baseA = Math.atan2(-toVY, toVX);
-      const halfA = Math.min(Math.PI, halfDiag / Math.max(1, minSurfR) + 0.02);
-      visStart = baseA - halfA;
-      visEnd   = baseA + halfA;
+      visStart = 0;
+      visEnd   = TWO_PI;
     }
     const visSpan = Math.min(TWO_PI, Math.max(0, visEnd - visStart));
     if(visSpan <= 1e-9) return 0;
@@ -276,15 +303,15 @@
     const chunkArcM = circ_m / totalChunks;
     const slotsPerChunk = Math.max(1, Math.min(240, Math.floor(chunkArcM * density * 2.0)));
 
-    const cStart = Math.floor(visStart / chunkAng);
-    const cEnd   = Math.ceil(visEnd / chunkAng);
-    const visChunks = cEnd - cStart + 1;
+    const cStart = Math.floor(visStart / chunkAng) - 1;
+    const cEnd   = Math.ceil(visEnd / chunkAng) + 1;
+    const visChunks = Math.max(1, cEnd - cStart + 1);
     // Budget cap for weak devices: keep draw count bounded & deterministic
-    const MAX_ROCKS = zoomSettled ? 160 : 90;
+    const MAX_ROCKS = zoomSettled ? 180 : 100;
     const estRocks = visChunks * slotsPerChunk * 0.5;
     const stride = estRocks > MAX_ROCKS ? Math.max(1, Math.ceil(estRocks / MAX_ROCKS)) : 1;
-    // Minimum on-screen size scales up slightly when striding so the biggest rocks stay visible
-    const minVisPx = stride > 1 ? Math.max(2.0, maxRockPx * 0.32) : 1.25;
+    // At deep zoom (stride === 1) never hide smaller rocks; when striding, prioritize larger visible rocks
+    const minVisPx = stride > 1 ? Math.max(2.0, Math.min(maxRockPx * 0.32, 12)) : 1.25;
 
     const bodyHash = _hashStr(name || 'body');
     const [baseR, baseG, baseB] = _getBodyRockBaseRGB(name, b);
@@ -320,7 +347,7 @@
         const rh = dims.h * size * pxPerM;
         if(rh < minVisPx && rw < minVisPx) continue;
 
-        if(_inFlatZone(angle, flatZones)) continue;
+        if(_inFlatZone(angle, flatZones, radius_m)) continue;
 
         const samp = _sampleHeightAndSlope(angle, terrSamples, radius_m);
         if(!samp) continue;
@@ -328,7 +355,7 @@
 
         const rPx = physR_px * (1 + samp.h / radius_m);
         const cosA = Math.cos(angle), sinA = Math.sin(angle);
-        // Embed rock base slightly into terrain (15% of height) so it sits naturally on slopes
+        // Embed rock base slightly into terrain so it sits naturally on slopes
         const embedR = rPx + rh * 0.28;
         const rx = sp.x + embedR * cosA;
         const ry = sp.y - embedR * sinA;

@@ -246,17 +246,101 @@ const NameGen = (() => {
     return 'earthlike';
   }
 
+  // ── Scientific Naming Mode (IAU / Exoplanet / Catalog Designations) ────
+  const SCI_LS_KEY = 'sfs_namegen_sci';
+  let _scientificMode = false;
+  try { _scientificMode = localStorage.getItem(SCI_LS_KEY) === '1'; } catch (_) {}
+
+  const SCI_CONSTELLATIONS = ['Ceti','Eridani','Draconis','Cygni','Lyrae','Scorpii','Centauri','Aurigae','Persei','Orionis','Aquilae','Tauri','Virginis','Leonis','Pegasi','Andromedae','Cassiopeiae','Hydrae','Carinae','Velorum'];
+  const SCI_BAYER = ['Alpha','Beta','Gamma','Delta','Epsilon','Zeta','Eta','Theta','Kappa','Lambda','Sigma','Tau','Upsilon','Omicron','Psi'];
+  const SCI_STAR_CATS = ['HD','HIP','HR','Gliese','GJ','Kepler','TRAPPIST','TOI','LHS','Wolf','Ross','Luyten','K2','HD','GJ'];
+  const SCI_EXO_CATS  = ['Kepler','TOI','HD','GJ','WASP','HAT-P','K2','CoRoT','TRAPPIST','OGLE','LHS'];
+  const SCI_BH_CATS   = ['SGR','Cygnus X','GRS','V404','TON','M87','PSR','XTE','GW','NGC','MAXI J','GRO J'];
+
+  function _generateScientific(kind, parentName, existing, rng) {
+    const r = rng || Math.random;
+    const cleanP = parentName ? parentName.replace(/\s+(I|II|III|IV|V|VI|VII|VIII|IX|X)$/i, '').trim() : null;
+
+    if (kind === 'barycentre') {
+      const code = AST_LETTERS[Math.floor(r() * AST_LETTERS.length)] + AST_LETTERS[Math.floor(r() * AST_LETTERS.length)];
+      return `AB-${code} Barycentre`;
+    }
+    if (kind === 'star') {
+      const roll = r();
+      if (roll < 0.28) {
+        return `${_pf(SCI_BAYER, 'sci_bayer', r)} ${_pf(SCI_CONSTELLATIONS, 'sci_cons', r)}`;
+      }
+      if (roll < 0.42) {
+        return `${Math.floor(r() * 88 + 12)} ${_pf(SCI_CONSTELLATIONS, 'sci_cons', r)}`;
+      }
+      const pre = _pf(SCI_STAR_CATS, 'sci_star', r);
+      if (pre === 'HD' || pre === 'HIP') return `${pre} ${Math.floor(r() * 220000 + 1000)}`;
+      if (pre === 'Kepler' || pre === 'TOI' || pre === 'K2' || pre === 'TRAPPIST') return `${pre}-${Math.floor(r() * 1900 + 10)}`;
+      return `${pre} ${Math.floor(r() * 980 + 12)}${r() < 0.25 ? ' A' : ''}`;
+    }
+    if (kind === 'blackhole') {
+      const pre = _pf(SCI_BH_CATS, 'sci_bh', r);
+      if (pre === 'GW') return `GW${Math.floor(r() * 12 + 15)}0${Math.floor(r() * 8 + 1)}${Math.floor(r() * 19 + 10)}`;
+      if (pre === 'GRS' || pre === 'MAXI J' || pre === 'GRO J') return `${pre}${Math.floor(r() * 1900 + 1000)}+${Math.floor(r() * 89 + 10)}`;
+      if (pre === 'PSR') return `PSR B${Math.floor(r() * 1900 + 1000)}+${Math.floor(r() * 59 + 10)}`;
+      return `${pre}-${Math.floor(r() * 890 + 10)}*`;
+    }
+    if (kind === 'asteroid') {
+      const yr = 1996 + Math.floor(r() * 31);
+      const l1 = AST_LETTERS[Math.floor(r() * AST_LETTERS.length)];
+      const l2 = AST_LETTERS[Math.floor(r() * AST_LETTERS.length)];
+      const num = Math.floor(r() * 480) + 1;
+      return r() < 0.35 ? `(${Math.floor(r() * 490000 + 10000)}) ${yr} ${l1}${l2}${num}` : `${yr} ${l1}${l2}${num}`;
+    }
+    if (kind === 'moon') {
+      if (cleanP) {
+        if (r() < 0.65) {
+          for (const rNum of ROMAN) {
+            const cand = `${cleanP} ${rNum}`;
+            if (!existing[cand] && !_usedNames.has(cand)) return cand;
+          }
+        }
+        const initial = cleanP.charAt(0).toUpperCase();
+        return `S/${2020 + Math.floor(r() * 7)} ${initial} ${Math.floor(r() * 32 + 1)}`;
+      }
+      return `S/${2020 + Math.floor(r() * 7)} M ${Math.floor(r() * 40 + 1)}`;
+    }
+    // Planet (earthlike / gasGiant / iceGiant / hot / icy)
+    if (cleanP && r() < 0.58) {
+      for (const letter of EXO_LETTERS) {
+        const cand = `${cleanP} ${letter}`;
+        if (!existing[cand] && !_usedNames.has(cand)) return cand;
+      }
+    }
+    const pre = _pf(SCI_EXO_CATS, 'sci_exo', r);
+    const letter = EXO_LETTERS[Math.floor(r() * EXO_LETTERS.length)];
+    if (pre === 'HD' || pre === 'GJ') return `${pre} ${Math.floor(r() * 180000 + 120)} ${letter}`;
+    return `${pre}-${Math.floor(r() * 1900 + 10)} ${letter}`;
+  }
+
+  function _syncSciBtns() {
+    document.querySelectorAll('.namegen-sci-btn').forEach(btn => {
+      btn.classList.toggle('on', _scientificMode);
+      btn.setAttribute('aria-pressed', _scientificMode ? 'true' : 'false');
+      btn.title = _scientificMode
+        ? 'Scientific catalog names ON (click for mythic/classic names)'
+        : 'Switch to Scientific catalog names (IAU / HD / Kepler / Gliese)';
+    });
+  }
+
   // ── Main generator ─────────────────────────────────────────────────────
   function generate(opts) {
     _rollCount++;
     let kind = null;
     let parentName = null;
     let rng = Math.random;
+    let useSci = _scientificMode;
 
     if (typeof opts === 'string') {
       kind = _normalizeKind(opts);
     } else if (opts && typeof opts === 'object') {
       if (typeof opts.rng === 'function') rng = opts.rng;
+      if (opts.scientific !== undefined) useSci = !!opts.scientific;
       if (opts.kind) kind = _normalizeKind(opts.kind);
       else if (opts.body) kind = _detectKind(opts.body, opts.name);
       parentName = opts.parent || opts.body?.data?.ORBIT_DATA?.parent || null;
@@ -267,18 +351,30 @@ const NameGen = (() => {
       kind = keys[Math.floor(rng() * keys.length)];
     }
 
+    const existing = (typeof bodies !== 'undefined' && bodies) ? bodies : {};
+
+    if (useSci) {
+      for (let attempt = 0; attempt < 16; attempt++) {
+        let name = _generateScientific(kind, parentName, existing, rng);
+        name = name.replace(/\s+/g, ' ').replace(/[\/\\:*?"<>|]/g, '').trim();
+        if (!name || name.length < 2) continue;
+        if ((!existing[name] && !_usedNames.has(name)) || attempt === 15) {
+          _usedNames.add(name);
+          return name;
+        }
+      }
+    }
+
     if (kind === 'barycentre') {
       const tag = Math.floor(rng() * 89 + 10);
       return `Barycentre_${tag}`;
     }
 
     const pool = POOLS[kind] || POOLS.earthlike;
-    const existing = (typeof bodies !== 'undefined' && bodies) ? bodies : {};
 
     for (let attempt = 0; attempt < 16; attempt++) {
       let name = '';
 
-      // Moons orbiting a named planet occasionally take clean Roman numeral designations
       if (kind === 'moon' && parentName && rng() < 0.22) {
         const cleanParent = parentName.replace(/\s+(I|II|III|IV|V|VI|VII|VIII|IX|X)$/i, '');
         for (const rNum of ROMAN) {
@@ -300,10 +396,8 @@ const NameGen = (() => {
         const o = _pf(pool.onset, 'onset:' + kind, rng);
         const c = _pf(pool.coda,  'coda:' + kind, rng);
         if (rollLen < 0.42) {
-          // Crisp 2-part name (Onset + Coda): e.g. "Solara", "Vaelion", "Glacis"
           name = _cap(_join(o, c));
         } else {
-          // Rich 3-part name (Onset + Mid + Coda): e.g. "Aurelion", "Thalassor"
           const m = _pf(pool.mid, 'mid:' + kind, rng);
           name = _cap(_join(_join(o, m), c));
         }
@@ -313,7 +407,6 @@ const NameGen = (() => {
         }
       }
 
-      // Clean double spaces & sanitize SFS filename-illegal characters
       name = name.replace(/\s+/g, ' ').replace(/[\/\\:*?"<>|]/g, '').trim();
       if (!name || name.length < 3) continue;
 
@@ -325,10 +418,33 @@ const NameGen = (() => {
     return 'Aurelia ' + Math.floor(rng() * 900 + 100);
   }
 
+  if (typeof document !== 'undefined') {
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', _syncSciBtns);
+    } else {
+      setTimeout(_syncSciBtns, 0);
+    }
+  }
+
   // ── Public API ─────────────────────────────────────────────────────────
   return {
     generate(opts) {
       return generate(opts);
+    },
+    isScientific() {
+      return _scientificMode;
+    },
+    setScientific(on) {
+      _scientificMode = !!on;
+      try { localStorage.setItem(SCI_LS_KEY, _scientificMode ? '1' : '0'); } catch (_) {}
+      _syncSciBtns();
+    },
+    toggleScientific() {
+      this.setScientific(!_scientificMode);
+      if (typeof SFX !== 'undefined') SFX.select();
+      if (typeof showEditorToast === 'function') {
+        showEditorToast(_scientificMode ? 'Scientific catalog names enabled' : 'Classic names enabled', 'info');
+      }
     },
     clearSession(bodyName) {
       _clearSession(bodyName || null);
@@ -347,7 +463,6 @@ const NameGen = (() => {
       if (typeof finaliseRename === 'function') finaliseRename(name);
       input.classList.add('namegen-flash');
       setTimeout(() => input.classList.remove('namegen-flash'), 420);
-      // Spin the dice icon for tactile feedback
       const btn = document.querySelector('.namegen-dice');
       if (btn) {
         btn.classList.remove('rolling');

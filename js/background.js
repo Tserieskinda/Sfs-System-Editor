@@ -1,46 +1,63 @@
-// PERF: starfield/aurora are time-based (not per-frame-stepped), so cap them at ~30fps.
-// Halves the full-screen canvas raster + compositor commit cost that competes with the viewport render.
-let _bgLastT = 0;
-let _bgHasDrawn = false;
-let animId = 0; // shared by _bgGate and the background IIFE so cancelAnimationFrame cancels the live loop
-function _bgGate(fn){
-  return function g(t){
-    // Pause background repaints while the main orbital viewport is actively panning/zooming
-    // so compositor commits don't compete with heavy planet rendering.
-    if(t - _bgLastT < 32 || (_bgHasDrawn && performance.now() - (window._lastViewportDrawMs || 0) < 160)){
-      animId = requestAnimationFrame(g);
-      return;
-    }
-    _bgLastT = t;
-    _bgHasDrawn = true;
-    fn(t);
-  };
-}
-// ════════════════════════════════ BACKGROUND THEMES ════════════════════════════════
-const BG_THEMES = ['gamelike','nebula','matrix','custom'];
-// Migrate anyone who had the old "Twinkling Stars" theme selected — it's been
-// removed in favour of 'gamelike' (pure black + in-game-style stars).
-if(localStorage.getItem('sfs_bg_theme') === 'stars'){
-  localStorage.setItem('sfs_bg_theme', 'gamelike');
-}
+// ════════════════════════════════ BACKGROUND ANIMATIONS v6.0 ════════════════════════════════
+const bgc = document.getElementById('bg');
+const bgx = bgc.getContext('2d');
+let bgStars = [], bgW, bgH;
 let bgTheme = localStorage.getItem('sfs_bg_theme') || 'gamelike';
-let _customBgImg = null; // loaded Image object for custom theme
+let customBgColor = localStorage.getItem('sfs_bg_color') || '#04060d';
+let customBgImg = null;
+let bgNebulaClouds = [];
+let bgAuroraCurtains = [];
+let bgWarpStreaks = [];
+let bgMeteors = [];
+let bgTick = 0;
 
-// Attempt to reload a saved custom image from localStorage on startup
+// Game-like starfield (loaded on demand when bgTheme === 'gamelike')
+let glStars = [];
+
+// Load saved custom background image if any
 (function(){
-  const saved = localStorage.getItem('sfs_custom_bg_dataurl');
+  const saved = localStorage.getItem('sfs_bg_custom');
   if(saved){
     const img = new Image();
-    img.onload = () => { _customBgImg = img; _updateCustomBgUI(true); if(bgTheme==='custom') window._bgInit(); };
+    img.onload = () => { customBgImg = img; };
     img.src = saved;
   }
+  const colPicker = document.getElementById('bg-color-picker');
+  if(colPicker) colPicker.value = customBgColor;
 })();
 
-function _updateCustomBgUI(hasImage){
+function setBgTheme(theme){
+  bgTheme = theme;
+  localStorage.setItem('sfs_bg_theme', theme);
+  document.querySelectorAll('.theme-btn').forEach(b => {
+    const active = b.dataset.theme === theme;
+    b.classList.toggle('active', active);
+    b.style.borderColor = active ? 'var(--ac65)' : 'var(--ac20)';
+    b.style.background  = active ? 'var(--hp1)'  : 'var(--dp3)';
+  });
+  _updateCustomBgUI();
+  initBg();
+}
+
+function setCustomBgColor(hex){
+  if(!hex || !/^#[0-9a-fA-F]{6}$/.test(hex)) return;
+  customBgColor = hex;
+  localStorage.setItem('sfs_bg_color', hex);
+  const picker = document.getElementById('bg-color-picker');
+  if(picker && picker.value !== hex) picker.value = hex;
+  if(bgTheme === 'solid') drawBg();
+}
+
+function resetCustomBgColor(){
+  setCustomBgColor('#04060d');
+}
+
+function _updateCustomBgUI(){
+  const clearBtn = document.getElementById('clear-custom-bg-btn');
   const lbl = document.getElementById('custom-bg-label');
-  const clr = document.getElementById('clear-custom-bg-btn');
-  if(lbl) lbl.textContent = hasImage ? 'Custom image loaded ✓' : 'Upload any image as background';
-  if(clr) clr.style.display = hasImage ? 'flex' : 'none';
+  const hasImage = !!localStorage.getItem('sfs_bg_custom');
+  if(clearBtn) clearBtn.style.display = hasImage ? 'flex' : 'none';
+  if(lbl) lbl.textContent = hasImage ? 'Custom image loaded' : 'Upload any image as background';
 }
 
 function loadCustomBgImage(input){
@@ -51,307 +68,378 @@ function loadCustomBgImage(input){
     const dataUrl = e.target.result;
     const img = new Image();
     img.onload = () => {
-      _customBgImg = img;
-      // Store in localStorage — warn if too large (>6 MB encoded)
-      try {
-        localStorage.setItem('sfs_custom_bg_dataurl', dataUrl);
-      } catch(err) {
-        console.warn('Custom bg too large for localStorage, stored in memory only.');
+      const MAX = 1920;
+      let w = img.naturalWidth, h = img.naturalHeight;
+      if(w > MAX || h > MAX){
+        const s = MAX / Math.max(w, h);
+        w = Math.round(w * s); h = Math.round(h * s);
       }
-      _updateCustomBgUI(true);
-      setBgTheme('custom');
+      const c = document.createElement('canvas');
+      c.width = w; c.height = h;
+      c.getContext('2d').drawImage(img, 0, 0, w, h);
+      const compressed = c.toDataURL('image/jpeg', 0.85);
+      try {
+        localStorage.setItem('sfs_bg_custom', compressed);
+      } catch(err){
+        try { localStorage.setItem('sfs_bg_custom', c.toDataURL('image/jpeg', 0.55)); } catch(_){}
+      }
+      const finalImg = new Image();
+      finalImg.onload = () => {
+        customBgImg = finalImg;
+        setBgTheme('custom');
+      };
+      finalImg.src = localStorage.getItem('sfs_bg_custom') || compressed;
     };
     img.src = dataUrl;
   };
   reader.readAsDataURL(file);
-  // Reset so same file can be re-selected
   input.value = '';
 }
 
 function clearCustomBg(){
-  _customBgImg = null;
-  localStorage.removeItem('sfs_custom_bg_dataurl');
-  _updateCustomBgUI(false);
-  setBgTheme('gamelike');
+  localStorage.removeItem('sfs_bg_custom');
+  customBgImg = null;
+  if(bgTheme === 'custom') setBgTheme('gamelike');
+  else _updateCustomBgUI();
 }
 
-function onUiHuePick(hex){
-  const h = window._hexToHue(hex);
-  window.applyUiHue(h);
-  window._saveUiHue(h);
-  _updateUiSwatches(h);
+function initBg(){
+  bgW = bgc.width  = window.innerWidth;
+  bgH = bgc.height = window.innerHeight;
+
+  bgStars = Array.from({length: 140}, () => ({
+    x: Math.random()*bgW, y: Math.random()*bgH,
+    r: Math.random()*1.2+.2, a: Math.random()*.55+.1,
+    ph: Math.random()*Math.PI*2, sp: Math.random()*.005+.002,
+    hue: Math.random()<.18 ? 38 : Math.random()<.3 ? 210 : 0
+  }));
+
+  bgNebulaClouds = Array.from({length: 12}, (_, i) => ({
+    x: Math.random()*bgW, y: Math.random()*bgH,
+    rx: (Math.random()*.32+.22)*Math.max(bgW,bgH),
+    ry: (Math.random()*.22+.14)*Math.max(bgW,bgH),
+    angle: Math.random()*Math.PI*2,
+    vx: (Math.random()-.5)*.22, vy: (Math.random()-.5)*.16,
+    va: (Math.random()-.5)*.0006,
+    hue: [215, 255, 195, 285, 230, 175][i % 6],
+    sat: 65 + Math.random()*25,
+    alpha: Math.random()*.065 + .035,
+    ph: Math.random()*Math.PI*2
+  }));
+
+  bgAuroraCurtains = Array.from({length: 6}, (_, i) => ({
+    yBase: bgH * (0.15 + i * 0.13),
+    amp: bgH * (0.06 + Math.random() * 0.08),
+    freq: 0.0018 + Math.random() * 0.0022,
+    speed: (0.006 + Math.random() * 0.008) * (i % 2 === 0 ? 1 : -1),
+    ph: Math.random() * Math.PI * 2,
+    hue: [150, 168, 185, 138, 195, 160][i % 6],
+    thickness: bgH * (0.08 + Math.random() * 0.09),
+    alpha: 0.045 + Math.random() * 0.045
+  }));
+
+  // Solar Wind / Star Drift particles
+  bgWarpStreaks = Array.from({length: 95}, () => ({
+    x: Math.random() * bgW,
+    y: Math.random() * bgH,
+    speed: 0.35 + Math.random() * 1.45,
+    len: 8 + Math.random() * 34,
+    a: 0.12 + Math.random() * 0.42,
+    w: Math.random() < 0.2 ? 1.4 : 0.85,
+  }));
+
+  // Deep Meteor Shower initial state
+  bgMeteors = [];
+
+  // Game-like starfield
+  const glCount = Math.max(120, Math.min(280, Math.round((bgW * bgH) / 5500)));
+  glStars = Array.from({length: glCount}, () => ({
+    x: Math.random() * bgW,
+    y: Math.random() * bgH,
+    r: 0.45 + Math.pow(Math.random(), 2.8) * 1.35,
+    baseA: 0.25 + Math.random() * 0.65,
+    twinklePh: Math.random() * Math.PI * 2,
+    twinkleSp: 0.008 + Math.random() * 0.022,
+    warm: Math.random() < 0.12,
+    cool: Math.random() < 0.15,
+  }));
 }
 
-function resetUiHue(){
-  const h = 220;
-  window.applyUiHue(h);
-  window._saveUiHue(h);
-  _updateUiSwatches(h);
-  if(window._syncUiColorPicker) window._syncUiColorPicker();
-}
+let _bgLastTs = 0;
+function drawBg(ts){
+  requestAnimationFrame(drawBg);
+  if(ts && ts - _bgLastTs < 33) return;
+  if(typeof vpDragging !== 'undefined' && vpDragging) return;
+  _bgLastTs = ts || 0;
+  bgTick++;
 
-function _updateUiSwatches(h){
-  const el = document.getElementById('ui-hue-swatches');
-  if(!el) return;
-  el.style.background = `linear-gradient(to right,`+
-    `hsl(${h},60%,15%),hsl(${h},65%,35%),hsl(${h},70%,55%),hsl(${h},75%,70%),hsl(${h},65%,85%))`;
-}
-
-// ── Small standalone 2D Perlin noise (classic Ken Perlin permutation-table
-// gradient noise) — used by the 'gamelike' background theme to mirror the
-// actual game's star placement/twinkle algorithm (SFS's StarGenerator.cs
-// clusters stars via a Perlin-noise rejection-sample, and Stars.cs twinkles
-// each star's SIZE via PerlinNoise(time*0.3, starIndex), not a sine wave).
-// This is a standard from-scratch implementation, not a port of Unity's
-// internal noise — it won't be bit-identical, but produces the same kind of
-// smooth, natural clustering/pulsing the game actually uses, which is what
-// "resembles how the game does stars" calls for.
-const _PERLIN_PERM = (() => {
-  const p = new Uint8Array(256);
-  for(let i=0;i<256;i++) p[i] = i;
-  // Fixed shuffle (seeded, deterministic) — fine for a decorative background
-  let seed = 1337;
-  const rnd = () => { seed = (seed*1103515245+12345) & 0x7fffffff; return seed / 0x7fffffff; };
-  for(let i=255;i>0;i--){
-    const j = Math.floor(rnd()*(i+1));
-    const t = p[i]; p[i] = p[j]; p[j] = t;
+  if(bgTheme === 'solid'){
+    bgx.fillStyle = customBgColor || '#04060d';
+    bgx.fillRect(0, 0, bgW, bgH);
+    return;
   }
-  const perm = new Uint8Array(512);
-  for(let i=0;i<512;i++) perm[i] = p[i & 255];
-  return perm;
-})();
-function _perlinFade(t){ return t*t*t*(t*(t*6-15)+10); }
-function _perlinGrad(hash, x, y){
-  const h = hash & 3;
-  const u = (h < 2) ? x : y;
-  const v = (h < 2) ? y : x;
-  return ((h & 1) ? -u : u) + ((h & 2) ? -2*v : 2*v);
-}
-function perlin2D(x, y){
-  const X = Math.floor(x) & 255, Y = Math.floor(y) & 255;
-  x -= Math.floor(x); y -= Math.floor(y);
-  const u = _perlinFade(x), v = _perlinFade(y);
-  const P = _PERLIN_PERM;
-  const aa = P[X + P[Y]], ab = P[X + P[Y+1]], ba = P[X+1 + P[Y]], bb = P[X+1 + P[Y+1]];
-  const x1 = _perlinGrad(aa,x,y)     + u*(_perlinGrad(ba,x-1,y)   - _perlinGrad(aa,x,y));
-  const x2 = _perlinGrad(ab,x,y-1)   + u*(_perlinGrad(bb,x-1,y-1) - _perlinGrad(ab,x,y-1));
-  // Result roughly in [-1,1]; normalise to [0,1] for convenience at call sites.
-  return (x1 + v*(x2-x1)) * 0.5 + 0.5;
-}
 
+  if(bgTheme === 'custom' && customBgImg){
+    const iw = customBgImg.naturalWidth, ih = customBgImg.naturalHeight;
+    const scale = Math.max(bgW/iw, bgH/ih);
+    const dw = iw*scale, dh = ih*scale;
+    bgx.drawImage(customBgImg, (bgW-dw)/2, (bgH-dh)/2, dw, dh);
+    bgx.fillStyle = 'rgba(0,0,0,0.45)';
+    bgx.fillRect(0, 0, bgW, bgH);
+    return;
+  }
 
-(function(){
-  const c = document.getElementById('bg');
-  const x = c.getContext('2d');
-  let particles;
+  if(bgTheme === 'gamelike'){
+    bgx.fillStyle = '#000000';
+    bgx.fillRect(0, 0, bgW, bgH);
 
-  function init(){
-    c.width = innerWidth; c.height = innerHeight;
-    if(animId) cancelAnimationFrame(animId);
-    particles = null;
+    let atmoZones = [];
+    const vpEl = document.getElementById('viewport');
+    const inEditor = vpEl && vpEl.classList.contains('active')
+      && typeof bodies !== 'undefined'
+      && typeof bodyWorldPos !== 'undefined'
+      && typeof worldToScreen === 'function'
+      && typeof getSMAScale === 'function';
 
-    if(bgTheme === 'gamelike'){
-      // Pure black backdrop + a Perlin-clustered starfield, matching SFS's own
-      // StarGenerator.cs (Perlin-noise rejection-sample placement, so stars
-      // naturally clump rather than scatter uniformly) and Stars.cs (each
-      // star's visual size pulses via Perlin noise over time, not a sine wave).
-      const PERLIN_SIZE = Math.max(c.width, c.height) / 5.5;
-      const STAR_COUNT = 260;
-      particles = [];
-      for(let i=0; i<STAR_COUNT; i++){
-        let x, y, tries = 0;
-        do {
-          x = Math.random()*c.width;
-          y = Math.random()*c.height;
-          tries++;
-        } while(
-          perlin2D(x/PERLIN_SIZE + 100, y/PERLIN_SIZE + 100) > (Math.random()*0.6 + 0.2) &&
-          tries < 12
-        );
-        const sizeRoll = Math.random();
-        // Bias toward small stars with a few standouts — approximates the
-        // game's AnimationCurve (exact curve isn't recoverable from decompiled
-        // code, since it's serialized Editor data, not in the .cs source).
-        const baseR = 0.3 + Math.pow(sizeRoll, 3) * 2.0;
-        const colRoll = Math.random();
-        const col = colRoll > 0.85 ? '#ffebcd'
-                  : colRoll > 0.70 ? '#c8dcff'
-                  :                  '#ffffff';
-        particles.push({ x, y, baseR, col, noiseI: i });
-      }
-      function draw(t){
-        x.fillStyle = '#000';
-        x.fillRect(0,0,c.width,c.height);
-        // Global star-intensity multiplier — mirrors the game's own mechanism
-        // of fading background stars based on a body's authored PostProcessing
-        // curve (e.g. hideStarsInAtmosphere), computed live in viewport.js from
-        // the same POST_PROCESSING_DATA the game itself reads. Defaults to 1
-        // (fully visible) when no relevant body/data is present.
-        const starIntensity = (typeof window._sfsBgStarIntensity === 'number')
-          ? Math.max(0, Math.min(1, window._sfsBgStarIntensity)) : 1;
-        if(starIntensity > 0.002){
-          for(let i = 0; i < particles.length; i++){
-            const s = particles[i];
-            // Mirrors Stars.cs: Mathf.LerpUnclamped(0.6, 1.8, PerlinNoise(t*0.3, i))
-            const pulse = 0.6 + 1.2 * perlin2D(t*0.0003, s.noiseI*0.7);
-            const r = s.baseR * pulse;
-            const a = Math.max(0, Math.min(1, 0.55 + 0.35*(pulse-1))) * starIntensity;
-            x.globalAlpha = a;
-            x.fillStyle = s.col;
-            if(r < 1.0){
-              x.fillRect(s.x - r, s.y - r, r * 2, r * 2);
-            } else {
-              x.beginPath(); x.arc(s.x, s.y, r, 0, Math.PI*2); x.fill();
-            }
-          }
-          x.globalAlpha = 1;
-        }
-        animId = requestAnimationFrame(_bgGate(draw));
-      }
-      _bgHasDrawn = false;
-      animId = requestAnimationFrame(_bgGate(draw));
-
-    } else if(bgTheme === 'nebula'){
-      // Drifting nebula clouds + sparse stars
-      particles = Array.from({length:6}, (_,i) => ({
-        x: Math.random()*c.width, y: Math.random()*c.height,
-        r: 180+Math.random()*220,
-        hue: [260,200,300,180,240,220][i],
-        a: Math.random()*.18+.06,
-        dx: (Math.random()-.5)*.15, dy: (Math.random()-.5)*.08,
-        ph: Math.random()*Math.PI*2
-      }));
-      const stars2 = Array.from({length:220}, () => ({
-        x: Math.random()*c.width, y: Math.random()*c.height,
-        r: Math.random()*.9+.1, a: Math.random()*.5+.1,
-        ph: Math.random()*Math.PI*2, sp: Math.random()*.003+.0005
-      }));
-      function draw(t){
-        x.clearRect(0,0,c.width,c.height);
-        // nebula blobs
-        particles.forEach(n=>{
-          n.x += n.dx; n.y += n.dy;
-          if(n.x < -n.r) n.x = c.width+n.r;
-          if(n.x > c.width+n.r) n.x = -n.r;
-          if(n.y < -n.r) n.y = c.height+n.r;
-          if(n.y > c.height+n.r) n.y = -n.r;
-          const pulse = n.a*(0.7+0.3*Math.sin(t*.0004+n.ph));
-          const g = x.createRadialGradient(n.x,n.y,0,n.x,n.y,n.r);
-          g.addColorStop(0,`hsla(${n.hue},80%,55%,${pulse})`);
-          g.addColorStop(1,`hsla(${n.hue},80%,30%,0)`);
-          x.fillStyle = g; x.beginPath(); x.arc(n.x,n.y,n.r,0,Math.PI*2); x.fill();
-        });
-        // stars on top
-        stars2.forEach(s=>{
-          const a = s.a*(0.5+0.5*Math.sin(t*.001*s.sp*800+s.ph));
-          x.beginPath(); x.arc(s.x,s.y,s.r,0,Math.PI*2);
-          x.fillStyle=`rgba(220,235,255,${a})`; x.fill();
-        });
-        animId = requestAnimationFrame(_bgGate(draw));
-      }
-      _bgHasDrawn = false;
-      animId = requestAnimationFrame(_bgGate(draw));
-
-    } else if(bgTheme === 'matrix'){
-      // Aurora Borealis — horizontal light curtains: tall vertical linear gradients, gently swaying
-      const W = c.width, H = c.height;
-      const curtains = Array.from({length:7}, (_,i) => {
-        const roll = Math.random();
-        const hue = roll < .60 ? 125+Math.random()*45   // green->teal
-                  : roll < .82 ? 185+Math.random()*30   // cyan-blue
-                  :              270+Math.random()*30;   // violet
-        return {
-          xAnchor: (i/6)*W*1.1 - W*0.05 + (Math.random()-.5)*W*0.12,
-          halfW:   W*(0.09+Math.random()*0.12),
-          topY:    H*(0.04+Math.random()*0.22),
-          bandH:   H*(0.28+Math.random()*0.38),
-          hue,
-          peakA:   0.10+Math.random()*0.13,
-          ph1: Math.random()*Math.PI*2, ph2: Math.random()*Math.PI*2, ph3: Math.random()*Math.PI*2,
-          swayA:   W*(0.012+Math.random()*0.02),  swayF:  0.00018+Math.random()*0.00022,
-          breathA: H*(0.015+Math.random()*0.025), breathF:0.00014+Math.random()*0.00018,
-          wPulseA: 0.15+Math.random()*0.20,       wPulseF:0.00020+Math.random()*0.00015,
-          aPulseF: 0.00022+Math.random()*0.00020,
-        };
-      });
-      const aStars = Array.from({length:180}, () => ({
-        x: Math.random()*c.width, y: Math.random()*c.height,
-        r: Math.random()*.8+.1, a: Math.random()*.38+.07,
-        ph: Math.random()*Math.PI*2, sp: Math.random()*.002+.0003
-      }));
-      function draw(t){
-        x.clearRect(0,0,W,H);
-        x.globalCompositeOperation = 'source-over';
-        x.fillStyle = 'rgb(1,4,3)';
-        x.fillRect(0,0,W,H);
-        x.globalCompositeOperation = 'screen';
-        curtains.forEach(b=>{
-          const cx    = b.xAnchor + b.swayA  * Math.sin(t*b.swayF   + b.ph1);
-          const topY  = b.topY   + b.breathA * Math.sin(t*b.breathF + b.ph2);
-          const hw    = b.halfW  * (1 + b.wPulseA * Math.sin(t*b.wPulseF + b.ph3));
-          const pulse = b.peakA  * (0.55 + 0.45 * Math.sin(t*b.aPulseF + b.ph1 + 1.2));
-          const x0 = cx - hw, x1 = cx + hw;
-          // Horizontal envelope (curtain width)
-          const hg = x.createLinearGradient(x0,0,x1,0);
-          hg.addColorStop(0,    `hsla(${b.hue},90%,60%,0)`);
-          hg.addColorStop(0.35, `hsla(${b.hue},90%,62%,${pulse*0.55})`);
-          hg.addColorStop(0.5,  `hsla(${b.hue+8},88%,65%,${pulse})`);
-          hg.addColorStop(0.65, `hsla(${b.hue},90%,62%,${pulse*0.55})`);
-          hg.addColorStop(1,    `hsla(${b.hue},90%,60%,0)`);
-          x.fillStyle = hg;
-          x.fillRect(x0, topY, x1-x0, b.bandH);
-          // Vertical fade: dark overlay tapering bottom
-          x.globalCompositeOperation = 'source-over';
-          const darken = x.createLinearGradient(0,topY,0,topY+b.bandH);
-          darken.addColorStop(0,   'rgba(1,4,3,0)');
-          darken.addColorStop(0.35,'rgba(1,4,3,0)');
-          darken.addColorStop(1,   'rgba(1,4,3,0.80)');
-          x.fillStyle = darken;
-          x.fillRect(x0, topY, x1-x0, b.bandH);
-          // Fade above topY (curtain doesn't float to very top uncontrolled)
-          if(topY > 4){
-            const fadeUp = x.createLinearGradient(0,0,0,topY);
-            fadeUp.addColorStop(0,   'rgba(1,4,3,1)');
-            fadeUp.addColorStop(0.65,'rgba(1,4,3,0)');
-            x.fillStyle = fadeUp;
-            x.fillRect(x0, 0, x1-x0, topY);
-          }
-          x.globalCompositeOperation = 'screen';
-        });
-        x.globalCompositeOperation = 'source-over';
-        aStars.forEach(s=>{
-          const a = s.a*(0.45+0.55*Math.sin(t*.001*s.sp*700+s.ph));
-          x.beginPath(); x.arc(s.x,s.y,s.r,0,Math.PI*2);
-          x.fillStyle=`rgba(200,255,220,${a})`; x.fill();
-        });
-        animId = requestAnimationFrame(_bgGate(draw));
-      }
-      animId = requestAnimationFrame(_bgGate(draw));
-    } else if(bgTheme === 'custom'){
-      // Static cover-fit custom image — no animation loop needed
-      x.clearRect(0,0,c.width,c.height);
-      x.fillStyle = '#000';
-      x.fillRect(0,0,c.width,c.height);
-      if(_customBgImg){
-        const iw = _customBgImg.naturalWidth  || _customBgImg.width;
-        const ih = _customBgImg.naturalHeight || _customBgImg.height;
-        const scale = Math.max(c.width/iw, c.height/ih);
-        const dw = iw*scale, dh = ih*scale;
-        const dx = (c.width-dw)/2, dy = (c.height-dh)/2;
-        x.drawImage(_customBgImg, dx, dy, dw, dh);
+    if(inEditor && typeof envFlags !== 'undefined' && envFlags.atmo){
+      const vpRect = vpEl.getBoundingClientRect();
+      const scl = getSMAScale();
+      const _vpZ = typeof vpZ !== 'undefined' ? vpZ : 1;
+      for(const [name, b] of Object.entries(bodies)){
+        const wp = bodyWorldPos[name];
+        if(!wp) continue;
+        const radius_m = b.data?.BASE_DATA?.radius || 0;
+        if(radius_m <= 0) continue;
+        const rMult = typeof getRadiusDifficultyMult === 'function' ? getRadiusDifficultyMult(b.data) : 1;
+        const aMult = typeof getAtmoDifficultyMult === 'function' ? getAtmoDifficultyMult(b.data) : 1;
+        const physR_px = radius_m * rMult * scl * _vpZ;
+        const gradH_m = (b.data?.ATMOSPHERE_VISUALS_DATA?.GRADIENT?.height || 0) * aMult;
+        const hasAtmo = gradH_m > 0 && b.data?.ATMOSPHERE_VISUALS_DATA?.GRADIENT?.texture
+                        && b.data.ATMOSPHERE_VISUALS_DATA.GRADIENT.texture !== 'None';
+        const outerR_px = hasAtmo ? physR_px * (radius_m * rMult + gradH_m) / (radius_m * rMult) : physR_px;
+        if(outerR_px < 4) continue;
+        const sp = worldToScreen(wp.x, wp.y);
+        const sx = sp.x + vpRect.left;
+        const sy = sp.y + vpRect.top;
+        if(sx + outerR_px < 0 || sx - outerR_px > bgW || sy + outerR_px < 0 || sy - outerR_px > bgH) continue;
+        atmoZones.push({ x: sx, y: sy, innerR: physR_px, outerR: outerR_px, hasAtmo });
       }
     }
+
+    for(let i = 0; i < glStars.length; i++){
+      const s = glStars[i];
+      let a = s.baseA * (0.82 + 0.18 * Math.sin(bgTick * s.twinkleSp + s.twinklePh));
+      if(atmoZones.length > 0){
+        for(let j = 0; j < atmoZones.length; j++){
+          const z = atmoZones[j];
+          const dx = s.x - z.x, dy = s.y - z.y;
+          const d2 = dx*dx + dy*dy;
+          if(d2 < z.outerR * z.outerR){
+            const d = Math.sqrt(d2);
+            if(d <= z.innerR){
+              a = 0;
+              break;
+            } else if(z.hasAtmo){
+              const t = (d - z.innerR) / Math.max(1, z.outerR - z.innerR);
+              a *= t * t;
+            }
+          }
+        }
+      }
+      if(a < 0.015) continue;
+      bgx.fillStyle = s.warm
+        ? `rgba(255,236,205,${a.toFixed(3)})`
+        : s.cool
+          ? `rgba(205,228,255,${a.toFixed(3)})`
+          : `rgba(255,255,255,${a.toFixed(3)})`;
+      if(s.r <= 0.8){
+        bgx.fillRect(s.x, s.y, s.r * 1.6, s.r * 1.6);
+      } else {
+        bgx.beginPath();
+        bgx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+        bgx.fill();
+      }
+    }
+    return;
   }
 
-  window._bgInit = init;
-  init();
-  addEventListener('resize', init);
-})();
+  if(bgTheme === 'nebula'){
+    bgx.fillStyle = customBgColor || '#03040c';
+    bgx.fillRect(0, 0, bgW, bgH);
+    bgNebulaClouds.forEach(c => {
+      c.x += c.vx; c.y += c.vy; c.angle += c.va;
+      if(c.x < -c.rx) c.x = bgW + c.rx;
+      if(c.x > bgW + c.rx) c.x = -c.rx;
+      if(c.y < -c.ry) c.y = bgH + c.ry;
+      if(c.y > bgH + c.ry) c.y = -c.ry;
+      const pulse = c.alpha * (0.75 + 0.25*Math.sin(bgTick*.008 + c.ph));
+      bgx.save();
+      bgx.translate(c.x, c.y);
+      bgx.rotate(c.angle);
+      bgx.scale(1, c.ry/c.rx);
+      const g = bgx.createRadialGradient(0, 0, 0, 0, 0, c.rx);
+      g.addColorStop(0,   `hsla(${c.hue},${c.sat}%,55%,${pulse})`);
+      g.addColorStop(0.5, `hsla(${c.hue+18},${c.sat-10}%,38%,${pulse*.45})`);
+      g.addColorStop(1,   `hsla(${c.hue},50%,20%,0)`);
+      bgx.fillStyle = g;
+      bgx.beginPath(); bgx.arc(0, 0, c.rx, 0, Math.PI*2); bgx.fill();
+      bgx.restore();
+    });
+    bgStars.forEach(s => {
+      const a = s.a * (.45 + .55*Math.sin(bgTick*s.sp + s.ph));
+      bgx.fillStyle = s.hue ? `hsla(${s.hue},85%,85%,${a})` : `rgba(215,232,255,${a})`;
+      bgx.beginPath(); bgx.arc(s.x, s.y, s.r, 0, Math.PI*2); bgx.fill();
+    });
+    return;
+  }
 
-function setBgTheme(t){
-  bgTheme = t;
-  localStorage.setItem('sfs_bg_theme', t);
-  if(typeof _syncThemeBtns === 'function') _syncThemeBtns();
-  if(typeof _updateCustomBgUI === 'function') _updateCustomBgUI(!!_customBgImg);
-  window._bgInit();
+  if(bgTheme === 'matrix'){
+    bgx.fillStyle = customBgColor || '#02060a';
+    bgx.fillRect(0, 0, bgW, bgH);
+    bgAuroraCurtains.forEach(c => {
+      c.ph += c.speed;
+      const step = 28;
+      bgx.save();
+      bgx.beginPath();
+      for(let x = 0; x <= bgW + step; x += step){
+        const y = c.yBase
+          + Math.sin(x * c.freq + c.ph) * c.amp
+          + Math.sin(x * c.freq * 1.7 - c.ph * 0.6) * (c.amp * 0.4);
+        if(x === 0) bgx.moveTo(x, y);
+        else bgx.lineTo(x, y);
+      }
+      bgx.lineTo(bgW, bgH); bgx.lineTo(0, bgH); bgx.closePath();
+      const grad = bgx.createLinearGradient(0, c.yBase - c.amp, 0, c.yBase + c.amp + c.thickness * 1.4);
+      grad.addColorStop(0,   `hsla(${c.hue},85%,58%,0)`);
+      grad.addColorStop(0.25,`hsla(${c.hue},90%,55%,${c.alpha * 1.3})`);
+      grad.addColorStop(0.6, `hsla(${c.hue+22},80%,42%,${c.alpha * 0.6})`);
+      grad.addColorStop(1,   `hsla(${c.hue+35},70%,30%,0)`);
+      bgx.fillStyle = grad;
+      bgx.fill();
+      bgx.restore();
+    });
+    bgStars.forEach(s => {
+      const a = s.a * (.4 + .6*Math.sin(bgTick*s.sp + s.ph));
+      bgx.fillStyle = `rgba(190,245,235,${a * 0.85})`;
+      bgx.beginPath(); bgx.arc(s.x, s.y, s.r * 0.9, 0, Math.PI*2); bgx.fill();
+    });
+    return;
+  }
+
+  // ── NEW v6.0 Animation 1: Solar Wind / Star Drift ────────────────────────
+  if(bgTheme === 'warp'){
+    bgx.fillStyle = customBgColor || '#03050b';
+    bgx.fillRect(0, 0, bgW, bgH);
+    const acRgb = getComputedStyle(document.documentElement).getPropertyValue('--ac-rgb').trim() || '120,200,255';
+    for(let i = 0; i < bgWarpStreaks.length; i++){
+      const p = bgWarpStreaks[i];
+      p.x -= p.speed * 1.35;
+      p.y += p.speed * 0.22;
+      if(p.x + p.len < 0){ p.x = bgW + p.len; p.y = Math.random() * bgH; }
+      if(p.y > bgH + 20){ p.y = -20; p.x = Math.random() * bgW; }
+      bgx.strokeStyle = `rgba(${acRgb},${p.a.toFixed(3)})`;
+      bgx.lineWidth = p.w;
+      bgx.beginPath();
+      bgx.moveTo(p.x, p.y);
+      bgx.lineTo(p.x + p.len, p.y - p.len * 0.16);
+      bgx.stroke();
+    }
+    bgStars.forEach(s => {
+      const a = s.a * 0.55;
+      bgx.fillStyle = `rgba(220,235,255,${a.toFixed(3)})`;
+      bgx.fillRect(s.x, s.y, s.r, s.r);
+    });
+    return;
+  }
+
+  // ── NEW v6.0 Animation 2: Celestial Astrolabe Grid ───────────────────────
+  if(bgTheme === 'grid'){
+    bgx.fillStyle = customBgColor || '#04070f';
+    bgx.fillRect(0, 0, bgW, bgH);
+    const acRgb = getComputedStyle(document.documentElement).getPropertyValue('--ac-rgb').trim() || '120,200,255';
+    const cx = bgW * 0.5, cy = bgH * 0.5;
+    const maxR = Math.hypot(bgW, bgH) * 0.52;
+    const rot = bgTick * 0.0008;
+
+    bgx.save();
+    bgx.translate(cx, cy);
+    bgx.lineWidth = 1;
+    // Concentric orbital coordinate rings
+    for(let k = 1; k <= 5; k++){
+      const rad = (maxR / 5) * k;
+      bgx.strokeStyle = `rgba(${acRgb},${(0.055 + (k % 2) * 0.03).toFixed(3)})`;
+      bgx.setLineDash(k % 2 === 0 ? [3, 9] : []);
+      bgx.beginPath();
+      bgx.arc(0, 0, rad, 0, Math.PI * 2);
+      bgx.stroke();
+    }
+    bgx.setLineDash([]);
+    // Slowly rotating radial azimuth lines
+    bgx.strokeStyle = `rgba(${acRgb},0.05)`;
+    for(let a = 0; a < 12; a++){
+      const ang = rot + (a * Math.PI) / 6;
+      bgx.beginPath();
+      bgx.moveTo(Math.cos(ang) * (maxR * 0.15), Math.sin(ang) * (maxR * 0.15));
+      bgx.lineTo(Math.cos(ang) * maxR, Math.sin(ang) * maxR);
+      bgx.stroke();
+    }
+    bgx.restore();
+
+    bgStars.forEach(s => {
+      const a = s.a * (.45 + .55 * Math.sin(bgTick * s.sp + s.ph));
+      bgx.fillStyle = `rgba(215,232,255,${(a * 0.7).toFixed(3)})`;
+      bgx.fillRect(s.x, s.y, s.r, s.r);
+    });
+    return;
+  }
+
+  // ── NEW v6.0 Animation 3: Deep Meteor Shower ─────────────────────────────
+  if(bgTheme === 'meteor'){
+    bgx.fillStyle = customBgColor || '#02040a';
+    bgx.fillRect(0, 0, bgW, bgH);
+    bgStars.forEach(s => {
+      const a = s.a * (.5 + .5 * Math.sin(bgTick * s.sp + s.ph));
+      bgx.fillStyle = s.hue ? `hsla(${s.hue},80%,85%,${a.toFixed(3)})` : `rgba(220,235,255,${a.toFixed(3)})`;
+      bgx.beginPath(); bgx.arc(s.x, s.y, s.r, 0, Math.PI * 2); bgx.fill();
+    });
+    if(bgMeteors.length < 4 && Math.random() < 0.025){
+      bgMeteors.push({
+        x: Math.random() * bgW * 1.15,
+        y: -10 - Math.random() * 60,
+        vx: -(4.5 + Math.random() * 4.5),
+        vy: 3.2 + Math.random() * 3.4,
+        len: 42 + Math.random() * 65,
+        life: 0,
+        maxLife: 38 + Math.random() * 28,
+      });
+    }
+    for(let i = bgMeteors.length - 1; i >= 0; i--){
+      const m = bgMeteors[i];
+      m.x += m.vx; m.y += m.vy; m.life++;
+      const t = m.life / m.maxLife;
+      const alpha = Math.sin(Math.min(1, t) * Math.PI) * 0.72;
+      if(t >= 1 || m.x < -120 || m.y > bgH + 120){
+        bgMeteors.splice(i, 1);
+        continue;
+      }
+      const mag = Math.hypot(m.vx, m.vy) || 1;
+      const tx = m.x - (m.vx / mag) * m.len;
+      const ty = m.y - (m.vy / mag) * m.len;
+      const g = bgx.createLinearGradient(m.x, m.y, tx, ty);
+      g.addColorStop(0, `rgba(240,248,255,${alpha.toFixed(3)})`);
+      g.addColorStop(1, 'rgba(140,200,255,0)');
+      bgx.strokeStyle = g;
+      bgx.lineWidth = 1.4;
+      bgx.beginPath(); bgx.moveTo(m.x, m.y); bgx.lineTo(tx, ty); bgx.stroke();
+    }
+    return;
+  }
+
+  // Fallback
+  bgx.fillStyle = customBgColor || '#04060d';
+  bgx.fillRect(0, 0, bgW, bgH);
 }
+
+window.addEventListener('resize', initBg);
+initBg();
+requestAnimationFrame(drawBg);

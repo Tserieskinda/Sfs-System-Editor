@@ -482,17 +482,18 @@ if(typeof window !== 'undefined'){
 
 // ── Environment render flags ──
 const envFlags = {
-  soi:       true,
-  atmo:      true,
-  clouds:    true,
-  fclouds:   true,
-  fog:       true,
-  water:     true,
-  surface:   true,
-  rocks:     true,
-  physAtmo:  false,
-  postProc:  false,
-  heightmaps: false,
+  soi:         true,
+  atmo:        true,
+  clouds:      true,
+  fclouds:     true,
+  fog:         true,
+  water:       true,
+  surface:     true,
+  rocks:       true,
+  edgeShading: true,
+  physAtmo:    false,
+  postProc:    false,
+  heightmaps:  false,
 };
 
 function toggleEnvFlag(key){
@@ -1609,18 +1610,18 @@ function _drawViewportNow(){
   // ── Distance rings ────────────────────────────────────────────────────────
   // Concentric circles around the SELECTED body (or centre if nothing selected).
   // Only drawn when the setting is enabled (localStorage sfs_dist_rings).
+  // Uses exact viewport annulus culling + visible arc slicing so large radii
+  // never trigger Chromium dashed-arc stray lines across the screen.
   if(localStorage.getItem('sfs_dist_rings') !== '0'){
-    // Determine ring centre: prefer selected body, fall back to system centre
     const _ringBodyName = (typeof selectedBody !== 'undefined' && selectedBody && bodies[selectedBody])
       ? selectedBody
       : _centerBodyName;
-    if(_ringBodyName){
-      const _rWP = bodyWorldPos[_ringBodyName] || {x:0, y:0};
+    if(_ringBodyName && bodyWorldPos[_ringBodyName]){
+      const _rWP = bodyWorldPos[_ringBodyName];
       const _cSP = worldToScreen(_rWP.x, _rWP.y);
       const _AU      = 1.496e11;
       const _smaScl  = getSMAScale();
 
-      // Use configurable ring list
       const _ringAUs  = typeof _getDistRingsCfg === 'function' ? _getDistRingsCfg() : [0.1,0.25,0.5,1,2,5,10,20,50,100,500,1000];
       const _RINGS = _ringAUs.map(au => ({
         m: _AU * au,
@@ -1628,36 +1629,56 @@ function _drawViewportNow(){
       }));
 
       const _diagPx2 = Math.hypot(vp.width, vp.height);
+      const _halfDiag2 = _diagPx2 * 0.55;
+      const _vCx = vp.width * 0.5, _vCy = vp.height * 0.5;
+      const _distToCenter = Math.hypot(_vCx - _cSP.x, _vCy - _cSP.y);
+      const _acRgb = getComputedStyle(document.documentElement).getPropertyValue('--ac-rgb').trim() || '120,200,255';
 
       ctx2.save();
-      ctx2.setLineDash([4, 6]);
-      ctx2.lineWidth = 0.7;
+      ctx2.lineWidth = 0.85;
 
-      if(Number.isFinite(_cSP.x) && Number.isFinite(_cSP.y))
+      if(Number.isFinite(_cSP.x) && Number.isFinite(_cSP.y) && Number.isFinite(_distToCenter))
       for(const {m, label} of _RINGS){
         const _rpx = m * _smaScl * vpZ;
-        if(!Number.isFinite(_rpx) || _rpx < 20 || _rpx > _diagPx2 * 4) continue;
+        if(!Number.isFinite(_rpx) || _rpx < 22 || _rpx > _diagPx2 * 60) continue;
+        // Exact annulus cull: skip rings completely outside or completely enclosing the viewport
+        if(_distToCenter - _halfDiag2 > _rpx) continue;
+        if(_distToCenter + _halfDiag2 < _rpx) continue;
 
-        const _fadeIn    = Math.min(1, (_rpx - 20) / 20);
+        const _fadeIn    = Math.min(1, (_rpx - 22) / 24);
         const _coverage  = Math.min(1, _diagPx2 / _rpx);
-        const _alpha     = _fadeIn * Math.min(1, _coverage * 3) * 0.35;
-        if(_alpha < 0.01) continue;
+        const _alpha     = _fadeIn * Math.min(1, _coverage * 3.2) * 0.36;
+        if(_alpha < 0.015) continue;
 
-        ctx2.strokeStyle = `rgba(120,200,255,${_alpha})`;
+        ctx2.strokeStyle = `rgba(${_acRgb},${_alpha.toFixed(3)})`;
+        ctx2.setLineDash([4, 6]);
         ctx2.beginPath();
-        ctx2.arc(_cSP.x, _cSP.y, _rpx, 0, Math.PI * 2);
+        if(_rpx > _diagPx2 * 1.15 && _distToCenter > 1){
+          // Draw only the visible arc slice to prevent huge-radius Skia chord glitches
+          const _baseAng = Math.atan2(_vCy - _cSP.y, _vCx - _cSP.x);
+          const _halfArc = Math.min(Math.PI, (_halfDiag2 / _rpx) * 1.45 + 0.04);
+          ctx2.arc(_cSP.x, _cSP.y, _rpx, _baseAng - _halfArc, _baseAng + _halfArc);
+        } else {
+          ctx2.arc(_cSP.x, _cSP.y, _rpx, 0, Math.PI * 2);
+        }
         ctx2.stroke();
+        ctx2.setLineDash([]);
 
-        if(_rpx < _diagPx2 * 1.5 && _alpha > 0.05){
-          const _lx = _cSP.x;
-          const _ly = _cSP.y - _rpx;
-          if(_lx >= 0 && _lx <= vp.width && _ly >= -10 && _ly <= vp.height){
-            ctx2.globalAlpha = _alpha * 2.2;
-            ctx2.fillStyle = 'rgba(120,200,255,1)';
-            ctx2.font = '10px monospace';
+        if(_alpha > 0.04){
+          // Place label at top of ring if visible, otherwise along the visible arc toward viewport center
+          let _lx = _cSP.x, _ly = _cSP.y - _rpx;
+          if(_lx < 28 || _lx > vp.width - 28 || _ly < 18 || _ly > vp.height - 18){
+            const _ang = Math.atan2(_vCy - _cSP.y, _vCx - _cSP.x);
+            _lx = _cSP.x + Math.cos(_ang) * _rpx;
+            _ly = _cSP.y + Math.sin(_ang) * _rpx;
+          }
+          if(_lx >= 20 && _lx <= vp.width - 20 && _ly >= 14 && _ly <= vp.height - 14){
+            ctx2.globalAlpha = Math.min(0.9, _alpha * 2.3);
+            ctx2.fillStyle = `rgba(${_acRgb},1)`;
+            ctx2.font = '10px "JetBrains Mono",monospace';
             ctx2.textAlign = 'center';
             ctx2.textBaseline = 'bottom';
-            ctx2.fillText(label, _lx, _ly - 2);
+            ctx2.fillText(label, _lx, _ly - 3);
             ctx2.globalAlpha = 1;
           }
         }
@@ -1933,9 +1954,17 @@ function _drawViewportNow(){
     const _atmoProj = _projectZ(sp, _atmoGradZ, true);
     const _atmoSp = { x: _atmoProj.x, y: _atmoProj.y };
 
-    // Screen-space cull: check orthographic z=0 bounds AND any Z-projected layer bounds
-    // so parallax planets (high +Z) whose projected disc is on-screen are never culled.
+    // Screen-space cull: check orthographic z=0 bounds (including tall terrain heightmaps
+    // like Pan/asteroids in LAND mode!) AND any Z-projected layer bounds.
     let _cullR = r;
+    if(envFlags.heightmaps && _effectiveHasTerrain && bodyRadius_m > 0){
+      const _cullRm = Math.max(1, bodyRadius_m * radiusMult);
+      const _cullTB = _getTerrainHeightBounds(name, b, _cullRm);
+      if(_cullTB && _cullTB.maxH > 0){
+        const _terrOuterR = Math.max(r, physR_px) * (1 + _cullTB.maxH / _cullRm);
+        if(Number.isFinite(_terrOuterR) && _terrOuterR > _cullR) _cullR = _terrOuterR;
+      }
+    }
     let _anyProjOnScreen = false;
     if((b.data.ATMOSPHERE_PHYSICS_DATA || !_effectiveHasTerrain || _isVfxZero || (_accurateDepthMode && Math.abs(_atmoGradZ) > 1)) && b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT){
       const _GRD = b.data.ATMOSPHERE_VISUALS_DATA.GRADIENT;
@@ -3191,6 +3220,76 @@ function _drawViewportNow(){
         }
       }
     }
+    // ── SFS-accurate body edge / limb shading ────────────────────────────────
+    // Replicates SFS planet/terrain edge darkening along the body limb, modulated by
+    // POST_PROCESSING shadowIntensity and directional lighting from the system center star.
+    if(envFlags.edgeShading !== false && _effectiveHasTerrain && !_isVfxZero && !b.isCenter &&
+       b.preset !== 'star' && b.preset !== 'blackhole' && b.preset !== 'barycentre' &&
+       physR_px >= 6){
+      const _dispEdgeR = Math.max(r, physR_px);
+      const _edgeR_m = Math.max(1, bodyRadius_m * radiusMult);
+      const _edgeBounds = envFlags.heightmaps ? _getTerrainHeightBounds(name, b, _edgeR_m) : null;
+      const _edgeOuterR = _edgeBounds && _edgeBounds.maxH > 0
+        ? _dispEdgeR * (1 + _edgeBounds.maxH / _edgeR_m)
+        : _dispEdgeR;
+
+      // Determine SFS shadowIntensity from POST_PROCESSING keys (defaults gently to 1.0)
+      let _shadInt = 1.0;
+      const _ppKeys = b.data.POST_PROCESSING?.keys;
+      if(_ppKeys && _ppKeys.length){
+        const _k0 = _ppKeys[0];
+        if(typeof _k0?.shadowIntensity === 'number' && Number.isFinite(_k0.shadowIntensity)){
+          _shadInt = Math.max(0.15, Math.min(2.2, _k0.shadowIntensity));
+        }
+      }
+
+      // Direction toward system center (star) in screen space
+      let _sunDx = -wp.x, _sunDy = -wp.y;
+      const _sunDist = Math.hypot(_sunDx, _sunDy);
+      if(_sunDist > 1e-6){ _sunDx /= _sunDist; _sunDy /= _sunDist; }
+      else { _sunDx = -0.6; _sunDy = -0.8; }
+
+      const _edgeTcp = envFlags.heightmaps && physR_px > terrainDrawThreshold
+        && _terrainClipPath(b, name, sp, _dispEdgeR, _edgeR_m, terrN, _arcInfo);
+
+      ctx2.save();
+      if(_edgeTcp){
+        _applyTerrainClip(ctx2, _edgeTcp, sp, _dispEdgeR);
+      } else {
+        _clipCircleFast(ctx2, sp, _dispEdgeR, W, H, diagPx);
+      }
+
+      // 1) Spherical limb / body-edge shading (shifts focal point slightly toward star like SFS lighting)
+      if(_edgeOuterR < diagPx * 18){
+        const _focusShift = _edgeOuterR * 0.16;
+        const _fx = sp.x + _sunDx * _focusShift;
+        const _fy = sp.y + _sunDy * _focusShift;
+        const _rimAlpha = Math.min(0.56, 0.20 + _shadInt * 0.14);
+        const _midAlpha = _rimAlpha * 0.28;
+        const _eg = ctx2.createRadialGradient(_fx, _fy, _edgeOuterR * 0.52, sp.x, sp.y, _edgeOuterR * 1.03);
+        _eg.addColorStop(0.0, 'rgba(0,0,0,0)');
+        _eg.addColorStop(0.68, `rgba(0,0,0,${_midAlpha.toFixed(3)})`);
+        _eg.addColorStop(0.92, `rgba(0,0,0,${(_rimAlpha * 0.72).toFixed(3)})`);
+        _eg.addColorStop(1.0, `rgba(0,0,0,${_rimAlpha.toFixed(3)})`);
+        ctx2.fillStyle = _eg;
+        const _bx0 = Math.max(0, sp.x - _edgeOuterR - 2);
+        const _by0 = Math.max(0, sp.y - _edgeOuterR - 2);
+        const _bx1 = Math.min(W, sp.x + _edgeOuterR + 2);
+        const _by1 = Math.min(H, sp.y + _edgeOuterR + 2);
+        if(_bx1 > _bx0 && _by1 > _by0) ctx2.fillRect(_bx0, _by0, _bx1 - _bx0, _by1 - _by0);
+      } else if(envFlags.heightmaps && _edgeTcp){
+        // Ultra-close surface zoom: SFS-style soft subsurface depth shading just beneath the terrain silhouette
+        const _subAlpha = Math.min(0.32, 0.12 + _shadInt * 0.08);
+        ctx2.save();
+        ctx2.translate(sp.x, sp.y);
+        ctx2.scale(_dispEdgeR, _dispEdgeR);
+        ctx2.strokeStyle = `rgba(0,0,0,${_subAlpha.toFixed(3)})`;
+        ctx2.lineWidth = Math.max(2.5, Math.min(10, _dispEdgeR * 0.0005)) / _dispEdgeR;
+        ctx2.stroke(_edgeTcp);
+        ctx2.restore();
+      }
+      ctx2.restore();
+    }
     }); // end _runDepth(1, 10, 0, 0) body terrain/surface/water pass
     }
 
@@ -4167,6 +4266,11 @@ function _drawViewportNow(){
     _drawDistanceIndicators(ctx2, vpZ, vpOffX, vpOffY, vp.width, vp.height);
   }
 
+  // ── Explorer Tools surface beacon / target pin overlay ──
+  if(typeof ExplorerTools !== 'undefined' && typeof ExplorerTools.drawViewportOverlay === 'function'){
+    ExplorerTools.drawViewportOverlay(ctx2, vp.width, vp.height);
+  }
+
   // ── Image overlays — drawn on top of everything ──
   if(typeof imgDrawOverlays === 'function'){
     imgDrawOverlays(ctx2, vpZ, vpOffX, vpOffY, vp.width, vp.height);
@@ -4654,20 +4758,22 @@ function _applyWaterDepression(heights, angles_rad, maskPixels, maskSZ, oceanDep
   }
 }
 
-// ── FlatZones (mirrors GetTerrainSamples flatzone loop exactly) ───────────────
-// Game code uses raw angles_Rad[k] with no wrapping — it does a bounds check
-// (num3 > endAngle, num4 < startAngle) to skip irrelevant zones, then applies
-// InverseLerp directly on the raw angle values.  We replicate that exactly.
-// The editor's angles array runs [0, 2π), and fz.angle is stored in that same
-// space, so no wrapping is needed or correct here.
+// ── FlatZones (mirrors SFS TerrainSampler.cs smoothstep flatzone blending) ───
+// In SFS, flatZone.width is the flat plateau width (m), flatZone.transition is
+// the transition ramp width on EACH side (m), and blending follows cubic Hermite
+// smoothstep (3t² - 2t³) so launchpads & bases blend smoothly into terrain.
 function _applyFlatZones(heights, angles_rad, flatZones, radius_m, depressions) {
-  if (!flatZones || !flatZones.length) return;
+  if (!flatZones || !flatZones.length || !(radius_m > 0)) return;
   const TWO_PI = Math.PI * 2;
   for (const fz of flatZones) {
-    // Game: num2 = (width + transition) / radius / 2
-    const halfFull  = (fz.width + fz.transition) / radius_m / 2;  // outer half-angle (rad)
-    const halfInner = fz.width / radius_m / 2;                     // inner half-angle (rad)
-    const angleCenter = fz.angle; // radians — stored directly from JSON
+    if (!fz) continue;
+    const width_m = Math.max(0, Number(fz.width) || 0);
+    const trans_m = Math.max(0, Number(fz.transition) || 0);
+    const halfInner = (width_m * 0.5) / radius_m;           // inner plateau half-angle (rad)
+    const halfFull  = (width_m * 0.5 + trans_m) / radius_m; // outer transition half-angle (rad)
+    const angleCenter = Number(fz.angle) || 0;              // radians — stored directly from JSON
+    const targetH = Number(fz.height) || 0;
+    const transSpan = halfFull - halfInner;
 
     for (let i = 0; i < angles_rad.length; i++) {
       // Wrap angular delta into [-pi, pi] so arc-culled ranges near 0/2pi match flatzones accurately
@@ -4676,11 +4782,16 @@ function _applyFlatZones(heights, angles_rad, flatZones, radius_m, depressions) 
       else if (da < -Math.PI) da += TWO_PI;
       const dist = Math.abs(da);
       if (dist >= halfFull) continue;
-      const tc = halfFull === halfInner
-        ? (dist <= halfInner ? 1 : 0)
-        : Math.max(0, Math.min(1, (halfFull - dist) / (halfFull - halfInner)));
+      let tc;
+      if (dist <= halfInner || transSpan <= 1e-12) {
+        tc = 1;
+      } else {
+        const u = Math.max(0, Math.min(1, (halfFull - dist) / transSpan));
+        // Cubic Hermite smoothstep (matches SFS Mathf.SmoothStep)
+        tc = u * u * (3 - 2 * u);
+      }
       if (tc > 0) {
-        heights[i] = heights[i] * (1 - tc) + fz.height * tc;
+        heights[i] = heights[i] * (1 - tc) + targetH * tc;
         if (depressions) depressions[i] *= (1 - tc);
       }
     }

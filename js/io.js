@@ -803,7 +803,12 @@ async function loadZipFile(file){
     bodies = {};
     assets.textures = [];
     assets.heightmaps = []; assets.other = [];
-    undoStack = [];
+    if(typeof clearUndoRedo === 'function') clearUndoRedo();
+    else {
+      undoStack = [];
+      const _ub = document.getElementById('undo-btn');
+      if(_ub){ _ub.disabled = true; _ub.classList.remove('undo-active'); }
+    }
     _sfsDbgLogged = {}; // reset per-body draw warnings
     // Clear heightmap + terrain caches so entries from this system are re-parsed fresh.
     if(typeof _hmCache !== 'undefined') Object.keys(_hmCache).forEach(k => delete _hmCache[k]);

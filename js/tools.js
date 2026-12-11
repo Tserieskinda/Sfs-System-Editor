@@ -1045,34 +1045,65 @@ function _populateDistBodyPickers(){
 function _distSetBodyA(v){ _distBodyA = v || null; if(typeof drawViewport==='function') drawViewport(); }
 function _distSetBodyB(v){ _distBodyB = v || null; if(typeof drawViewport==='function') drawViewport(); }
 
-// Helper: compute a non-center body's world position (px) from its orbit data
-function _distBodyWorldPos(name){
+// Helper: get a body's exact world position (px), preferring viewport's live bodyWorldPos
+function _distBodyWorldPos(name, _seen){
   if(!bodies || !bodies[name]) return null;
+  if(typeof bodyWorldPos !== 'undefined' && bodyWorldPos && bodyWorldPos[name] &&
+     Number.isFinite(bodyWorldPos[name].x) && Number.isFinite(bodyWorldPos[name].y)){
+    return { x: bodyWorldPos[name].x, y: bodyWorldPos[name].y };
+  }
   const b = bodies[name];
   if(b.isCenter) return { x: 0, y: 0 };
   const od = b.data?.ORBIT_DATA;
   if(!od) return null;
   if(typeof orbitGeometry !== 'function' || typeof smaToPixels !== 'function' || typeof effectiveSMA !== 'function') return null;
-  const smaPx = smaToPixels(effectiveSMA(od));
-  const ecc   = od.eccentricity || 0;
-  const aop   = od.argumentOfPeriapsis || 0;
+  const seen = _seen || new Set();
+  if(seen.has(name)) return { x: 0, y: 0 };
+  seen.add(name);
   let pWX = 0, pWY = 0;
   const parentName = od.parent;
   if(parentName && bodies[parentName] && !bodies[parentName].isCenter){
-    const pod = bodies[parentName].data?.ORBIT_DATA;
-    if(pod){
-      const pg = orbitGeometry(smaToPixels(effectiveSMA(pod)), pod.eccentricity||0, pod.argumentOfPeriapsis||0, 0, 0);
-      if(pg){ pWX = pg.bodyX; pWY = pg.bodyY; }
-    }
+    const pp = _distBodyWorldPos(parentName, seen);
+    if(pp){ pWX = pp.x; pWY = pp.y; }
   }
+  const smaPx = smaToPixels(effectiveSMA(od));
+  const ecc   = Math.min(0.999, Math.max(0, od.eccentricity || 0));
+  const aop   = od.argumentOfPeriapsis || 0;
   const geom = orbitGeometry(smaPx, ecc, aop, pWX, pWY);
   return geom ? { x: geom.bodyX, y: geom.bodyY } : null;
+}
+
+// Liang-Barsky line clipping to viewport rect [0, W] x [0, H] to avoid Chromium dashed-line glitches at huge coordinates
+function _clipSegmentToRect(x0, y0, x1, y1, minX, minY, maxX, maxY){
+  const dx = x1 - x0, dy = y1 - y0;
+  let t0 = 0, t1 = 1;
+  const p = [-dx, dx, -dy, dy];
+  const q = [x0 - minX, maxX - x0, y0 - minY, maxY - y0];
+  for(let i = 0; i < 4; i++){
+    if(p[i] === 0){
+      if(q[i] < 0) return null;
+    } else {
+      const r = q[i] / p[i];
+      if(p[i] < 0){
+        if(r > t1) return null;
+        if(r > t0) t0 = r;
+      } else {
+        if(r < t0) return null;
+        if(r < t1) t1 = r;
+      }
+    }
+  }
+  return {
+    x0: x0 + t0 * dx, y0: y0 + t0 * dy,
+    x1: x0 + t1 * dx, y1: y0 + t1 * dy,
+    t0, t1
+  };
 }
 
 // Called from _drawViewportNow right before imgDrawOverlays
 function _drawDistanceIndicators(ctx, vpZ, vpOffX, vpOffY, vpW, vpH){
   if(!_distIndicatorsOn) return;
-  if(typeof orbitGeometry !== 'function' || typeof smaToPixels !== 'function' || typeof effectiveSMA !== 'function') return;
+  if(typeof bodies === 'undefined' || !bodies) return;
 
   const toScr = (wx, wy) => ({
     x: (wx + vpOffX) * vpZ + vpW / 2,
@@ -1082,29 +1113,32 @@ function _drawDistanceIndicators(ctx, vpZ, vpOffX, vpOffY, vpW, vpH){
   let ptA, ptB, distLabel1, distLabel2, lineColor, dotColor;
 
   if(_distMode === 'center'){
-    // ── Original mode: center → selected body ─────────────────────────────
-    if(!bodies || !selectedBody || !bodies[selectedBody]) return;
+    // ── Parent/Center mode: parent (or system center) → selected body ─────
+    if(!selectedBody || !bodies[selectedBody]) return;
     const selBody = bodies[selectedBody];
     if(!selBody || selBody.isCenter) return;
     const od = selBody.data?.ORBIT_DATA;
     if(!od) return;
-    const wp = _distBodyWorldPos(selectedBody);
-    if(!wp) return;
+    const parentName = (od.parent && bodies[od.parent]) ? od.parent : Object.keys(bodies).find(k => bodies[k]?.isCenter);
+    const wpA = parentName ? _distBodyWorldPos(parentName) : { x: 0, y: 0 };
+    const wpB = _distBodyWorldPos(selectedBody);
+    if(!wpA || !wpB) return;
 
-    ptA = toScr(0, 0);
-    ptB = toScr(wp.x, wp.y);
+    ptA = toScr(wpA.x, wpA.y);
+    ptB = toScr(wpB.x, wpB.y);
 
-    const sma_m = od.semiMajorAxis || 0;
+    const sma_m = typeof effectiveSMA === 'function' ? effectiveSMA(od) : (od.semiMajorAxis || 0);
     const au    = sma_m / _AU_M;
     const ly    = sma_m / _LY_M;
     distLabel1 = _pscFmtDist(sma_m) + ' (SMA)';
-    distLabel2 = au < 1e4 ? ly.toExponential(3) + ' ly' : '';
-    lineColor = 'rgba(100,220,180,.55)';
-    dotColor  = 'rgba(100,220,180,.7)';
+    distLabel2 = au >= 0.001 ? (au < 1e4 ? au.toFixed(au < 10 ? 3 : 1) + ' AU' : ly.toExponential(3) + ' ly') : '';
+    lineColor = 'rgba(100,220,180,.62)';
+    dotColor  = 'rgba(100,220,180,.85)';
 
   } else {
     // ── Body-body mode: _distBodyA → _distBodyB ───────────────────────────
     if(!_distBodyA || !_distBodyB || _distBodyA === _distBodyB) return;
+    if(!bodies[_distBodyA] || !bodies[_distBodyB]) return;
     const wpA = _distBodyWorldPos(_distBodyA);
     const wpB = _distBodyWorldPos(_distBodyB);
     if(!wpA || !wpB) return;
@@ -1112,57 +1146,66 @@ function _drawDistanceIndicators(ctx, vpZ, vpOffX, vpOffY, vpW, vpH){
     ptA = toScr(wpA.x, wpA.y);
     ptB = toScr(wpB.x, wpB.y);
 
-    // Euclidean distance between their world positions (px → metres)
-    if(typeof smaToPixels !== 'function') return;
-    // Reverse-convert: 1 px = how many metres? Use a reference SMA if possible
-    // smaToPixels(sma_m) = sma_m * vpZ * scale → we need 1/( vpZ * scale )
-    // But we don't have scale directly here. Use the ratio: measure in world-px then
-    // convert using smaToPixels(1) which equals vpZ*scale_factor.
-    const onePxInM = 1 / smaToPixels(1);   // metres per world-px
+    const smaScl = (typeof getSMAScale === 'function') ? getSMAScale() : (typeof smaToPixels === 'function' ? smaToPixels(1) : 0);
+    if(!(smaScl > 0) || !Number.isFinite(smaScl)) return;
     const dxPx = wpB.x - wpA.x;
     const dyPx = wpB.y - wpA.y;
-    const dist_m = Math.hypot(dxPx, dyPx) * onePxInM;
+    const dist_m = Math.hypot(dxPx, dyPx) / smaScl;
+    if(!Number.isFinite(dist_m)) return;
     distLabel1 = _pscFmtDist(dist_m);
-    distLabel2 = (dist_m / _AU_M).toExponential(3) + ' AU';
-    lineColor = 'rgba(140,160,255,.6)';
-    dotColor  = 'rgba(140,160,255,.8)';
+    const au = dist_m / _AU_M;
+    distLabel2 = au >= 0.01 ? (au < 1e4 ? au.toFixed(au < 10 ? 3 : 2) + ' AU' : (dist_m / _LY_M).toExponential(3) + ' ly') : (dist_m / 1000).toFixed(0) + ' km';
+    lineColor = 'rgba(140,175,255,.68)';
+    dotColor  = 'rgba(140,175,255,.9)';
   }
+
+  if(!Number.isFinite(ptA.x) || !Number.isFinite(ptA.y) || !Number.isFinite(ptB.x) || !Number.isFinite(ptB.y)) return;
+  const segLen = Math.hypot(ptB.x - ptA.x, ptB.y - ptA.y);
+  if(segLen < 4) return;
+
+  // Clip segment strictly to viewport bounds before drawing to prevent giant-coord stray rays
+  const clipped = _clipSegmentToRect(ptA.x, ptA.y, ptB.x, ptB.y, -24, -24, vpW + 24, vpH + 24);
+  if(!clipped) return;
 
   // ── Shared drawing ─────────────────────────────────────────────────────
   ctx.save();
   ctx.strokeStyle = lineColor;
-  ctx.lineWidth   = 1.2;
+  ctx.lineWidth   = 1.25;
   ctx.setLineDash([5, 5]);
   ctx.beginPath();
-  ctx.moveTo(ptA.x, ptA.y);
-  ctx.lineTo(ptB.x, ptB.y);
+  ctx.moveTo(clipped.x0, clipped.y0);
+  ctx.lineTo(clipped.x1, clipped.y1);
   ctx.stroke();
   ctx.setLineDash([]);
 
-  const mx = (ptA.x + ptB.x) / 2;
-  const my = (ptA.y + ptB.y) / 2;
+  const mx = Math.max(64, Math.min(vpW - 64, (clipped.x0 + clipped.x1) / 2));
+  const my = Math.max(32, Math.min(vpH - 32, (clipped.y0 + clipped.y1) / 2));
   const lines = [distLabel1, distLabel2].filter(Boolean);
   const fSize = 10;
-  const boxW  = Math.max(...lines.map(l => l.length)) * fSize * 0.6 + 14;
+  ctx.font = `bold ${fSize}px "JetBrains Mono",monospace`;
+  const maxTextW = Math.max(...lines.map(l => ctx.measureText(l).width));
+  const boxW  = Math.ceil(maxTextW + 16);
   const boxH  = lines.length * (fSize + 3) + 8;
 
-  ctx.fillStyle = 'rgba(4,10,24,.82)';
-  ctx.strokeStyle = lineColor.replace('.55','.35').replace('.6','.35');
-  ctx.lineWidth = 0.8;
+  ctx.fillStyle = 'rgba(6,10,20,.88)';
+  ctx.strokeStyle = lineColor;
+  ctx.lineWidth = 0.85;
   _roundRect(ctx, mx - boxW/2, my - boxH/2, boxW, boxH, 4);
   ctx.fill(); ctx.stroke();
 
   ctx.textAlign = 'center';
-  ctx.font = `bold ${fSize}px "JetBrains Mono",monospace`;
   lines.forEach((l, i) => {
-    ctx.fillStyle = i === 0 ? lineColor.replace('.55','.95').replace('.6','.95') : 'rgba(160,200,180,.6)';
-    ctx.fillText(l, mx, my - boxH/2 + 14 + i * (fSize + 3));
+    ctx.fillStyle = i === 0 ? dotColor : 'rgba(185,215,235,.72)';
+    ctx.fillText(l, mx, my - boxH/2 + 13 + i * (fSize + 3));
   });
 
   ctx.fillStyle = dotColor;
-  ctx.beginPath(); ctx.arc(ptA.x, ptA.y, 3, 0, Math.PI*2); ctx.fill();
-  ctx.beginPath(); ctx.arc(ptB.x, ptB.y, 3, 0, Math.PI*2); ctx.fill();
-
+  if(ptA.x >= -8 && ptA.x <= vpW + 8 && ptA.y >= -8 && ptA.y <= vpH + 8){
+    ctx.beginPath(); ctx.arc(ptA.x, ptA.y, 3.2, 0, Math.PI*2); ctx.fill();
+  }
+  if(ptB.x >= -8 && ptB.x <= vpW + 8 && ptB.y >= -8 && ptB.y <= vpH + 8){
+    ctx.beginPath(); ctx.arc(ptB.x, ptB.y, 3.2, 0, Math.PI*2); ctx.fill();
+  }
   ctx.restore();
 }
 

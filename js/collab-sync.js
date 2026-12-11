@@ -129,20 +129,24 @@
     return diff;
   }
 
+  let _mpRedoStack = [];
+
   function _setUndoBtnState(active){
     const undoBtn = document.getElementById('undo-btn');
     if(!undoBtn) return;
     undoBtn.disabled = !active;
     undoBtn.classList.toggle('undo-active', active);
   }
+  function _setRedoBtnState(active){
+    const redoBtn = document.getElementById('redo-btn');
+    if(!redoBtn) return;
+    redoBtn.disabled = !active;
+    redoBtn.classList.toggle('undo-active', active);
+  }
 
   const _origPushUndo = pushUndo;
   pushUndo = function(){
     if(!Collab.isActive()){ _origPushUndo(); return; }
-    // Every pushUndo() call site is a synchronous `pushUndo(); <mutate bodies>;`
-    // pair (confirmed across tools.js/sidebar.js/placer.js/preset-modal.js/
-    // procgen.js — none of them are async), so capturing "after" on the next
-    // tick reliably lands once that mutation has completed.
     const before = JSON.parse(JSON.stringify(bodies));
     setTimeout(() => {
       const after = JSON.parse(JSON.stringify(bodies));
@@ -150,22 +154,19 @@
       if(Object.keys(diff).length){
         _mpUndoStack.push(diff);
         if(_mpUndoStack.length > MAX_UNDO) _mpUndoStack.shift();
+        _mpRedoStack = [];
         _setUndoBtnState(true);
+        _setRedoBtnState(false);
       }
     }, 0);
   };
 
-  const _origUndoAction = undoAction;
-  undoAction = function(){
-    if(!Collab.isActive()){ _origUndoAction(); return; }
-    if(!_mpUndoStack.length) return;
-    const diff = _mpUndoStack.pop();
-
-    for(const [name, { before }] of Object.entries(diff)){
-      if(before === undefined) delete bodies[name]; // this key didn't exist before my action
-      else bodies[name] = before;                   // restore to what it was before my action
+  function _applyMpDiff(diff, useAfter){
+    for(const [name, entry] of Object.entries(diff)){
+      const target = useAfter ? entry.after : entry.before;
+      if(target === undefined) delete bodies[name];
+      else bodies[name] = JSON.parse(JSON.stringify(target));
     }
-
     if(selectedBody && !bodies[selectedBody]){
       selectedBody = null;
       if(typeof closeSidebar === 'function') closeSidebar();
@@ -180,23 +181,38 @@
     if(typeof resizeViewport === 'function') resizeViewport();
     if(typeof drawViewport === 'function') drawViewport();
     _setUndoBtnState(_mpUndoStack.length > 0);
-
-    // This is a genuine local change (not a remote one), so it should
-    // propagate to everyone else like any other structural change — do it
-    // immediately rather than waiting up to 1.2s for the next poll tick.
+    _setRedoBtnState(_mpRedoStack.length > 0);
     _checkStructuralChange();
+  }
+
+  const _origUndoAction = undoAction;
+  undoAction = function(){
+    if(!Collab.isActive()){ _origUndoAction(); return; }
+    if(!_mpUndoStack.length) return;
+    const diff = _mpUndoStack.pop();
+    _mpRedoStack.push(diff);
+    if(_mpRedoStack.length > MAX_UNDO) _mpRedoStack.shift();
+    _applyMpDiff(diff, false);
   };
 
-  // Fresh session, fresh undo history — a stale diff from a previous
-  // session (or from before joining) shouldn't be replayable in a new one.
-  Collab.on('hosted', () => { _mpUndoStack = []; _setUndoBtnState(false); });
-  Collab.on('state-sync', () => { _mpUndoStack = []; _setUndoBtnState(false); });
+  const _origRedoAction = typeof redoAction === 'function' ? redoAction : () => {};
+  redoAction = function(){
+    if(!Collab.isActive()){ _origRedoAction(); return; }
+    if(!_mpRedoStack.length) return;
+    const diff = _mpRedoStack.pop();
+    _mpUndoStack.push(diff);
+    if(_mpUndoStack.length > MAX_UNDO) _mpUndoStack.shift();
+    _applyMpDiff(diff, true);
+  };
+
+  // Fresh session, fresh undo/redo history
+  Collab.on('hosted', () => { _mpUndoStack = []; _mpRedoStack = []; _setUndoBtnState(false); _setRedoBtnState(false); });
+  Collab.on('state-sync', () => { _mpUndoStack = []; _mpRedoStack = []; _setUndoBtnState(false); _setRedoBtnState(false); });
   Collab.on('left', () => {
     _mpUndoStack = [];
-    // Control reverts to the original solo undoStack, which was untouched
-    // the whole time we were bypassing it above — reflect ITS actual state
-    // rather than blindly disabling (it may still hold pre-session history).
+    _mpRedoStack = [];
     _setUndoBtnState(typeof undoStack !== 'undefined' && undoStack.length > 0);
+    _setRedoBtnState(typeof redoStack !== 'undefined' && redoStack.length > 0);
   });
 
   function _me(){ return Collab.getMyInfo(); }

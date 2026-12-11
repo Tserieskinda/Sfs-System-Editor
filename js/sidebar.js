@@ -2057,8 +2057,13 @@ function flushSidebarEdits(){
     if(liveSync._preEditSnapshot !== after){
       undoStack.push(liveSync._preEditSnapshot);
       if(undoStack.length > MAX_UNDO) undoStack.shift();
-      const ub = document.getElementById('undo-btn');
-      if(ub){ ub.disabled = false; ub.classList.add('undo-active'); }
+      if(typeof redoStack !== 'undefined') redoStack = [];
+      if(typeof syncUndoRedoBtns === 'function') syncUndoRedoBtns();
+      else {
+        const ub = document.getElementById('undo-btn');
+        if(ub){ ub.disabled = false; ub.classList.add('undo-active'); }
+      }
+      if(typeof autosaveMarkDirty === 'function') autosaveMarkDirty(1200);
     }
     liveSync._undoPending = false;
     liveSync._preEditSnapshot = null;
@@ -2080,8 +2085,13 @@ function liveSync(){
       if(liveSync._preEditSnapshot && liveSync._preEditSnapshot !== after){
         undoStack.push(liveSync._preEditSnapshot);
         if(undoStack.length > MAX_UNDO) undoStack.shift();
-        const ub = document.getElementById('undo-btn');
-        if(ub){ ub.disabled = false; ub.classList.add('undo-active'); }
+        if(typeof redoStack !== 'undefined') redoStack = [];
+        if(typeof syncUndoRedoBtns === 'function') syncUndoRedoBtns();
+        else {
+          const ub = document.getElementById('undo-btn');
+          if(ub){ ub.disabled = false; ub.classList.add('undo-active'); }
+        }
+        if(typeof autosaveMarkDirty === 'function') autosaveMarkDirty(1200);
       }
       liveSync._undoPending = false;
       liveSync._preEditSnapshot = null;

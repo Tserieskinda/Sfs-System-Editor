@@ -7,7 +7,10 @@
 <meta name="description" content="Interactive planetary system editor for Spaceflight Simulator with orbital viewport, texture generators, heightmap tools, and featured system packs.">
 <meta property="og:title" content="SFS System Editor">
 <meta property="og:description" content="Interactive planetary system editor for Spaceflight Simulator with orbital viewport, texture generators, heightmap tools, and featured system packs.">
-<link rel="stylesheet" href="style.css?v=5.16">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=JetBrains+Mono:wght@400;500;700&family=Orbitron:wght@600;700;900&family=Outfit:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@300;400;600;700&family=Rajdhani:wght@500;600;700&family=Share+Tech+Mono&family=Syne:wght@600;700;800&display=swap">
+<link rel="stylesheet" href="style.css?v=6.1">
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" style="display:none">
@@ -410,6 +413,81 @@
     <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
     <line x1="12" y1="17" x2="12.01" y2="17" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
   </symbol>
+  <symbol id="icon-menu" viewBox="0 0 24 24">
+    <line x1="4" y1="6" x2="20" y2="6" /><line x1="4" y1="12" x2="20" y2="12" /><line x1="4" y1="18" x2="20" y2="18" />
+  </symbol>
+  <symbol id="icon-undo" viewBox="0 0 24 24">
+    <path d="M3 7v6h6" /><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13" />
+  </symbol>
+  <symbol id="icon-redo" viewBox="0 0 24 24">
+    <path d="M21 7v6h-6" /><path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3l3 2.7" />
+  </symbol>
+  <symbol id="icon-compass" viewBox="0 0 24 24">
+    <circle cx="12" cy="12" r="10" /><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76" />
+  </symbol>
+  <symbol id="icon-flag" viewBox="0 0 24 24">
+    <path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z" /><line x1="4" y1="22" x2="4" y2="15" />
+  </symbol>
+  <symbol id="icon-rocket" viewBox="0 0 24 24">
+    <path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z" />
+    <path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z" />
+    <path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0" /><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5" />
+  </symbol>
+  <symbol id="icon-arrow-down-to-line" viewBox="0 0 24 24">
+    <path d="M12 17V3" /><path d="m6 11 6 6 6-6" /><path d="M19 21H5" />
+  </symbol>
+  <symbol id="icon-panel-bottom" viewBox="0 0 24 24">
+    <rect width="18" height="18" x="3" y="3" rx="2" /><path d="M3 15h18" />
+  </symbol>
+  <symbol id="icon-alert-triangle" viewBox="0 0 24 24">
+    <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" />
+    <line x1="12" y1="9" x2="12" y2="13" /><line x1="12" y1="17" x2="12.01" y2="17" />
+  </symbol>
+  <symbol id="icon-play" viewBox="0 0 24 24">
+    <polygon points="6 3 20 12 6 21 6 3" />
+  </symbol>
+  <symbol id="icon-star" viewBox="0 0 24 24">
+    <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+  </symbol>
+  <symbol id="icon-x" viewBox="0 0 24 24">
+    <line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" />
+  </symbol>
+  <symbol id="icon-check" viewBox="0 0 24 24">
+    <polyline points="20 6 9 17 4 12" />
+  </symbol>
+  <symbol id="icon-chevron-right" viewBox="0 0 24 24">
+    <polyline points="9 18 15 12 9 6" />
+  </symbol>
+  <symbol id="icon-download" viewBox="0 0 24 24">
+    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" />
+  </symbol>
+  <symbol id="icon-plus" viewBox="0 0 24 24">
+    <line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" />
+  </symbol>
+  <symbol id="icon-grid" viewBox="0 0 24 24">
+    <rect width="7" height="7" x="3" y="3" rx="1" /><rect width="7" height="7" x="14" y="3" rx="1" />
+    <rect width="7" height="7" x="14" y="14" rx="1" /><rect width="7" height="7" x="3" y="14" rx="1" />
+  </symbol>
+  <symbol id="icon-contrast" viewBox="0 0 24 24">
+    <circle cx="12" cy="12" r="10" /><path d="M12 18a6 6 0 0 0 0-12v12z" />
+  </symbol>
+  <symbol id="icon-log-out" viewBox="0 0 24 24">
+    <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /><polyline points="16 17 21 12 16 7" /><line x1="21" y1="12" x2="9" y2="12" />
+  </symbol>
+  <symbol id="icon-refresh-cw" viewBox="0 0 24 24">
+    <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" />
+    <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" /><path d="M8 16H3v5" />
+  </symbol>
+  <symbol id="icon-atom" viewBox="0 0 24 24">
+    <circle cx="12" cy="12" r="1.5" />
+    <path d="M20.2 20.2c2.04-2.03.02-7.36-4.5-11.9-4.54-4.52-9.87-6.54-11.9-4.5-2.04 2.03-.02 7.36 4.5 11.9 4.54 4.52 9.87 6.54 11.9 4.5Z" />
+    <path d="M15.7 15.7c4.52-4.54 6.54-9.87 4.5-11.9-2.03-2.04-7.36-.02-11.9 4.5-4.52 4.54-6.54 9.87-4.5 11.9 2.03 2.04 7.36.02 11.9-4.5Z" />
+  </symbol>
+  <symbol id="icon-scissors" viewBox="0 0 24 24">
+    <circle cx="6" cy="6" r="3" /><circle cx="6" cy="18" r="3" />
+    <line x1="20" y1="4" x2="8.12" y2="15.88" /><line x1="14.47" y1="14.48" x2="20" y2="20" />
+    <line x1="8.12" y1="8.12" x2="12" y2="12" />
+  </symbol>
 </svg>
 
 
@@ -417,45 +495,65 @@
 
 <!-- ══════════════ START MENU ══════════════ -->
 <div class="screen" id="s-start">
-  <div class="logo-wrap">
-    <h1 class="logo-main">SFS <em>SYSTEM</em><br>EDITOR</h1>
-    <p class="logo-eyebrow">v5.6</p>
-  </div>
+  <!-- ── Clean non-overlapping top utility bar (mobile + desktop) ── -->
+  <header class="start-header-bar">
+    <span class="start-brand-tag">SPACEFLIGHT SIMULATOR</span>
+    <div class="start-util-group">
+      <button class="menu-cog-btn menu-fs-btn" id="btn-fullscreen" onclick="toggleAppFullscreen()" title="Fullscreen" aria-label="Toggle Fullscreen"><svg class="icon"><use href="#icon-expand"></use></svg></button>
+      <button class="menu-cog-btn" id="btn-help" onclick="openHelpModal()" title="Help &amp; Tutorial" aria-label="Help"><svg class="icon"><use href="#icon-help"></use></svg></button>
+      <button class="menu-cog-btn" onclick="openAppSettings()" title="App Settings &amp; Themes" aria-label="Settings"><svg class="icon"><use href="#icon-settings"></use></svg></button>
+    </div>
+  </header>
 
-  <!-- ── Main navigation ── -->
-  <nav class="menu-list" id="s-start-main-nav">
-    <button class="menu-btn primary" id="btn-new-system" onclick="goNew()">
-      <span class="mico" id="btn-new-mico">✦</span><span id="btn-new-label">CREATE NEW SYSTEM</span>
-      <span class="arr">›</span>
-    </button>
-    <button class="menu-btn" onclick="goOpen()">
-      <span class="mico">◈</span>OPEN EXISTING SYSTEM
-      <span class="arr">›</span>
-    </button>
-    <button id="btn-load-assets" class="menu-btn" onclick="triggerFileInput('fi-sfs-assets')" title="Load one or more SFS asset zips — textures and presets are detected and loaded automatically">
-      <span class="mico"><svg class="icon"><use href="#icon-folder-open"></use></svg></span>LOAD SFS ASSETS
-      <span class="arr">›</span>
-    </button>
-    <button class="menu-btn menu-btn-create-tex" onclick="goCreateTextures()">
-      <span class="mico"><svg class="icon"><use href="#icon-palette"></use></svg></span>CREATE TEXTURES<span class="menu-new-badge" id="menu-tex-new-badge" title="New tools added">!</span>
-      <span class="arr">›</span>
-    </button>
-    <button class="menu-btn" onclick="goFeatured()">
-      <span class="mico">⭐</span>FEATURED SYSTEMS
-      <span class="arr">›</span>
-    </button>
-    <button class="menu-btn" id="btn-multiplayer" onclick="MP.openModal()">
-      <span class="mico"><svg class="icon"><use href="#icon-globe"></use></svg></span>MULTIPLAYER<span class="beta-tag">BETA</span>
-      <span class="arr">›</span>
-    </button>
-  </nav>
+  <div class="start-shell">
+    <div class="logo-wrap">
+      <div class="logo-emblem" aria-hidden="true">
+        <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="24" cy="24" r="7" stroke="currentColor" stroke-width="1.8"/>
+          <circle cx="24" cy="24" r="2.2" fill="currentColor"/>
+          <ellipse cx="24" cy="24" rx="20" ry="8.5" transform="rotate(-24 24 24)" stroke="currentColor" stroke-width="1.4" opacity=".82"/>
+          <circle cx="40.5" cy="16.5" r="2.6" fill="currentColor"/>
+        </svg>
+      </div>
+      <div class="logo-text-block">
+        <h1 class="logo-main"><span class="logo-sfs">SFS</span> <span class="logo-sub"><em>SYSTEM</em> EDITOR</span></h1>
+        <p class="logo-eyebrow"><span class="logo-desc">PLANETARY SYSTEM ARCHITECT</span> <span class="logo-sep" aria-hidden="true">·</span> <span class="logo-ver">v6.0</span></p>
+      </div>
+    </div>
 
-  <!-- ── Settings: small cog icon box, pinned top-right ── -->
-  <button class="menu-cog-btn" onclick="openAppSettings()" title="Settings"><svg class="icon"><use href="#icon-settings"></use></svg></button>
-  <!-- ── Help: question mark icon, pinned top-right next to settings ── -->
-  <button class="menu-cog-btn" id="btn-help" onclick="openHelpModal()" title="Help"><svg class="icon"><use href="#icon-help"></use></svg></button>
-  <!-- ── Fullscreen toggle, pinned top-right next to settings ── -->
-  <button class="menu-cog-btn menu-fs-btn" id="btn-fullscreen" onclick="toggleAppFullscreen()" title="Fullscreen"><svg class="icon"><use href="#icon-expand"></use></svg></button>
+    <!-- ── Main navigation ── -->
+    <nav class="menu-list" id="s-start-main-nav">
+      <button class="menu-btn primary" id="btn-new-system" onclick="goNew()">
+        <span class="mico" id="btn-new-mico"><svg class="icon"><use href="#icon-sparkle"></use></svg></span>
+        <span class="mtxt"><span id="btn-new-label">CREATE NEW SYSTEM</span></span>
+        <span class="arr"><svg class="icon" style="width:14px;height:14px"><use href="#icon-chevron-right"></use></svg></span>
+      </button>
+      <button class="menu-btn" onclick="goOpen()">
+        <span class="mico"><svg class="icon"><use href="#icon-archive"></use></svg></span>
+        <span class="mtxt">OPEN EXISTING SYSTEM</span>
+        <span class="arr"><svg class="icon" style="width:14px;height:14px"><use href="#icon-chevron-right"></use></svg></span>
+      </button>
+      <button id="btn-load-assets" class="menu-btn" onclick="triggerFileInput('fi-sfs-assets')" title="Load one or more SFS asset zips — textures and presets are detected and loaded automatically">
+        <span class="mico"><svg class="icon"><use href="#icon-folder-open"></use></svg></span>
+        <span class="mtxt">LOAD SFS ASSETS</span>
+        <span class="arr"><svg class="icon" style="width:14px;height:14px"><use href="#icon-chevron-right"></use></svg></span>
+      </button>
+      <button class="menu-btn menu-btn-create-tex" onclick="goCreateTextures()">
+        <span class="mico"><svg class="icon"><use href="#icon-palette"></use></svg></span>
+        <span class="mtxt">CREATE TEXTURES<span class="menu-new-badge" id="menu-tex-new-badge" title="New tools added">!</span></span>
+        <span class="arr"><svg class="icon" style="width:14px;height:14px"><use href="#icon-chevron-right"></use></svg></span>
+      </button>
+      <button class="menu-btn" onclick="goFeatured()">
+        <span class="mico"><svg class="icon"><use href="#icon-star"></use></svg></span>
+        <span class="mtxt">FEATURED SYSTEMS</span>
+        <span class="arr"><svg class="icon" style="width:14px;height:14px"><use href="#icon-chevron-right"></use></svg></span>
+      </button>
+      <button class="menu-btn" id="btn-multiplayer" onclick="MP.openModal()">
+        <span class="mico"><svg class="icon"><use href="#icon-globe"></use></svg></span>
+        <span class="mtxt">MULTIPLAYER<span class="beta-tag">BETA</span></span>
+        <span class="arr"><svg class="icon" style="width:14px;height:14px"><use href="#icon-chevron-right"></use></svg></span>
+      </button>
+    </nav>
 
   <!-- ── Create Textures sub-menu ── -->
   <nav class="menu-list" id="s-start-create-nav" style="display:none">
@@ -554,23 +652,27 @@
   </nav>
 
   <input type="file" id="fi-sfs-assets" accept=".zip" multiple style="display:none" onchange="loadSFSAssetZips(this.files);this.value=''">
-  <p id="default-tex-status" style="font-size:.65rem;color:var(--jade);font-family:'JetBrains Mono',monospace;text-align:center;margin-top:8px;min-height:1.2em;opacity:.8"></p>
-  <p style="text-align:center;margin-top:4px">
-    <button id="btn-clear-asset-cache" class="menu-btn" style="font-size:.6rem;padding:3px 8px;opacity:.55"
+  <div class="start-footer-status">
+    <p id="default-tex-status"></p>
+    <button id="btn-clear-asset-cache" class="cache-clear-btn"
       title="Force re-download assets on next load (clears local cache)"
-      onclick="clearAssetCache().then(()=>{ this.textContent='✓ cache cleared'; this.disabled=true; })">⟳ clear asset cache</button>
-  </p>
+      onclick="clearAssetCache().then(()=>{ this.textContent='Cache cleared'; this.disabled=true; })"><svg class="icon" style="width:12px;height:12px"><use href="#icon-refresh-cw"></use></svg> Clear asset cache</button>
+  </div>
+  </div><!-- /.start-shell -->
 </div>
 
 
 <!-- ══════════════ NEW SYSTEM ══════════════ -->
 <div class="screen hide" id="s-new">
   <div class="topbar">
-    <button class="tb-back" onclick="goStart()">← BACK</button>
+    <button class="tb-menu-btn" id="btn-editor-menu" onclick="toggleEditorDrawer()" title="System menu (Save, Export, Assets, Settings, MP, Main Menu)" aria-label="Open menu">
+      <svg class="icon"><use href="#icon-menu"></use></svg>
+    </button>
     <span class="tb-title" id="tb-title">NEW SYSTEM · UNTITLED</span>
     <div class="tb-actions">
-      <button class="tb-btn" id="undo-btn" onclick="undoAction()" disabled title="Undo last action">↩</button>
-      <button class="tb-btn danger" onclick="confirmClearAll()" title="Clear all bodies">⊘ CLEAR</button>
+      <button class="tb-btn" id="undo-btn" onclick="undoAction()" disabled title="Undo (Ctrl+Z)"><svg class="icon"><use href="#icon-undo"></use></svg></button>
+      <button class="tb-btn" id="redo-btn" onclick="redoAction()" disabled title="Redo (Ctrl+Y)"><svg class="icon"><use href="#icon-redo"></use></svg></button>
+      <button class="tb-btn danger" onclick="confirmClearAll()" title="Clear all bodies"><svg class="icon"><use href="#icon-ban"></use></svg> CLEAR</button>
       <!-- ── Environment dropdown ── -->
       <div id="env-dropdown-wrap" style="position:relative;display:inline-block">
         <button class="tb-btn" id="btn-env" onclick="toggleEnvDropdown()" title="Environment render toggles"
@@ -578,13 +680,13 @@
       </div>
       <div style="position:relative;display:inline-flex;align-items:stretch">
         <button class="tb-btn env-off" id="env-btn-heightmaps" onclick="toggleEnvFlag('heightmaps')" title="Toggle terrain heightmap rendering"
-          style="font-size:.78rem;letter-spacing:.06em;padding:7px 10px;border-radius:4px">▲ LAND</button>
+          style="font-size:.78rem;letter-spacing:.06em;padding:7px 10px;border-radius:4px"><svg class="icon"><use href="#icon-mountain"></use></svg> LAND</button>
       </div>
       <button class="tb-btn" onclick="openBodySearch()" title="Search bodies in system" style="font-size:.85rem;padding:7px 10px"><svg class="icon"><use href="#icon-search"></use></svg></button>
       <button class="tb-btn" id="btn-difficulty" onclick="cycleDifficulty()" title="Switch orbit display difficulty" style="min-width:96px"><svg class="icon"><use href="#icon-scale"></use></svg> NORMAL</button>
-      <button class="tb-btn" id="btn-dist-rings" onclick="toggleDistRings()" title="Toggle AU distance rings around selected body" style="font-size:.75rem;letter-spacing:.05em;padding:7px 10px">⊙ AU</button><button class="tb-btn" onclick="openDistRingsMenu()" title="Configure ring distances" style="font-size:.7rem;padding:7px 7px;margin-left:-6px;border-left:none;border-radius:0 5px 5px 0"><svg class="icon"><use href="#icon-settings"></use></svg></button>
-      <button class="tb-btn" id="btn-hz-band" onclick="toggleHZBand()" title="Toggle habitable-zone gradient around the selected star" style="font-size:.75rem;letter-spacing:.05em;padding:7px 10px;margin-left:4px">☀ HZ</button>
-      <button class="tb-btn" id="btn-add-body" onclick="addBodyPrompt()" title="Add a body to the system (requires a system center first)" style="font-weight:700;letter-spacing:.08em">＋ ADD</button>
+      <button class="tb-btn" id="btn-dist-rings" onclick="toggleDistRings()" title="Toggle AU distance rings around selected body" style="font-size:.75rem;letter-spacing:.05em;padding:7px 10px"><svg class="icon"><use href="#icon-circle-dot"></use></svg> AU</button><button class="tb-btn" onclick="openDistRingsMenu()" title="Configure ring distances" style="font-size:.7rem;padding:7px 7px;margin-left:-6px;border-left:none;border-radius:0 5px 5px 0"><svg class="icon"><use href="#icon-settings"></use></svg></button>
+      <button class="tb-btn" id="btn-hz-band" onclick="toggleHZBand()" title="Toggle habitable-zone gradient around the selected star" style="font-size:.75rem;letter-spacing:.05em;padding:7px 10px;margin-left:4px"><svg class="icon"><use href="#icon-sun"></use></svg> HZ</button>
+      <button class="tb-btn" id="btn-add-body" onclick="addBodyPrompt()" title="Add a body to the system (requires a system center first)" style="font-weight:700;letter-spacing:.08em"><svg class="icon"><use href="#icon-plus"></use></svg> ADD</button>
       <!-- ── Tag dropdown ── -->
       <div id="tag-dropdown-wrap" style="position:relative;display:inline-block">
         <button class="tb-btn" id="btn-tag" onclick="toggleTagDropdown()" title="Tag bodies"
@@ -598,14 +700,50 @@
       <!-- ── Utils dropdown ── -->
       <div id="utils-dropdown-wrap" style="position:relative;display:inline-block">
         <button class="tb-btn" id="btn-utils" onclick="toggleUtilsDropdown()" title="Utilities"
-          style="font-size:.78rem;letter-spacing:.06em;padding:7px 11px">⊞ UTILS</button>
+          style="font-size:.78rem;letter-spacing:.06em;padding:7px 11px"><svg class="icon"><use href="#icon-grid"></use></svg> UTILS</button>
       </div>
-      <button class="tb-btn" onclick="openAssets()" title="Assets"><svg class="icon"><use href="#icon-folder"></use></svg> ASSETS</button>
-      <button class="tb-btn" id="tb-mp-btn" onclick="MP.openModal()" title="Multiplayer collaboration" style="font-size:.82rem;padding:7px 10px"><svg class="icon"><use href="#icon-globe"></use></svg> MP</button>
-      <button class="tb-btn" onclick="openSysSettings()" title="System settings" style="font-size:.88rem;padding:7px 11px"><svg class="icon"><use href="#icon-settings"></use></svg></button>
-      <button class="tb-btn save" onclick="exportSystem()" title="Export system ZIP">⬇ EXPORT</button>
+      <!-- ── Astro Lab (Landing Sites / Delta-v / Deepest Point) ── -->
+      <button class="tb-btn tb-astro-btn" id="btn-astro-lab" onclick="ExplorerTools.open()" title="Astro Lab: Find Landing Sites, Delta-v Calculator &amp; Deepest Point">
+        <svg class="icon"><use href="#icon-compass"></use></svg>
+      </button>
     </div>
   </div>
+
+  <!-- ── Left Slide-Out Editor Menu Drawer ── -->
+  <div id="editor-drawer-backdrop" onclick="closeEditorDrawer()"></div>
+  <aside id="editor-drawer" aria-label="Editor menu">
+    <div class="ed-head">
+      <span class="ed-title">SYSTEM MENU</span>
+      <button class="ed-close" onclick="closeEditorDrawer()" aria-label="Close menu"><svg class="icon"><use href="#icon-x"></use></svg></button>
+    </div>
+    <nav class="ed-list">
+      <button class="ed-item ed-save" onclick="closeEditorDrawer();manualSaveSystem()">
+        <span class="ed-ico"><svg class="icon"><use href="#icon-save"></use></svg></span>
+        <span class="ed-lbl"><strong>Save System</strong><small id="drawer-save-status">Auto-saves live</small></span>
+      </button>
+      <button class="ed-item ed-export" onclick="closeEditorDrawer();exportSystem()">
+        <span class="ed-ico"><svg class="icon"><use href="#icon-download"></use></svg></span>
+        <span class="ed-lbl"><strong>Export System</strong><small>Download SFS .zip package</small></span>
+      </button>
+      <button class="ed-item" onclick="closeEditorDrawer();openAssets()">
+        <span class="ed-ico"><svg class="icon"><use href="#icon-folder"></use></svg></span>
+        <span class="ed-lbl"><strong>Assets</strong><small>Textures, heightmaps &amp; files</small></span>
+      </button>
+      <button class="ed-item" onclick="closeEditorDrawer();openSysSettings()">
+        <span class="ed-ico"><svg class="icon"><use href="#icon-settings"></use></svg></span>
+        <span class="ed-lbl"><strong>System Settings</strong><small>Space Center, appearance &amp; info</small></span>
+      </button>
+      <button class="ed-item" id="tb-mp-btn" onclick="closeEditorDrawer();MP.openModal()">
+        <span class="ed-ico"><svg class="icon"><use href="#icon-globe"></use></svg></span>
+        <span class="ed-lbl"><strong>Multiplayer (MP)</strong><small>Real-time co-editing session</small></span>
+      </button>
+      <div class="ed-divider"></div>
+      <button class="ed-item ed-back" onclick="closeEditorDrawer();goStart()">
+        <span class="ed-ico"><svg class="icon"><use href="#icon-log-out"></use></svg></span>
+        <span class="ed-lbl"><strong>Back to Main Menu</strong><small>Session stays in memory</small></span>
+      </button>
+    </nav>
+  </aside>
 
   <canvas id="viewport"></canvas>
 
@@ -640,7 +778,7 @@
       background:rgba(255,140,40,.08);border:1px solid rgba(255,140,40,.35);border-radius:4px;
       font-family:'JetBrains Mono',monospace;font-size:.62rem;color:rgba(255,175,70,.95);
       letter-spacing:.04em;line-height:1.7">
-      ⚠ A session is already loaded.<br>
+      <svg class="icon" style="vertical-align:-2px;margin-right:4px"><use href="#icon-alert-triangle"></use></svg> A session is already loaded.<br>
       <span style="color:rgba(255,175,70,.6)">Loading a new system will clear all current bodies.</span>
     </div>
     <h2>LOAD SYSTEM</h2>
@@ -656,7 +794,7 @@
         Must contain Planet Data/, Heightmap Data/, Texture Data/ folders
       </small>
     </div>
-    <button class="mf-btn ok" style="width:100%;margin-top:12px" onclick="goNewFromOpen()">START WITH EMPTY SYSTEM</button>
+    <button id="btn-start-empty-open" class="mf-btn ok" style="width:100%;margin-top:12px" onclick="goNewFromOpen()">START WITH EMPTY SYSTEM</button>
     <button class="mf-btn" style="width:100%;margin-top:8px;border-color:rgba(160,100,255,.45);color:rgba(190,140,255,.9);background:rgba(160,100,255,.07)" onclick="openImportSystemModal()" id="btn-import-system">
       <span style="margin-right:6px"><svg class="icon"><use href="#icon-shuffle"></use></svg></span>IMPORT SYSTEM
     </button>
@@ -874,7 +1012,7 @@
           <img src="featured/CO.png" alt="Centauri Odyssey Preview" style="width:100%;height:auto;display:block">
         </div>
         <div class="fs-card-desc">
-          Alpha Centauri system and neighbouring stars like you’ve never seen before in Spaceflight Simulator. 🌌
+          Alpha Centauri system and neighbouring stars like you’ve never seen before in Spaceflight Simulator.
         </div>
         <div class="fs-card-actions">
           <button class="fs-btn fs-btn-dl" onclick="trackFeatured('co','import');importFeatured('featured/CO.zip','CO.zip')">⬇ IMPORT</button>
@@ -1015,27 +1153,39 @@
 
 <!-- ══════════════ SIDEBAR ══════════════ -->
 <div id="sidebar">
+  <div id="sb-resize-handle" title="Drag edge to resize or close sidebar"><span></span></div>
   <div class="sb-head">
-    <div class="sb-identity">
-      <div class="sb-badge" id="sbb-icon"><svg class="icon"><use href="#icon-sun"></use></svg></div>
-      <div style="flex:1;min-width:0">
-        <div style="display:flex;align-items:center;gap:6px">
-          <input id="sbb-name-input"
-            class="sb-name-input"
-            type="text"
-            value="Sun"
-            spellcheck="false"
-            oninput="renameBody(this.value); _schedFinaliseRename(this.value)"
-            onkeydown="if(event.key==='Enter'){event.preventDefault();this.blur();}"
-            onblur="finaliseRename(this.value)"
-            title="">
-          <button class="namegen-dice" onclick="NameGen.roll()" title="Generate a random name for this body" aria-label="Generate random name">
-            <svg class="icon"><use href="#icon-dice-6"></use></svg>
-          </button>
+    <div class="sb-top-row">
+      <div class="sb-identity">
+        <div class="sb-badge" id="sbb-icon"><svg class="icon"><use href="#icon-sun"></use></svg></div>
+        <div style="flex:1;min-width:0">
+          <div class="sb-name-bar">
+            <input id="sbb-name-input"
+              class="sb-name-input"
+              type="text"
+              value="Sun"
+              spellcheck="false"
+              oninput="renameBody(this.value); _schedFinaliseRename(this.value)"
+              onkeydown="if(event.key==='Enter'){event.preventDefault();this.blur();}"
+              onblur="finaliseRename(this.value)"
+              title="">
+            <button class="namegen-dice" onclick="NameGen.roll()" title="Generate a random name for this body" aria-label="Generate random name">
+              <svg class="icon"><use href="#icon-dice-6"></use></svg>
+            </button>
+            <button class="namegen-sci-btn" onclick="NameGen.toggleScientific()" title="Toggle Scientific catalog names (IAU / HD / Kepler / Gliese)" aria-label="Toggle scientific names">SCI</button>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;margin-top:2px">
+            <div class="sb-type" id="sbb-type">Star · System Center</div>
+          </div>
         </div>
-        <div style="display:flex;align-items:center;gap:6px;margin-top:2px">
-          <div class="sb-type" id="sbb-type">Star · System Center</div>
-        </div>
+      </div>
+      <div class="sb-win-btns">
+        <button class="sb-dock-btn" id="sb-dock-toggle" onclick="SidebarDock.toggleMode()" title="Dock sidebar to Bottom (PC/Tablet)" aria-label="Toggle bottom dock">
+          <svg class="icon"><use href="#icon-panel-bottom"></use></svg>
+        </button>
+        <button class="sb-close" id="sbb-close" onclick="closeSidebar()" title="Close sidebar" aria-label="Close sidebar">
+          <svg class="icon"><use href="#icon-x"></use></svg>
+        </button>
       </div>
     </div>
 
@@ -1044,7 +1194,7 @@
       <!-- chips injected by fillTagRow() -->
       <button id="sbb-tag-add-btn" onclick="sbTagOpenPicker()" title="Add tag"
         style="font-family:'JetBrains Mono',monospace;font-size:.62rem;letter-spacing:.06em;
-          padding:3px 10px;border:1px dashed var(--ac30);border-radius:10px;
+          padding:3px 10px;border:1px dashed var(--ac30);border-radius:4px;
           background:none;color:var(--sky2);cursor:pointer;white-space:nowrap">
         + TAG
       </button>
@@ -1078,14 +1228,11 @@
       </button>
     </div>
 
-    <div style="display:flex;flex-direction:column;align-items:flex-end;gap:5px;flex-shrink:0">
-      <button class="sb-close" onclick="closeSidebar()">✕</button>
-      <div style="display:flex;gap:5px">
-        <button onclick="if(selectedBody) zoomToBody(selectedBody)" title="Zoom viewport to this body" style="font-family:'Orbitron',sans-serif;font-size:.52rem;letter-spacing:.05em;padding:3px 7px;border:1px solid var(--ac45);border-radius:2px;background:var(--ac12);color:var(--sky2);cursor:pointer">⊕ ZOOM</button>
-        <button onclick="addBodyPrompt()" title="Add a body orbiting this one" style="font-family:'Orbitron',sans-serif;font-size:.52rem;letter-spacing:.05em;padding:3px 7px;border:1px solid var(--ac45);border-radius:2px;background:var(--ac12);color:var(--sky2);cursor:pointer">+ ADD</button>
-        <button onclick="replaceBodyPrompt()" title="Replace this body with a different preset" style="font-family:'Orbitron',sans-serif;font-size:.52rem;letter-spacing:.05em;padding:3px 7px;border:1px solid var(--ac45);border-radius:2px;background:var(--ac12);color:var(--sky2);cursor:pointer"><svg class="icon"><use href="#icon-repeat"></use></svg> REPLACE</button>
-        <button onclick="confirmDeleteBody()" title="Delete this body and all its satellites" style="font-family:'Orbitron',sans-serif;font-size:.52rem;letter-spacing:.05em;padding:3px 7px;border:1px solid rgba(255,64,96,.35);border-radius:2px;background:rgba(255,64,96,.07);color:var(--rose);cursor:pointer">✕ DELETE</button>
-      </div>
+    <div class="sb-quick-actions">
+      <button onclick="if(selectedBody) zoomToBody(selectedBody)" title="Zoom viewport to this body"><svg class="icon"><use href="#icon-crosshair"></use></svg> ZOOM</button>
+      <button onclick="addBodyPrompt()" title="Add a body orbiting this one"><svg class="icon"><use href="#icon-plus"></use></svg> ADD</button>
+      <button onclick="replaceBodyPrompt()" title="Replace this body with a different preset"><svg class="icon"><use href="#icon-repeat"></use></svg> REPLACE</button>
+      <button class="sb-qa-danger" onclick="confirmDeleteBody()" title="Delete this body and all its satellites"><svg class="icon"><use href="#icon-trash-2"></use></svg> DELETE</button>
     </div>
     <div class="sb-tabs-wrap at-start" id="sb-tabs-wrap">
     <div class="sb-tabs" id="sb-tabs">
@@ -1417,7 +1564,7 @@
     <!-- ── HEIGHTMAP ── -->
     <div class="tab-panel" id="tab-heightmap">
       <div id="heightmap-no-terrain" style="display:none;padding:20px 0;text-align:center;font-family:'JetBrains Mono',monospace;font-size:.68rem;color:var(--ink4);line-height:1.7">
-        ⛔ This body has no Terrain Data.<br>Enable <strong style="color:var(--sky2)">Has Terrain Data</strong> in the TERRAIN tab first.
+        <svg class="icon" style="vertical-align:-2px;margin-right:4px;color:var(--rose)"><use href="#icon-ban"></use></svg> This body has no Terrain Data.<br>Enable <strong style="color:var(--sky2)">Has Terrain Data</strong> in the TERRAIN tab first.
       </div>
       <div id="heightmap-fields">
 
@@ -1720,7 +1867,7 @@
         <div class="fsec-title">ORBIT DATA</div>
         <div class="ftoggle-row" id="or-has-row"><span class="flabel">Has Orbit</span>
           <div class="tog" id="or-has" onclick="toggleOrbitHas()"></div></div>
-        <div id="or-locked-hint" style="display:none;font-family:'JetBrains Mono',monospace;font-size:.6rem;color:var(--amber);padding:4px 0 6px;opacity:.8">⚠ Orbit is required for non-center bodies</div>
+        <div id="or-locked-hint" style="display:none;font-family:'JetBrains Mono',monospace;font-size:.6rem;color:var(--amber);padding:4px 0 6px;opacity:.8"><svg class="icon"><use href="#icon-alert-triangle"></use></svg> Orbit is required for non-center bodies</div>
         <div id="orbit-fields" style="opacity:.35;pointer-events:none">
           <div class="frow"><span class="flabel">Parent Body</span>
             <input class="finput" id="or-par" type="text" placeholder="Sun"></div>
@@ -1983,46 +2130,50 @@
 
     <!-- CREDITS tab -->
     <div id="stab-credits-content" style="display:none">
-      <div style="font-family:'JetBrains Mono',monospace;font-size:.66rem;line-height:2;color:var(--ink2)">
-
+      <div style="font-family:'JetBrains Mono',monospace;font-size:.66rem;line-height:1.95;color:var(--ink2)">
         <div style="margin-bottom:14px">
-          <div style="color:var(--sky2);font-size:.58rem;letter-spacing:.12em;margin-bottom:6px">ASSETS · ZIP PRESETS</div>
-          <div>Hexastream</div>
-          <div>Neverger</div>
-        </div>
-
-        <div style="margin-bottom:14px">
-          <div style="color:var(--sky2);font-size:.58rem;letter-spacing:.12em;margin-bottom:6px">INITIAL BETA TESTERS · FEATURE SUGGESTIONS</div>
-          <div>Krameter.Jr -- (Inital tester)</div>
-          <div>Hexastream -- (Testing,fixes,suggestions and assets)</div>
-          <div>Cyn               -- (Suggestions and optimization fixes)</div>
-          <div>Mistiy           -- (Original idea)</div>
-          <div>Reoreyboi    -- (Intial mobile test)</div>
-          <div>Cresign        -- (Advanced suggestions)</div>
-          <div>Akselajin     --  (Qol suggestions and fixes)</div>
-          <div>and everyone on SFS forums/discord!</div>
-        </div>
-
-        <div style="margin-bottom:18px">
           <div style="color:var(--sky2);font-size:.58rem;letter-spacing:.12em;margin-bottom:6px">BROUGHT TOGETHER BY</div>
-          <div style="color:var(--sky2)">Tserieskinda</div>
+          <div style="color:var(--sky2)">Tserieskinda (Tkinda)</div>
         </div>
-
         <div style="margin-bottom:14px">
-          <div style="color:var(--sky2);font-size:.58rem;letter-spacing:.12em;margin-bottom:6px">CODERS & LIBRARIES</div>
-          <div>Claude AI (Main) · Gemini AI (Secondary) · Tkinda (Barely "coded" anything But yea-) </div>
-          <div>Lucide Icons (SVG)</div>
+          <div style="color:var(--sky2);font-size:.58rem;letter-spacing:.12em;margin-bottom:6px">ASSETS &amp; ZIP PRESETS</div>
+          <div>Hexastream / Astray Galaxy</div>
+          <div>Neverger (creator of TTS)</div>
+          <div>Celestia Community</div>
         </div>
-
+        <div style="margin-bottom:14px">
+          <div style="color:var(--sky2);font-size:.58rem;letter-spacing:.12em;margin-bottom:6px">BETA TESTERS &amp; CONTRIBUTORS</div>
+          <div>Krameter.Jr (Kramenter) — Initial tester</div>
+          <div>Hexastream — Testing, fixes, suggestions &amp; assets</div>
+          <div>Cyn — Suggestions &amp; optimization fixes</div>
+          <div>Mistiy — Original idea</div>
+          <div>Reoreyboi — Initial mobile testing</div>
+          <div>Cresign — Advanced suggestions</div>
+          <div>Akselajin — QoL suggestions &amp; fixes</div>
+          <div>Razan T3 &amp; Astray — Initial beta testers &amp; contributors</div>
+          <div>Alphanomore — Later contributor</div>
+          <div>Del SFS — Additional help</div>
+          <div>Floating Fuel &amp; SFS Forums Community — Heightmap code reference</div>
+          <div>Everyone on the SFS Forums &amp; Discord!</div>
+        </div>
+        <div style="margin-bottom:14px">
+          <div style="color:var(--sky2);font-size:.58rem;letter-spacing:.12em;margin-bottom:6px">TOOLS, CODERS &amp; OPEN-SOURCE LIBRARIES</div>
+          <div>Claude AI · Gemini AI · Google AI Studio · Tkinda</div>
+          <div>JSZip · PeerJS (WebRTC multiplayer)</div>
+          <div>SVG Icon Packs: Lucide (ISC) · Tabler Icons (MIT) · Phosphor Icons (MIT) · Heroicons (MIT) · Remix Icon (Apache 2.0)</div>
+        </div>
+        <div style="margin-bottom:14px;font-size:.58rem;color:var(--ink4);line-height:1.55">
+          Notice: The author is not responsible if anyone edits another creator's system without permission or redistributes SFS assets without authorization.
+        </div>
         <div style="border-top:1px solid var(--ac13);padding-top:14px;display:flex;flex-direction:column;gap:8px">
           <a href="https://github.com/Tserieskinda/Sfs-System-Editor/blob/main/README.md" target="_blank" style="color:var(--sky2);text-decoration:none;font-size:.62rem;display:flex;align-items:center;gap:8px">
-            <span style="opacity:.5">⬡</span> GitHub Page
+            <svg class="icon" style="width:13px;height:13px;opacity:.7"><use href="#icon-link"></use></svg> GitHub Page
           </a>
           <a href="https://sfsforum.com/index.php?threads/sfs-system-editor-beta.18444/" target="_blank" style="color:var(--sky2);text-decoration:none;font-size:.62rem;display:flex;align-items:center;gap:8px">
-            <span style="opacity:.5">⬡</span> SFS Forums Page
+            <svg class="icon" style="width:13px;height:13px;opacity:.7"><use href="#icon-link"></use></svg> SFS Forums Page
           </a>
           <div style="color:var(--ink4);font-size:.62rem;display:flex;align-items:center;gap:8px">
-            <span style="opacity:.5">⬡</span> Discord: <span style="color:var(--ink2)">@tserieskinda</span>
+            <svg class="icon" style="width:13px;height:13px;opacity:.7"><use href="#icon-message-circle"></use></svg> Discord: <span style="color:var(--ink2)">@tserieskinda</span>
           </div>
         </div>
       </div>
@@ -2034,9 +2185,9 @@
   </div>
 </div>
 
-<!-- ══════════════ APP SETTINGS MODAL (start menu: Theme + Credits) ══════════════ -->
+<!-- ══════════════ APP SETTINGS MODAL (start menu: Theme + Sound + Assets + Credits) ══════════════ -->
 <div id="modal-appsettings">
-  <div class="mpanel" style="width:380px;max-height:90vh;overflow-y:auto">
+  <div class="mpanel" style="width:min(94vw,460px);max-height:90vh;overflow-y:auto">
     <h2>SETTINGS</h2>
 
     <!-- Tab bar -->
@@ -2049,65 +2200,108 @@
 
     <!-- THEME tab -->
     <div id="apptab-theme-content">
-      <p style="margin-top:-6px;margin-bottom:14px;font-size:.68rem;color:var(--ink4);font-family:'JetBrains Mono',monospace">Choose your start menu atmosphere</p>
-      <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:16px">
-        <button class="theme-btn" data-theme="gamelike" onclick="setBgTheme('gamelike')"
-          style="display:flex;align-items:center;gap:12px;padding:12px 16px;border:1px solid var(--ac20);
-                 background:var(--dp3);color:var(--ink2);font-family:'Orbitron',sans-serif;font-size:.65rem;
-                 letter-spacing:.1em;cursor:pointer;transition:all .18s;text-align:left;width:100%">
-          <span style="font-size:1.4rem"><svg class="icon"><use href="#icon-gamepad-2"></use></svg></span>
-          <span>
-            <span style="display:block;font-size:.68rem;color:var(--ink3)">GAMELIKE <span style="color:var(--ink4);font-family:'JetBrains Mono',monospace;font-size:.56rem;letter-spacing:.04em">(DEFAULT)</span></span>
-            <span style="display:block;font-size:.58rem;color:var(--ink4);margin-top:2px;font-family:'JetBrains Mono',monospace">Pure black + in-game-style stars that dim near atmospheres, just like SFS itself</span>
-          </span>
+      <!-- ── 5 UI Themes (with Open-Source SVG Icon Packs) ── -->
+      <div style="font-family:'Orbitron',sans-serif;font-size:.6rem;letter-spacing:.14em;color:var(--sky2);margin-bottom:8px">UI THEME &amp; ICON PACK</div>
+      <div class="ui-theme-grid">
+        <button class="ui-theme-card" data-uitheme="deepspace" onclick="setUiTheme('deepspace')">
+          <span class="ut-prev ut-prev-deepspace" aria-hidden="true"><i></i><i></i><i></i></span>
+          <strong>Deep Space</strong><span>Bento cards · Syne · Phosphor</span>
         </button>
-        <button class="theme-btn" data-theme="nebula" onclick="setBgTheme('nebula')"
-          style="display:flex;align-items:center;gap:12px;padding:12px 16px;border:1px solid var(--ac20);
-                 background:var(--dp3);color:var(--ink2);font-family:'Orbitron',sans-serif;font-size:.65rem;
-                 letter-spacing:.1em;cursor:pointer;transition:all .18s;text-align:left;width:100%">
-          <span style="font-size:1.4rem"><svg class="icon"><use href="#icon-orbit"></use></svg></span>
-          <span>
-            <span style="display:block;font-size:.68rem;color:var(--ink3)">NEBULA DRIFT</span>
-            <span style="display:block;font-size:.58rem;color:var(--ink4);margin-top:2px;font-family:'JetBrains Mono',monospace">Glowing cosmic clouds in motion</span>
-          </span>
+        <button class="ui-theme-card" data-uitheme="minimalist" onclick="setUiTheme('minimalist')">
+          <span class="ut-prev ut-prev-minimalist" aria-hidden="true"><i></i><i></i><i></i></span>
+          <strong>Minimalist</strong><span>Swiss index · Jakarta · Tabler</span>
         </button>
-        <button class="theme-btn" data-theme="matrix" onclick="setBgTheme('matrix')"
-          style="display:flex;align-items:center;gap:12px;padding:12px 16px;border:1px solid var(--ac20);
-                 background:var(--dp3);color:var(--ink2);font-family:'Orbitron',sans-serif;font-size:.65rem;
-                 letter-spacing:.1em;cursor:pointer;transition:all .18s;text-align:left;width:100%">
-          <span style="font-size:1.4rem"><svg class="icon"><use href="#icon-orbit"></use></svg></span>
-          <span>
-            <span style="display:block;font-size:.68rem;color:var(--ink3)">AURORA BOREALIS</span>
-            <span style="display:block;font-size:.58rem;color:var(--ink4);margin-top:2px;font-family:'JetBrains Mono',monospace">Green & teal light curtains in space</span>
-          </span>
+        <button class="ui-theme-card" data-uitheme="blueprint" onclick="setUiTheme('blueprint')">
+          <span class="ut-prev ut-prev-blueprint" aria-hidden="true"><i></i><i></i><i></i></span>
+          <strong>Orbital Blueprint</strong><span>CAD grid · Rajdhani · Heroicons</span>
         </button>
-        <!-- Custom image -->
-        <div style="border-top:1px solid var(--ac10);margin-top:4px;padding-top:10px;display:flex;flex-direction:column;gap:6px">
-          <button class="theme-btn" data-theme="custom" onclick="triggerFileInput('bg-custom-upload')"
-            style="display:flex;align-items:center;gap:12px;padding:12px 16px;border:1px solid var(--ac20);
-                   background:var(--dp3);color:var(--ink2);font-family:'Orbitron',sans-serif;font-size:.65rem;
-                   letter-spacing:.1em;cursor:pointer;transition:all .18s;text-align:left;width:100%">
-            <span style="font-size:1.4rem"><svg class="icon"><use href="#icon-image"></use></svg></span>
-            <span>
-              <span style="display:block;font-size:.68rem;color:var(--ink3)">CUSTOM IMAGE</span>
-              <span id="custom-bg-label" style="display:block;font-size:.58rem;color:var(--ink4);margin-top:2px;font-family:'JetBrains Mono',monospace">Upload any image as background</span>
-            </span>
+        <button class="ui-theme-card" data-uitheme="flightdeck" onclick="setUiTheme('flightdeck')">
+          <span class="ut-prev ut-prev-flightdeck" aria-hidden="true"><i></i><i></i><i></i></span>
+          <strong>Flight Deck</strong><span>Avionics bezel · Chakra · Remix</span>
+        </button>
+        <button class="ui-theme-card" data-uitheme="legacy" onclick="setUiTheme('legacy')">
+          <span class="ut-prev ut-prev-legacy" aria-hidden="true"><i></i><i></i><i></i></span>
+          <strong>Legacy UI</strong><span>Classic list · Orbitron · Lucide</span>
+        </button>
+      </div>
+
+      <!-- ── PC / Tablet Sidebar Dock Option ── -->
+      <div style="border-top:1px solid var(--ac13);margin:14px 0;padding-top:12px;display:flex;align-items:center;justify-content:space-between;gap:10px">
+        <div>
+          <div style="font-family:'Orbitron',sans-serif;font-size:.58rem;letter-spacing:.12em;color:var(--sky2)">PC / TABLET SIDEBAR DOCK</div>
+          <div style="font-family:'JetBrains Mono',monospace;font-size:.54rem;color:var(--ink4);margin-top:2px">Drag the sidebar edge anytime to resize or close</div>
+        </div>
+        <select id="opt-sidebar-dock" class="fselect" style="width:auto;min-width:128px" onchange="SidebarDock.setMode(this.value)">
+          <option value="right">Right Side</option>
+          <option value="bottom">Bottom Dock</option>
+        </select>
+      </div>
+
+      <!-- ── Background Animations ── -->
+      <div style="border-top:1px solid var(--ac13);padding-top:12px">
+        <div style="font-family:'Orbitron',sans-serif;font-size:.6rem;letter-spacing:.14em;color:var(--sky2);margin-bottom:8px">BACKGROUND ANIMATION</div>
+        <div class="bg-theme-list">
+          <button class="theme-btn" data-theme="gamelike" onclick="setBgTheme('gamelike')">
+            <span class="tb-ico"><svg class="icon"><use href="#icon-gamepad-2"></use></svg></span>
+            <span><strong>GAMELIKE</strong><small>Pure black + SFS stars that dim near atmospheres</small></span>
+          </button>
+          <button class="theme-btn" data-theme="nebula" onclick="setBgTheme('nebula')">
+            <span class="tb-ico"><svg class="icon"><use href="#icon-orbit"></use></svg></span>
+            <span><strong>NEBULA DRIFT</strong><small>Slowly drifting cosmic dust clouds</small></span>
+          </button>
+          <button class="theme-btn" data-theme="matrix" onclick="setBgTheme('matrix')">
+            <span class="tb-ico"><svg class="icon"><use href="#icon-waves"></use></svg></span>
+            <span><strong>AURORA BOREALIS</strong><small>Teal &amp; green magnetic light curtains</small></span>
+          </button>
+          <button class="theme-btn" data-theme="warp" onclick="setBgTheme('warp')">
+            <span class="tb-ico"><svg class="icon"><use href="#icon-wind"></use></svg></span>
+            <span><strong>SOLAR WIND</strong><small>Directional star drift &amp; light streaks</small></span>
+          </button>
+          <button class="theme-btn" data-theme="grid" onclick="setBgTheme('grid')">
+            <span class="tb-ico"><svg class="icon"><use href="#icon-compass"></use></svg></span>
+            <span><strong>CELESTIAL ASTROLABE</strong><small>Rotating astronomical coordinate rings</small></span>
+          </button>
+          <button class="theme-btn" data-theme="meteor" onclick="setBgTheme('meteor')">
+            <span class="tb-ico"><svg class="icon"><use href="#icon-sparkle"></use></svg></span>
+            <span><strong>METEOR SHOWER</strong><small>Deep starfield with periodic shooting stars</small></span>
+          </button>
+          <button class="theme-btn" data-theme="solid" onclick="setBgTheme('solid')">
+            <span class="tb-ico"><svg class="icon"><use href="#icon-contrast"></use></svg></span>
+            <span><strong>SOLID COLOR</strong><small>Clean distraction-free custom background color</small></span>
+          </button>
+          <button class="theme-btn" data-theme="custom" onclick="triggerFileInput('bg-custom-upload')">
+            <span class="tb-ico"><svg class="icon"><use href="#icon-image"></use></svg></span>
+            <span><strong>CUSTOM IMAGE</strong><small id="custom-bg-label">Upload any image as background</small></span>
           </button>
           <button id="clear-custom-bg-btn" onclick="clearCustomBg()" style="display:none;align-items:center;justify-content:center;gap:8px;
             padding:7px 14px;border:1px solid rgba(255,80,80,.25);background:rgba(255,50,50,.07);
             color:rgba(255,120,120,.8);font-family:'JetBrains Mono',monospace;font-size:.6rem;
             letter-spacing:.08em;cursor:pointer;width:100%;transition:all .18s">
-            ✕ REMOVE CUSTOM IMAGE
+            <svg class="icon" style="width:12px;height:12px"><use href="#icon-x"></use></svg> REMOVE CUSTOM IMAGE
           </button>
         </div>
         <input type="file" id="bg-custom-upload" accept="image/*" style="display:none" onchange="loadCustomBgImage(this)">
       </div>
-      <!-- UI Accent Color -->
-      <div style="border-top:1px solid var(--ac13);padding-top:14px">
-        <div style="font-family:'Orbitron',sans-serif;font-size:.6rem;letter-spacing:.14em;color:var(--sky2);margin-bottom:10px">UI ACCENT COLOR</div>
+
+      <!-- ── Custom Background Color ── -->
+      <div style="border-top:1px solid var(--ac13);margin-top:12px;padding-top:12px;display:flex;align-items:center;gap:12px">
+        <label for="bg-color-picker" style="font-family:'JetBrains Mono',monospace;font-size:.6rem;color:var(--ink4);flex:1;cursor:pointer">
+          <strong style="display:block;font-family:'Orbitron',sans-serif;font-size:.56rem;letter-spacing:.12em;color:var(--sky2);margin-bottom:3px">BACKGROUND COLOR</strong>
+          Base canvas tint for Solid &amp; animated themes
+        </label>
+        <input type="color" id="bg-color-picker" value="#04060d"
+          style="width:40px;height:32px;border:1px solid var(--ac30);background:var(--dp3);cursor:pointer;padding:2px;border-radius:3px"
+          oninput="setCustomBgColor(this.value)" onchange="setCustomBgColor(this.value)">
+        <button onclick="resetCustomBgColor()"
+          style="padding:5px 9px;background:transparent;border:1px solid var(--ac22);color:var(--ink4);font-family:'JetBrains Mono',monospace;font-size:.58rem;cursor:pointer;letter-spacing:.06em">RESET</button>
+      </div>
+
+      <!-- ── UI Accent Color ── -->
+      <div style="border-top:1px solid var(--ac13);margin-top:12px;padding-top:12px">
+        <div style="font-family:'Orbitron',sans-serif;font-size:.58rem;letter-spacing:.14em;color:var(--sky2);margin-bottom:8px">UI ACCENT COLOR</div>
         <div style="display:flex;align-items:center;gap:12px">
-          <label for="ui-hue-picker" style="font-family:'JetBrains Mono',monospace;font-size:.62rem;color:var(--ink4);cursor:pointer;flex:1">
-            Pick any color — hue applied to menus, panels &amp; borders
+          <label for="ui-hue-picker" style="font-family:'JetBrains Mono',monospace;font-size:.6rem;color:var(--ink4);cursor:pointer;flex:1">
+            Applies across all 5 themes, borders &amp; highlights
           </label>
           <div style="display:flex;align-items:center;gap:8px">
             <input type="color" id="ui-hue-picker"
@@ -2221,29 +2415,51 @@
     </div><!-- end apptab-assets-content -->
 
     <div id="apptab-appcredits-content" style="display:none">
-      <div style="font-family:'JetBrains Mono',monospace;font-size:.66rem;line-height:2;color:var(--ink2)">
+      <div style="font-family:'JetBrains Mono',monospace;font-size:.66rem;line-height:1.95;color:var(--ink2)">
         <div style="margin-bottom:14px">
-          <div style="color:var(--sky2);font-size:.58rem;letter-spacing:.12em;margin-bottom:6px">ASSETS · ZIP PRESETS</div>
-          <div>Hexastream</div>
-          <div>Neverger</div>
-        </div>
-        <div style="margin-bottom:14px">
-          <div style="color:var(--sky2);font-size:.58rem;letter-spacing:.12em;margin-bottom:6px">INITIAL BETA TESTERS · FEATURE SUGGESTIONS</div>
-          <div>Krameter.Jr</div><div>Hexastream</div><div>Cyn</div><div>Mistiy</div><div>Reoreyboi</div><div>Cresign</div><div>Akselajin</div><div>and everyone on SFS forums!</div>
-        </div>
-        <div style="margin-bottom:18px">
           <div style="color:var(--sky2);font-size:.58rem;letter-spacing:.12em;margin-bottom:6px">BROUGHT TOGETHER BY</div>
-          <div style="color:var(--sky2)">Tserieskinda</div>
+          <div style="color:var(--sky2)">Tserieskinda (Tkinda)</div>
         </div>
         <div style="margin-bottom:14px">
-          <div style="color:var(--sky2);font-size:.58rem;letter-spacing:.12em;margin-bottom:6px">TOOLS & LIBRARIES</div>
-          <div>Claude AI · Gemini AI</div>
-          <div>Lucide Icons (SVG)</div>
+          <div style="color:var(--sky2);font-size:.58rem;letter-spacing:.12em;margin-bottom:6px">ASSETS &amp; ZIP PRESETS</div>
+          <div>Hexastream / Astray Galaxy</div>
+          <div>Neverger (creator of TTS)</div>
+          <div>Celestia Community</div>
+        </div>
+        <div style="margin-bottom:14px">
+          <div style="color:var(--sky2);font-size:.58rem;letter-spacing:.12em;margin-bottom:6px">BETA TESTERS &amp; CONTRIBUTORS</div>
+          <div>Krameter.Jr (Kramenter) — Initial tester</div>
+          <div>Hexastream — Testing, fixes, suggestions &amp; assets</div>
+          <div>Cyn — Suggestions &amp; optimization fixes</div>
+          <div>Mistiy — Original idea</div>
+          <div>Reoreyboi — Initial mobile testing</div>
+          <div>Cresign — Advanced suggestions</div>
+          <div>Akselajin — QoL suggestions &amp; fixes</div>
+          <div>Razan T3 &amp; Astray — Initial beta testers &amp; contributors</div>
+          <div>Alphanomore — Later contributor</div>
+          <div>Del SFS — Additional help</div>
+          <div>Floating Fuel &amp; SFS Forums Community — Heightmap code reference</div>
+          <div>Everyone on the SFS Forums &amp; Discord!</div>
+        </div>
+        <div style="margin-bottom:14px">
+          <div style="color:var(--sky2);font-size:.58rem;letter-spacing:.12em;margin-bottom:6px">TOOLS, CODERS &amp; OPEN-SOURCE LIBRARIES</div>
+          <div>Claude AI · Gemini AI · Google AI Studio · Tkinda</div>
+          <div>JSZip · PeerJS (WebRTC multiplayer)</div>
+          <div>SVG Icon Packs: Lucide (ISC) · Tabler Icons (MIT) · Phosphor Icons (MIT) · Heroicons (MIT) · Remix Icon (Apache 2.0)</div>
+        </div>
+        <div style="margin-bottom:14px;font-size:.58rem;color:var(--ink4);line-height:1.55">
+          Notice: The author is not responsible if anyone edits another creator's system without permission or redistributes SFS assets without authorization.
         </div>
         <div style="border-top:1px solid var(--ac13);padding-top:14px;display:flex;flex-direction:column;gap:8px">
-          <a href="https://github.com/Tserieskinda/Sfs-System-Editor/blob/main/README.md" target="_blank" style="color:var(--sky2);text-decoration:none;font-size:.62rem;display:flex;align-items:center;gap:8px"><span style="opacity:.5">⬡</span> GitHub Page</a>
-          <a href="https://sfsforum.com/index.php?threads/sfs-system-editor-beta.18444/" target="_blank" style="color:var(--sky2);text-decoration:none;font-size:.62rem;display:flex;align-items:center;gap:8px"><span style="opacity:.5">⬡</span> SFS Forums Page</a>
-          <div style="color:var(--ink4);font-size:.62rem;display:flex;align-items:center;gap:8px"><span style="opacity:.5">⬡</span> Discord: <span style="color:var(--ink2)">@tserieskinda</span></div>
+          <a href="https://github.com/Tserieskinda/Sfs-System-Editor/blob/main/README.md" target="_blank" style="color:var(--sky2);text-decoration:none;font-size:.62rem;display:flex;align-items:center;gap:8px">
+            <svg class="icon" style="width:13px;height:13px;opacity:.7"><use href="#icon-link"></use></svg> GitHub Page
+          </a>
+          <a href="https://sfsforum.com/index.php?threads/sfs-system-editor-beta.18444/" target="_blank" style="color:var(--sky2);text-decoration:none;font-size:.62rem;display:flex;align-items:center;gap:8px">
+            <svg class="icon" style="width:13px;height:13px;opacity:.7"><use href="#icon-link"></use></svg> SFS Forums Page
+          </a>
+          <div style="color:var(--ink4);font-size:.62rem;display:flex;align-items:center;gap:8px">
+            <svg class="icon" style="width:13px;height:13px;opacity:.7"><use href="#icon-message-circle"></use></svg> Discord: <span style="color:var(--ink2)">@tserieskinda</span>
+          </div>
         </div>
       </div>
     </div><!-- end apptab-appcredits-content -->
@@ -2375,7 +2591,7 @@
 <!-- ══════════════ CLEAR ALL MODAL ══════════════ -->
 <div id="modal-clear">
   <div class="mpanel" style="width:400px;text-align:center">
-    <div style="font-size:2.2rem;margin-bottom:12px">⚠️</div>
+    <div style="margin-bottom:12px;color:var(--amber)"><svg class="icon" style="width:34px;height:34px"><use href="#icon-alert-triangle"></use></svg></div>
     <h2 style="margin-bottom:8px">CLEAR ALL BODIES?</h2>
     <p style="margin-bottom:24px;line-height:1.7">This will remove every body from the system.<br>This action <strong style="color:var(--rose)">cannot be undone</strong>.</p>
     <div class="modal-footer" style="justify-content:center;gap:12px">
@@ -2540,57 +2756,60 @@
 
 <!-- PeerJS: WebRTC wrapper used for serverless multiplayer signaling (see js/collab.js) -->
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
-<script src="js/background.js?v=5.15"></script>
-<script src="js/ui-hue.js?v=5.13"></script>
-<script src="js/nav-state.js?v=5.13"></script>
+<script src="js/background.js?v=6.0"></script>
+<script src="js/ui-hue.js?v=6.0"></script>
+<script src="js/themes.js?v=6.0"></script>
+<script src="js/nav-state.js?v=6.0"></script>
 <!-- io.js must precede presets.js — it declares dynamicPresets which
      buildAllPresets() references at parse/call time. -->
-<script src="js/idb-cache.js?v=5.13"></script>
-<script src="js/assets.js?v=5.15"></script>
-<script src="js/io.js?v=5.18"></script>
-<script src="js/presets.js?v=5.13"></script>
-<script src="js/state.js?v=5.13"></script>
-<script src="js/collab.js?v=2.0"></script>
-<script src="js/collab-ui.js?v=2.0"></script>
-<script src="js/autosave.js?v=5.13"></script>
-<script src="js/settings.js?v=5.14"></script>
-<script src="js/preset-modal.js?v=5.13"></script>
-<script src="js/rocks.js?v=1.0"></script>
-<script src="js/viewport.js?v=5.19"></script>
-<script src="js/tools.js?v=5.14"></script>
-<script src="js/units.js?v=5.13"></script>
-<script src="js/sidebar.js?v=5.15"></script>
-<script src="js/export.js?v=5.13"></script>
-<script src="js/body-search.js?v=5.13"></script>
-<script src="js/sc-picker.js?v=5.13"></script>
-<script src="js/namegen.js?v=5.13"></script>
-<script src="js/tex-creator.js?v=5.13"></script>
-<script src="js/daycycle-tex-creator.js?v=1.0"></script>
-<script src="js/external-tools.js?v=1.0"></script>
-<script src="js/sfx.js?v=5.13"></script>
-<script src="js/utils.js?v=5.17"></script>
-<script src="js/images.js?v=5.13"></script>
-<script src="js/placer.js?v=1.0"></script>
-<script src="js/procgen.js?v=1.0"></script>
-<script src="js/landmark-features.js?v=1.1"></script>
-<script src="js/collab-sync.js"></script>
-<script src="js/collab-debug.js?v=1.0"></script>
-<script src="js/help-modal.js?v=1.0"></script>
+<script src="js/idb-cache.js?v=6.0"></script>
+<script src="js/assets.js?v=6.0"></script>
+<script src="js/io.js?v=6.0"></script>
+<script src="js/presets.js?v=6.0"></script>
+<script src="js/state.js?v=6.0"></script>
+<script src="js/collab.js?v=6.0"></script>
+<script src="js/collab-ui.js?v=6.0"></script>
+<script src="js/autosave.js?v=6.0"></script>
+<script src="js/settings.js?v=6.0"></script>
+<script src="js/preset-modal.js?v=6.0"></script>
+<script src="js/rocks.js?v=6.0"></script>
+<script src="js/viewport.js?v=6.0"></script>
+<script src="js/tools.js?v=6.0"></script>
+<script src="js/explorer-tools.js?v=6.0"></script>
+<script src="js/units.js?v=6.0"></script>
+<script src="js/sidebar.js?v=6.0"></script>
+<script src="js/export.js?v=6.0"></script>
+<script src="js/body-search.js?v=6.0"></script>
+<script src="js/sc-picker.js?v=6.0"></script>
+<script src="js/namegen.js?v=6.0"></script>
+<script src="js/tex-creator.js?v=6.0"></script>
+<script src="js/daycycle-tex-creator.js?v=6.0"></script>
+<script src="js/external-tools.js?v=6.0"></script>
+<script src="js/sfx.js?v=6.0"></script>
+<script src="js/utils.js?v=6.0"></script>
+<script src="js/images.js?v=6.0"></script>
+<script src="js/placer.js?v=6.0"></script>
+<script src="js/procgen.js?v=6.0"></script>
+<script src="js/landmark-features.js?v=6.0"></script>
+<script src="js/collab-sync.js?v=6.0"></script>
+<script src="js/collab-debug.js?v=6.0"></script>
+<script src="js/help-modal.js?v=6.0"></script>
 <!-- ══ ENV DROPDOWN (body-level to escape topbar stacking context) ══ -->
 <div id="env-dropdown" style="display:none;position:fixed;
   min-width:210px;background:var(--dp6,rgba(6,10,22,.97));border:1px solid var(--ac22,rgba(64,200,255,.22));
   border-radius:4px;box-shadow:0 8px 32px rgba(0,0,0,.7);z-index:99999;overflow:hidden">
   <div style="padding:5px 10px 4px;font-family:'Orbitron',sans-serif;font-size:.5rem;
     color:var(--ac50,rgba(64,200,255,.5));letter-spacing:.12em;border-bottom:1px solid var(--ac10,rgba(64,200,255,.1))">ENVIRONMENT</div>
-  <button id="env-btn-soi"      onclick="toggleEnvFlag('soi')"     class="env-row">◎ <span>SOI circles</span></button>
-  <button id="env-btn-atmo"     onclick="toggleEnvFlag('atmo')"    class="env-row"><svg class="icon"><use href="#icon-haze"></use></svg> <span>Atmosphere</span></button>
-  <button id="env-btn-clouds"   onclick="toggleEnvFlag('clouds')"  class="env-row"><svg class="icon"><use href="#icon-cloud"></use></svg> <span>Cloud band</span></button>
-  <button id="env-btn-fclouds"  onclick="toggleEnvFlag('fclouds')" class="env-row"><svg class="icon"><use href="#icon-cloud-sun"></use></svg> <span>Front clouds</span></button>
-  <button id="env-btn-fog"      onclick="toggleEnvFlag('fog')"     class="env-row"><svg class="icon"><use href="#icon-cloud-fog"></use></svg> <span>Fog</span></button>
-  <button id="env-btn-water"    onclick="toggleEnvFlag('water')"   class="env-row"><svg class="icon"><use href="#icon-waves"></use></svg> <span>Water</span></button>
-  <button id="env-btn-surface"  onclick="toggleEnvFlag('surface')" class="env-row"><svg class="icon"><use href="#icon-map"></use></svg> <span>Surface texture</span></button>
-  <button id="env-btn-rocks"    onclick="toggleEnvFlag('rocks')"   class="env-row" title="Visible when LAND (heightmaps) is active"><svg class="icon"><use href="#icon-mountain"></use></svg> <span>Surface rocks</span></button>
-  <button id="env-btn-postProc" onclick="toggleEnvFlag('postProc')" class="env-row"><svg class="icon"><use href="#icon-palette"></use></svg> <span>Post processing</span></button>
+  <button id="env-btn-soi"         onclick="toggleEnvFlag('soi')"         class="env-row"><svg class="icon"><use href="#icon-circle-dot"></use></svg> <span>SOI circles</span></button>
+  <button id="env-btn-atmo"        onclick="toggleEnvFlag('atmo')"        class="env-row"><svg class="icon"><use href="#icon-haze"></use></svg> <span>Atmosphere</span></button>
+  <button id="env-btn-clouds"      onclick="toggleEnvFlag('clouds')"      class="env-row"><svg class="icon"><use href="#icon-cloud"></use></svg> <span>Cloud band</span></button>
+  <button id="env-btn-fclouds"     onclick="toggleEnvFlag('fclouds')"     class="env-row"><svg class="icon"><use href="#icon-cloud-sun"></use></svg> <span>Front clouds</span></button>
+  <button id="env-btn-fog"         onclick="toggleEnvFlag('fog')"         class="env-row"><svg class="icon"><use href="#icon-cloud-fog"></use></svg> <span>Fog</span></button>
+  <button id="env-btn-water"       onclick="toggleEnvFlag('water')"       class="env-row"><svg class="icon"><use href="#icon-waves"></use></svg> <span>Water</span></button>
+  <button id="env-btn-surface"     onclick="toggleEnvFlag('surface')"     class="env-row"><svg class="icon"><use href="#icon-map"></use></svg> <span>Surface texture</span></button>
+  <button id="env-btn-rocks"       onclick="toggleEnvFlag('rocks')"       class="env-row" title="Visible when LAND (heightmaps) is active"><svg class="icon"><use href="#icon-mountain"></use></svg> <span>Surface rocks</span></button>
+  <button id="env-btn-edgeShading" onclick="toggleEnvFlag('edgeShading')" class="env-row" title="SFS-accurate planet limb &amp; edge shading"><svg class="icon"><use href="#icon-contrast"></use></svg> <span>Edge shading</span></button>
+  <button id="env-btn-postProc"    onclick="toggleEnvFlag('postProc')"    class="env-row"><svg class="icon"><use href="#icon-palette"></use></svg> <span>Post processing</span></button>
 </div>
 
 <!-- ══ TAG DROPDOWN ══ -->
@@ -5427,10 +5646,12 @@ document.addEventListener('keydown', function(e){
     border-left: none;
     border-top: 1px solid rgba(255,160,50,.35);
     border-radius: 0;
-    transform: translateY(100%);
+    transform: translateY(calc(100% + 64px));
+    visibility: hidden;
   }
   #group-sel-panel.open {
     transform: translateY(0);
+    visibility: visible;
   }
 }
 </style>
@@ -5491,7 +5712,7 @@ document.addEventListener('keydown', function(e){
 <div id="body-ctx-menu" style="display:none">
   <div class="bctx-title" id="bctx-title">PLANET</div>
   <button class="bctx-btn bctx-cut"   id="bctx-cut"   onclick="bctxCut()">
-    <span class="bctx-icon">✂</span> Cut to Clipboard
+    <span class="bctx-icon"><svg class="icon"><use href="#icon-scissors"></use></svg></span> Cut to Clipboard
     <span class="bctx-shortcut">⌘X</span>
   </button>
   <button class="bctx-btn bctx-copy"  id="bctx-copy"  onclick="bctxCopy()">
@@ -5680,7 +5901,7 @@ document.addEventListener('keydown', function(e){
                 oninput="hmtOnWidthInput()">
               <div id="hmt-width-warn" style="display:none;font-family:'JetBrains Mono',monospace;font-size:.47rem;
                 color:rgba(255,180,60,.8);margin-top:4px;line-height:1.4">
-                ⚠ &gt;4K may cause lag or browser tab crash
+                <svg class="icon"><use href="#icon-alert-triangle"></use></svg> &gt;4K may cause lag or browser tab crash
               </div>
             </div>
 
@@ -6388,7 +6609,7 @@ document.addEventListener('keydown', function(e){
       border:1px solid rgba(100,220,180,.35);background:rgba(100,220,180,.07);transition:all .14s"
       onmouseover="this.style.background='rgba(100,220,180,.16)'"
       onmouseout="this.style.background='rgba(100,220,180,.07)'">
-      <span style="font-size:.68rem;color:rgba(100,220,180,.95);font-weight:700;letter-spacing:.06em">➕ MERGE INTO CURRENT SYSTEM</span>
+      <span style="font-size:.68rem;color:rgba(100,220,180,.95);font-weight:700;letter-spacing:.06em"><svg class="icon" style="vertical-align:-2px;margin-right:4px"><use href="#icon-plus"></use></svg> MERGE INTO CURRENT SYSTEM</span>
       <span style="font-size:.58rem;color:rgba(100,180,160,.6);margin-top:4px">Adds generated bodies alongside existing ones, center stays the same</span>
     </button>
 
@@ -6804,7 +7025,7 @@ document.addEventListener('keydown', function(e){
 <!-- ══ Legacy Format Detected notice ══ -->
 <div id="legacy-notice-modal" class="pg-dialog-overlay">
   <div class="pg-dialog-box" style="max-width:460px">
-    <div class="pg-dialog-title" style="color:var(--amber)">⚠ LEGACY FORMAT DETECTED</div>
+    <div class="pg-dialog-title" style="color:var(--amber)"><svg class="icon"><use href="#icon-alert-triangle"></use></svg> LEGACY FORMAT DETECTED</div>
     <div class="pg-dialog-sub" id="legacy-notice-sub">This file uses the old pre-1.5 format and was not loaded.</div>
     <div style="font-size:.63rem;color:rgba(210,190,150,.75);line-height:1.6;margin-bottom:10px">
       Planet files saved before update 1.5 use a different data format and can't be read directly here.

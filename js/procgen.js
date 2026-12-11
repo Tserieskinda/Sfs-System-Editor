@@ -184,7 +184,7 @@ function pgToggleSeedLock() {
       ? `Seed locked (${_pgSeedString}) — GEN will reproduce the same layout. Click to unlock.`
       : 'Lock seed — regenerate same layout with updated settings';
   }
-  pgShowStatus(_pgSeedLocked ? `🔒 Seed locked (${_pgSeedString})` : '🔓 Seed unlocked — next GEN uses a fresh seed', _pgSeedLocked ? 'ok' : 'info');
+  pgShowStatus(_pgSeedLocked ? `Seed locked (${_pgSeedString})` : 'Seed unlocked — next GEN uses a fresh seed', _pgSeedLocked ? 'ok' : 'info');
   try { SFX.select(); } catch(_) {}
 }
 

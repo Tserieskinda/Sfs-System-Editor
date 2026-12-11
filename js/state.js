@@ -5,36 +5,74 @@ let isForCenter = false;
 let selectedPresetKey = 'Sun'; // now uses name-key instead of type-id
 
 
-// ════════════════════════════════ UNDO STACK ════════════════════════════════
+// ════════════════════════════════ UNDO / REDO STACKS ════════════════════════════════
 const MAX_UNDO = 40;
 let undoStack = [];
+let redoStack = [];
+
+function syncUndoRedoBtns(){
+  const undoBtn = document.getElementById('undo-btn');
+  const redoBtn = document.getElementById('redo-btn');
+  if(undoBtn){
+    undoBtn.disabled = undoStack.length === 0;
+    undoBtn.classList.toggle('undo-active', undoStack.length > 0);
+  }
+  if(redoBtn){
+    redoBtn.disabled = redoStack.length === 0;
+    redoBtn.classList.toggle('undo-active', redoStack.length > 0);
+  }
+}
+
+function clearUndoRedo(){
+  undoStack = [];
+  redoStack = [];
+  syncUndoRedoBtns();
+}
 
 function pushUndo(){
-  // Deep-clone current bodies state and push onto stack
+  // Deep-clone current bodies state and push onto undo stack; new action clears redo stack
   undoStack.push(JSON.stringify(bodies));
   if(undoStack.length > MAX_UNDO) undoStack.shift();
-  const undoBtn = document.getElementById('undo-btn');
-  undoBtn.disabled = false;
-  undoBtn.classList.add('undo-active');
+  redoStack = [];
+  syncUndoRedoBtns();
+}
+
+function _applyHistorySnapshot(snapshot){
+  bodies = JSON.parse(snapshot);
+  // Clear or refresh sidebar depending on whether selected body still exists
+  if(selectedBody && !bodies[selectedBody]){
+    if(typeof closeSidebar === 'function') closeSidebar();
+  } else if(selectedBody && bodies[selectedBody] && typeof fillSidebar === 'function'){
+    fillSidebar(selectedBody);
+  }
+  // Restore empty-state if no center left, hide if center restored
+  const hasCenter = Object.values(bodies).some(b => b.isCenter);
+  const es = document.getElementById('empty-state');
+  if(es) es.classList.toggle('gone', hasCenter);
+  if(typeof invalidateTerrainCache === 'function') invalidateTerrainCache('*');
+  if(typeof updateStatusBar === 'function') updateStatusBar();
+  if(typeof syncAddBodyBtn === 'function') syncAddBodyBtn();
+  if(typeof resizeViewport === 'function') resizeViewport();
+  if(typeof drawViewport === 'function') drawViewport();
+  if(typeof autosaveMarkDirty === 'function') autosaveMarkDirty(1200);
 }
 
 function undoAction(){
   if(!undoStack.length) return;
+  redoStack.push(JSON.stringify(bodies));
+  if(redoStack.length > MAX_UNDO) redoStack.shift();
   const snapshot = undoStack.pop();
-  bodies = JSON.parse(snapshot);
-  // Clear sidebar if selected body no longer exists
-  if(selectedBody && !bodies[selectedBody]){
-    closeSidebar();
-  }
-  // Restore empty-state if no bodies left
-  const hasCenter = Object.values(bodies).some(b => b.isCenter);
-  if(!hasCenter){
-    document.getElementById('empty-state').classList.remove('gone');
-  }
-  updateStatusBar();
-  resizeViewport();
-  document.getElementById('undo-btn').disabled = undoStack.length === 0;
-  document.getElementById('undo-btn').classList.toggle('undo-active', undoStack.length > 0);
+  _applyHistorySnapshot(snapshot);
+  syncUndoRedoBtns();
+}
+
+function redoAction(){
+  if(!redoStack.length) return;
+  undoStack.push(JSON.stringify(bodies));
+  if(undoStack.length > MAX_UNDO) undoStack.shift();
+  const snapshot = redoStack.pop();
+  _applyHistorySnapshot(snapshot);
+  syncUndoRedoBtns();
 }
 
 // ── Keyboard shortcuts ──────────────────────────────────────────────────────
@@ -63,7 +101,7 @@ function _wasdStep(){
   if(!anyDown){ _wasdRaf = null; return; }
   // Base speed in world-units/frame; divide by vpZ so screen pixels/frame
   // stays constant regardless of zoom level.
-  const spd = (parseFloat(document.getElementById('wasd-sensitivity').value) || 6) / vpZ;
+  const spd = (parseFloat(document.getElementById('wasd-sensitivity')?.value) || 6) / vpZ;
   if(_wasd.w) vpOffY += spd;   // W = pan up
   if(_wasd.s) vpOffY -= spd;   // S = pan down
   if(_wasd.a) vpOffX += spd;   // A = pan left
@@ -73,10 +111,21 @@ function _wasdStep(){
 }
 
 document.addEventListener('keydown', e => {
-  // ── Ctrl+Z / Cmd+Z undo (always active) ──
-  if((e.ctrlKey || e.metaKey) && e.key === 'z' && !e.shiftKey){
+  // ── Ctrl+Z / Cmd+Z undo & Ctrl+Y / Ctrl+Shift+Z redo (always active) ──
+  if((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey){
     e.preventDefault();
     undoAction();
+    return;
+  }
+  if((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))){
+    e.preventDefault();
+    redoAction();
+    return;
+  }
+  // ── Ctrl+S quick manual save ──
+  if((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's'){
+    e.preventDefault();
+    if(typeof manualSaveSystem === 'function') manualSaveSystem();
     return;
   }
   // ── All other shortcuts: suppress inside text/number inputs ──
@@ -99,6 +148,7 @@ document.addEventListener('keydown', e => {
       return;
     case 'Escape':
       e.preventDefault();
+      if(typeof closeEditorDrawer === 'function') closeEditorDrawer();
       if(typeof groupSelectMode !== 'undefined' && groupSelectMode){
         if(typeof exitGroupSelect === 'function') exitGroupSelect();
       }
@@ -130,4 +180,3 @@ document.addEventListener('keyup', e => {
     case 'd': case 'D': _wasd.d = false; break;
   }
 });
-

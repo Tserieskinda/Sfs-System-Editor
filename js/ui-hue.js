@@ -134,6 +134,41 @@
   window._hexToHue       = hexToHue;
   window._hslToRgb       = hslToRgb;
 
+  // Render live palette preview strip & clickable quick-hue swatches
+  function _updateUiSwatches(hue) {
+    const el = document.getElementById('ui-hue-swatches');
+    if (!el) return;
+    const h = ((parseInt(hue, 10) || _hue) % 360 + 360) % 360;
+    const presets = [220, 195, 160, 120, 42, 18, 340, 275];
+    el.style.display = 'flex';
+    el.style.gap = '3px';
+    el.style.height = '18px';
+    el.innerHTML = presets.map(p => {
+      const dist = Math.min(Math.abs(p - h), 360 - Math.abs(p - h));
+      const active = dist <= 10;
+      return `<button type="button" onclick="window._pickUiHueAngle(${p})" title="Hue ${p}°" style="flex:1;height:100%;border:1px solid ${active ? '#fff' : 'rgba(255,255,255,.15)'};background:hsl(${p},68%,54%);cursor:pointer;border-radius:2px;padding:0"></button>`;
+    }).join('');
+  }
+
+  function _pickUiHueAngle(h) {
+    applyUiHue(h);
+    localStorage.setItem(STORAGE_KEY, String(_hue));
+    if (window._syncUiColorPicker) window._syncUiColorPicker();
+    _updateUiSwatches(_hue);
+  }
+
+  function onUiHuePick(hex) {
+    if (!hex || typeof hex !== 'string') return;
+    const h = hexToHue(hex);
+    applyUiHue(h);
+    localStorage.setItem(STORAGE_KEY, String(_hue));
+    _updateUiSwatches(_hue);
+  }
+
+  function resetUiHue() {
+    _pickUiHueAngle(220);
+  }
+
   // Sync color picker swatch to current hue on open
   window._syncUiColorPicker = function(){
     const inp = document.getElementById('ui-hue-picker');
@@ -141,4 +176,9 @@
     const [r,g,b] = hslToRgb(_hue/360, .75, .55);
     inp.value = '#' + [r,g,b].map(v=>v.toString(16).padStart(2,'0')).join('');
   };
+
+  window._updateUiSwatches = _updateUiSwatches;
+  window._pickUiHueAngle   = _pickUiHueAngle;
+  window.onUiHuePick       = onUiHuePick;
+  window.resetUiHue        = resetUiHue;
 })();

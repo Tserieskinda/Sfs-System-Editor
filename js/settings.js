@@ -50,10 +50,16 @@ function switchAppTab(tab){
   });
   if(tab === 'assets') syncAssetLoadUI();
   if(tab === 'theme'){
-    if(window._syncUiColorPicker) window._syncUiColorPicker();
-    if(window._getUiHue) _updateUiSwatches(window._getUiHue());
-    _syncThemeBtns();
-    _updateCustomBgUI(!!_customBgImg);
+    if(typeof window._syncUiColorPicker === 'function') window._syncUiColorPicker();
+    if(typeof window._updateUiSwatches === 'function' && typeof window._getUiHue === 'function') {
+      window._updateUiSwatches(window._getUiHue());
+    }
+    if(typeof _syncThemeBtns === 'function') _syncThemeBtns();
+    if(typeof _updateCustomBgUI === 'function') _updateCustomBgUI();
+    if(typeof UIThemes !== 'undefined' && typeof UIThemes.sync === 'function') UIThemes.sync();
+    if(typeof SidebarDock !== 'undefined' && typeof SidebarDock.apply === 'function') SidebarDock.apply();
+    const bgCol = document.getElementById('bg-color-picker');
+    if(bgCol && typeof customBgColor === 'string') bgCol.value = customBgColor;
   }
 }
 
@@ -171,9 +177,13 @@ function clearAll(){
   // No undo for clear all (warned the user)
   bodies = {};
   selectedBody = null;
-  undoStack = [];
-  document.getElementById('undo-btn').disabled = true;
-  document.getElementById('undo-btn').classList.remove('undo-active');
+  if(typeof clearUndoRedo === 'function') clearUndoRedo();
+  else {
+    undoStack = [];
+    const ub = document.getElementById('undo-btn');
+    if(ub){ ub.disabled = true; ub.classList.remove('undo-active'); }
+  }
+  if(typeof autosaveMarkDirty === 'function') autosaveMarkDirty(true);
   document.getElementById('empty-state').classList.remove('gone');
   closeSidebar();
   updateStatusBar();
