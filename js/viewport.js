@@ -492,7 +492,7 @@ const envFlags = {
   rocks:       true,
   edgeShading: true,
   physAtmo:    false,
-  postProc:    false,
+  postProc:    true,
   heightmaps:  false,
 };
 
@@ -517,8 +517,7 @@ function _syncEnvButtons(){
     if(btn.classList.contains('tog')){
       btn.classList.toggle('on', !!envFlags[key]);
     } else {
-      const flag = key === 'postProc' ? !envFlags[key] : envFlags[key];
-      btn.classList.toggle('env-off', !flag);
+      btn.classList.toggle('env-off', !envFlags[key]);
     }
   }
 }
@@ -1045,10 +1044,13 @@ function _resolveSfsPostProcessing(names, centerName, scl){
   for(let i = 0; i < names.length; i++){
     const n = names[i];
     const b = bodies[n];
-    if(!b || b.isCenter || isDayNightCarrier(n)) continue;
+    if(!b || b.isCenter || b.preset === 'barycentre' || isDayNightCarrier(n)) continue;
+    // Skip zero-SOI / zero-gravity VFX-only carrier bodies (e.g. orbit/cycle carriers)
+    if(b.data?.ORBIT_DATA && (b.data.ORBIT_DATA.multiplierSOI ?? 1) <= 0) continue;
+    if((b.data?.BASE_DATA?.gravity ?? 1) <= 0 && !b.data?.TERRAIN_DATA && !b.data?.ATMOSPHERE_PHYSICS_DATA) continue;
     const wp = bodyWorldPos[n];
     if(!wp) continue;
-    const rad_m = (b.data?.BASE_DATA?.radius || 0) * getRadiusDifficultyMult(b.data);
+    const rad_m = (b.data?.BASE_DATA?.radius || 0) * getRadiusDifficultyMult(b.data?.BASE_DATA);
     if(rad_m <= 0) continue;
     const dist_m = Math.hypot(camW.x - wp.x, camW.y - wp.y) / scl;
     const soi_m  = computeSOI_m(n);
@@ -1076,7 +1078,7 @@ function _resolveSfsPostProcessing(names, centerName, scl){
     return { bodyName: null, key: _SFS_DEFAULT_PP_KEY, starIntensity: 1, altM: 0, viewDistM };
   }
 
-  const activeRad_m = (activeBody.data?.BASE_DATA?.radius || 0) * getRadiusDifficultyMult(activeBody.data);
+  const activeRad_m = (activeBody.data?.BASE_DATA?.radius || 0) * getRadiusDifficultyMult(activeBody.data?.BASE_DATA);
   const altM = Math.max(0, bestDistM - activeRad_m);
 
   // WorldView.cs: Evaluate(num + viewDistance.Value), or SFS default fallback Key
@@ -1131,9 +1133,9 @@ void main() {
     gl_FragColor = vec4(0.0);
     return;
   }
-  // Evaluate on space-composited (premultiplied) RGB so transparent atmosphere edges
-  // match Unity's opaque framebuffer brightness before the 0.5 contrast breakpoint.
-  vec3 r0 = col.rgb * col.a;
+  // Input texture is uploaded with UNPACK_PREMULTIPLY_ALPHA_WEBGL=true so col.rgb
+  // already equals exact space-composited premultiplied RGB from Canvas2D.
+  vec3 r0 = col.rgb;
 
   // 1. Asymmetric contrast (SFS shader steps 1-4): only channels strictly > 0.5 scale
   vec3 r1 = (r0 - vec3(0.5)) * u_contrast + vec3(0.5);
@@ -1161,8 +1163,10 @@ void main() {
   // 4. Unclamped SetAmbient Multiplier tint (exact shader step 19)
   r0 *= u_multiplier;
 
-  // Output premultiplied RGBA matching WebGL drawing buffer for lossless 2D canvas blit
-  gl_FragColor = vec4(max(r0, vec3(0.0)), col.a);
+  // Output valid premultiplied RGBA (clamped 0..1 with outA >= max(outRgb))
+  vec3 outRgb = clamp(r0, vec3(0.0), vec3(1.0));
+  float outA = clamp(max(col.a, max(outRgb.r, max(outRgb.g, outRgb.b))), 0.0, 1.0);
+  gl_FragColor = vec4(outRgb, outA);
 }`;
 
 let _ppGlCanvas = null;
@@ -1364,7 +1368,7 @@ function _applyPostProcessingOverlay(ctx, w, h, key){
     }
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, _ppGlTex);
-    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, ctx.canvas);
 
     gl.useProgram(_ppGlProg);
@@ -2448,7 +2452,15 @@ function _drawViewportNow(){
       (b.data.FRONT_CLOUDS_DATA?.cloudsTexture &&
        b.data.FRONT_CLOUDS_DATA.cloudsTexture !== 'None')
     );
-    const glowSuppressFade = hasCloudDisc ? Math.max(0, 1 - (physR_px - 10) / 20) : 1;
+    const _glowGradTex = b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT?.texture;
+    const hasAtmoGrad = !!(
+      envFlags.atmo &&
+      _glowGradTex && _glowGradTex !== 'None' &&
+      _gradH_m > 0 &&
+      textureCache[_glowGradTex]?.complete &&
+      textureCache[_glowGradTex].naturalWidth > 0
+    );
+    const glowSuppressFade = (hasCloudDisc || hasAtmoGrad) ? Math.max(0, 1 - (physR_px - 10) / 20) : 1;
     if((b.preset==='star' || b.preset==='blackhole') && glowSuppressFade > 0 && _atmoProj.visible){
       const isBH = b.preset === 'blackhole';
 
@@ -2619,11 +2631,19 @@ function _drawViewportNow(){
       }
     }
 
-    // ── Surface base fill — non-terrain bodies only ──
-    if(atmoFade > 0 && _atmoProj.visible && !_effectiveHasTerrain && !(_accurateDepthMode && (_gradOnly || _isVfxZero)) &&
+    // ── Surface base fill — fallback only when polar atmosphere won't draw inner disc ──
+    const atmoTex0 = b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT?.texture;
+    const _atmoSrcReady0 = !!(
+      envFlags.atmo &&
+      (!envFlags.heightmaps || _isParallaxGrad) &&
+      ((b.data.ATMOSPHERE_PHYSICS_DATA && (b.data.ATMOSPHERE_PHYSICS_DATA.height || 0) > 0) || _gradOnly || _isParallaxGrad) &&
+      atmoTex0 && atmoTex0 !== 'None' &&
+      textureCache[atmoTex0]?.complete &&
+      textureCache[atmoTex0].naturalWidth > 0
+    );
+    if(!_atmoSrcReady0 && atmoFade > 0 && _atmoProj.visible && !_effectiveHasTerrain && !(_accurateDepthMode && (_gradOnly || _isVfxZero)) &&
        b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT &&
        _projPhysR_px > 0 && _atmoSp.x + _projPhysR_px > 0 && _atmoSp.x - _projPhysR_px < W && _atmoSp.y + _projPhysR_px > 0 && _atmoSp.y - _projPhysR_px < H){
-      const atmoTex0 = b.data.ATMOSPHERE_VISUALS_DATA.GRADIENT.texture;
       if(atmoTex0 && atmoTex0 !== 'None'){
         let fr0 = 255, fg0 = 255, fb0 = 255;
         const apx0 = texPixelCache[atmoTex0 + '_atmos'];
@@ -2699,7 +2719,7 @@ function _drawViewportNow(){
                   _runDepth(0, 0, _gradZ, 2, () => {
                     ctx2.save();
                     ctx2.globalAlpha *= atmoFade;
-                    ctx2.globalCompositeOperation = 'lighter';
+                    ctx2.globalCompositeOperation = 'source-over';
                     ctx2.fillStyle = `rgba(${inner_r},${inner_g},${inner_b},${(inner_a/255).toFixed(3)})`;
                     if(_circleCoversVP(_atmoSp, drawR, W, H, diagPx)){
                       ctx2.fillRect(0, 0, W, H);
@@ -2763,7 +2783,7 @@ function _drawViewportNow(){
                 _runDepth(0, 0, _gradZ, 2, () => {
                   ctx2.save();
                   ctx2.globalAlpha *= atmoFade;
-                  ctx2.globalCompositeOperation = (hasTerrain || _isParallaxGrad) ? 'source-over' : 'lighter';
+                  ctx2.globalCompositeOperation = 'source-over';
                   _clipCircleFast(ctx2, _atmoSp, drawR, W, H, diagPx);
 
                   const pSZ = polarCanvas.width;
@@ -3735,7 +3755,7 @@ function _drawViewportNow(){
                     ctx2.globalAlpha *= baseAlpha;
                     ctx2.imageSmoothingEnabled = true;
                     ctx2.imageSmoothingQuality = _zoomSettled ? 'high' : 'low';
-                    ctx2.globalCompositeOperation = 'lighter';
+                    ctx2.globalCompositeOperation = 'source-over';
                     ctx2.drawImage(wc,
                       (dstX - discL) * scaleC, (dstY - discT) * scaleC, dstW * scaleC, dstH * scaleC,
                       dstX, dstY, dstW, dstH);

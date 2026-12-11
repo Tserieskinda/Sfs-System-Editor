@@ -581,7 +581,7 @@ function drawBg(ts) {
         if (!wp || !b || !b.data || !b.data.BASE_DATA) continue;
         const radius_m = b.data.BASE_DATA.radius || 0;
         if (radius_m <= 0) continue;
-        const rMult = typeof getRadiusDifficultyMult === 'function' ? getRadiusDifficultyMult(b.data) : 1;
+        const rMult = typeof getRadiusDifficultyMult === 'function' ? getRadiusDifficultyMult(b.data.BASE_DATA) : 1;
         const aMult = typeof getAtmoDifficultyMult === 'function' ? getAtmoDifficultyMult(b.data) : 1;
         const physR_px = radius_m * rMult * scl * _vpZ;
         const grad = b.data.ATMOSPHERE_VISUALS_DATA && b.data.ATMOSPHERE_VISUALS_DATA.GRADIENT;
