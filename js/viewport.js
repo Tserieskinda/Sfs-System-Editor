@@ -1040,29 +1040,35 @@ function _resolveSfsPostProcessing(names, centerName, scl){
   let bestSoi  = Infinity;
   let bestDistM = Infinity;
 
-  // 1. Deepest (smallest-SOI) body whose SOI contains the camera center
+  // 1. Deepest (smallest real SOI) body whose SOI contains the camera center
+  //    and whose SOI circle spans opposite edges of the viewport.
   for(let i = 0; i < names.length; i++){
     const n = names[i];
     const b = bodies[n];
     if(!b || b.isCenter || b.preset === 'barycentre' || isDayNightCarrier(n)) continue;
-    // Skip zero-SOI / zero-gravity VFX-only carrier bodies (e.g. orbit/cycle carriers)
+    // Skip bodies without real gravity or SOI (VFX carriers have no real SOI)
+    if((b.data?.BASE_DATA?.gravity ?? 0) <= 0) continue;
     if(b.data?.ORBIT_DATA && (b.data.ORBIT_DATA.multiplierSOI ?? 1) <= 0) continue;
-    if((b.data?.BASE_DATA?.gravity ?? 1) <= 0 && !b.data?.TERRAIN_DATA && !b.data?.ATMOSPHERE_PHYSICS_DATA) continue;
     const wp = bodyWorldPos[n];
     if(!wp) continue;
     const rad_m = (b.data?.BASE_DATA?.radius || 0) * getRadiusDifficultyMult(b.data?.BASE_DATA);
     if(rad_m <= 0) continue;
+    const soi_m = computeSOI_m(n);
+    if(!soi_m || soi_m <= 0) continue;
     const dist_m = Math.hypot(camW.x - wp.x, camW.y - wp.y) / scl;
-    const soi_m  = computeSOI_m(n);
-    const gradH_m = (b.data?.ATMOSPHERE_VISUALS_DATA?.GRADIENT?.height || 0) * getAtmoDifficultyMult(b.data);
-    const effRange = soi_m > 0 ? soi_m : (rad_m + gradH_m * 1.8);
-    if(effRange > 0 && dist_m <= effRange){
-      const sortKey = soi_m > 0 ? soi_m : (effRange * 0.99);
-      if(sortKey < bestSoi || (sortKey === bestSoi && dist_m < bestDistM)){
-        bestSoi = sortKey;
-        bestName = n;
-        bestDistM = dist_m;
-      }
+    if(dist_m > soi_m) continue;
+
+    // Require the SOI circle to extend past opposite edges of the screen
+    const sp = worldToScreen(wp.x, wp.y);
+    const soiR_px = soi_m * scl * vpZ;
+    const spansHoriz = (sp.x - soiR_px < 0) && (sp.x + soiR_px > vp.width);
+    const spansVert  = (sp.y - soiR_px < 0) && (sp.y + soiR_px > vp.height);
+    if(!spansHoriz && !spansVert) continue;
+
+    if(soi_m < bestSoi || (soi_m === bestSoi && dist_m < bestDistM)){
+      bestSoi = soi_m;
+      bestName = n;
+      bestDistM = dist_m;
     }
   }
 
