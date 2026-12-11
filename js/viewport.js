@@ -2099,11 +2099,7 @@ function _drawViewportNow(){
 
     const [c1, c2] = (b.color || '#aaaaaa,#555555').split(',');
 
-    ctx2.save();
-    try {
-    ctx2.globalAlpha = bodyFadeA;
-
-    // ── Atmosphere halo — geometry helpers (also used by barycentre/parallax check) ──
+    // ── Atmosphere halo — geometry helpers (shared by body pass & post-finally label overlay) ──
     const _atmoH_m  = (b.data.ATMOSPHERE_PHYSICS_DATA?.height || 0) * getAtmoDifficultyMult(b.data);
     const _gradH_m  = (b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT?.height || _atmoH_m) * getAtmoDifficultyMult(b.data);
     const _R_eff_px = _isVfxZero ? 0 : (bodyRadius_m * radiusMult);
@@ -2116,6 +2112,15 @@ function _drawViewportNow(){
       : physR_px;
     const _projAtmoOuterPx = _atmoProj.visible ? (_atmoOuterPx * _atmoProj.persp) : 0;
     const _projPhysR_px    = _atmoProj.visible ? (physR_px * _atmoProj.persp) : 0;
+
+    // Shared with post-finally label & overlay pass
+    let _useParallaxOverlay = false;
+    let _ovSp = sp;
+    let _surfaceRpx = () => r;
+
+    ctx2.save();
+    try {
+    ctx2.globalAlpha = bodyFadeA;
 
     // ── Barycentre: small cross marker ──
     if(b.preset === 'barycentre'){
@@ -3704,7 +3709,7 @@ function _drawViewportNow(){
     const _ringTerrArc = (envFlags.heightmaps && _effectiveHasTerrain && physR_px > terrainDrawThreshold && _arcInfo && !_arcInfo.fullCircle)
       ? _getTerrainSamples(name, b, _terrRadius_m, terrN, _arcInfo)
       : null;
-    function _surfaceRpx(rad) {
+    _surfaceRpx = function(rad) {
       if(_ringTerrArc && _ringTerrArc.heights){
         const TWO_PI = Math.PI * 2;
         let a = rad;
@@ -3737,11 +3742,11 @@ function _drawViewportNow(){
         return Math.min(_atmoOuterPx, diagPx * 0.45);
       }
       return r;
-    }
+    };
 
     // ── Selection ring + Group-select ring (visible-arc tessellated at close zoom) ──
-    const _useParallaxOverlay = _accurateDepthMode && _isParallaxGrad && (_gradOnly || _isVfxZero) && _atmoProj.visible;
-    const _ovSp = _useParallaxOverlay ? _atmoSp : sp;
+    _useParallaxOverlay = _accurateDepthMode && _isParallaxGrad && (_gradOnly || _isVfxZero) && _atmoProj.visible;
+    _ovSp = _useParallaxOverlay ? _atmoSp : sp;
     const _hasSelRing = selectedBody === name;
     const _hasGrpRing = typeof groupSelectMode !== 'undefined' && groupSelectMode &&
                         typeof groupSelected !== 'undefined' && groupSelected.has(name);
