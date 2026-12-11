@@ -418,18 +418,43 @@ async function autosaveRestore() {
     if (typeof syncAddBodyBtn        === 'function') syncAddBodyBtn();
     if (typeof buildAllPresets       === 'function') buildAllPresets();
 
-    // Navigate to editor and restore saved camera / difficulty
-    if (typeof goNew === 'function') goNew();
-    if (rec.view) {
-      if (Number.isFinite(rec.view.vpOffX)) vpOffX = rec.view.vpOffX;
-      if (Number.isFinite(rec.view.vpOffY)) vpOffY = rec.view.vpOffY;
-      if (Number.isFinite(rec.view.vpZ) && rec.view.vpZ > 0) vpZ = rec.view.vpZ;
-      if (rec.view.diff && typeof viewDiffKey !== 'undefined') viewDiffKey = rec.view.diff;
+    // Restore saved camera / difficulty BEFORE navigating so first paint is exact
+    let camView = rec.view || null;
+    try {
+      const lsRaw = localStorage.getItem('sfs_editor_cam_v1');
+      if (lsRaw) {
+        const lsCam = JSON.parse(lsRaw);
+        if (lsCam && Number.isFinite(lsCam.vpOffX) && Number.isFinite(lsCam.vpOffY) && Number.isFinite(lsCam.vpZ) && lsCam.vpZ > 0) {
+          if (!camView || (lsCam.ts && lsCam.ts >= (rec.savedAt || 0) - 2000 && lsCam.bodyCount === Object.keys(bodies).length)) {
+            camView = Object.assign({}, camView || {}, lsCam);
+          }
+        }
+      }
+    } catch (_) {}
+
+    if (typeof _cachedSMAScale !== 'undefined') _cachedSMAScale = null;
+    if (camView) {
+      if (Number.isFinite(camView.vpOffX)) vpOffX = camView.vpOffX;
+      if (Number.isFinite(camView.vpOffY)) vpOffY = camView.vpOffY;
+      if (Number.isFinite(camView.vpZ) && camView.vpZ > 0) vpZ = camView.vpZ;
+      if (camView.diff && typeof viewDiffKey !== 'undefined') viewDiffKey = camView.diff;
+      if (typeof saveEditorCamera === 'function') saveEditorCamera();
     }
+
+    // Navigate to editor (will keep restored camera & sync zoom HUD)
+    if (typeof goNew === 'function') goNew();
+    if (typeof window._syncZoomHudFromVp === 'function') window._syncZoomHudFromVp();
+
     _asLastSavedAt = rec.savedAt || Date.now();
     _updateDrawerSaveStamp();
 
     setTimeout(() => {
+      if (camView) {
+        if (Number.isFinite(camView.vpOffX)) vpOffX = camView.vpOffX;
+        if (Number.isFinite(camView.vpOffY)) vpOffY = camView.vpOffY;
+        if (Number.isFinite(camView.vpZ) && camView.vpZ > 0) vpZ = camView.vpZ;
+        if (typeof window._syncZoomHudFromVp === 'function') window._syncZoomHudFromVp();
+      }
       if (typeof resizeViewport === 'function') resizeViewport();
       if (typeof drawViewport   === 'function') drawViewport();
       if (rec.selectedBody && bodies[rec.selectedBody] && typeof selectBody === 'function') {

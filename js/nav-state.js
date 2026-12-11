@@ -134,10 +134,69 @@ function closeEditorDrawer(){
   if(backdrop) backdrop.classList.remove('open');
 }
 
+// ── Camera Position Persistence (survives Exit to Menu & reload) ─────────────
+const _CAM_LS_KEY = 'sfs_editor_cam_v1';
+let _savedEditorCam = null;
+
+function _syncZoomHudFromVp(){
+  const zb = document.getElementById('sb-zoom');
+  if(!zb || typeof vpZ === 'undefined') return;
+  const pct = vpZ * 100;
+  if(pct >= 10000)      zb.textContent = Math.round(pct).toLocaleString() + '%';
+  else if(pct >= 10)    zb.textContent = Math.round(pct) + '%';
+  else if(pct >= 0.1)   zb.textContent = pct.toFixed(1) + '%';
+  else                  zb.textContent = pct.toPrecision(2) + '%';
+}
+
+function saveEditorCamera(){
+  if(typeof vpOffX === 'undefined' || typeof vpOffY === 'undefined' || typeof vpZ === 'undefined') return null;
+  if(!Number.isFinite(vpOffX) || !Number.isFinite(vpOffY) || !Number.isFinite(vpZ) || vpZ <= 0) return null;
+  const titleEl = document.getElementById('tb-title');
+  const snap = {
+    vpOffX,
+    vpOffY,
+    vpZ,
+    title: titleEl ? titleEl.textContent : '',
+    bodyCount: _hasActiveSession() ? Object.keys(bodies).length : 0,
+    ts: Date.now(),
+  };
+  _savedEditorCam = snap;
+  try { localStorage.setItem(_CAM_LS_KEY, JSON.stringify(snap)); } catch(_){}
+  return snap;
+}
+
+function clearSavedEditorCamera(){
+  _savedEditorCam = null;
+  try { localStorage.removeItem(_CAM_LS_KEY); } catch(_){}
+}
+
+function restoreEditorCamera(explicitCam){
+  const cam = explicitCam || _savedEditorCam;
+  if(!cam) return false;
+  if(Number.isFinite(cam.vpOffX)) vpOffX = cam.vpOffX;
+  if(Number.isFinite(cam.vpOffY)) vpOffY = cam.vpOffY;
+  if(Number.isFinite(cam.vpZ) && cam.vpZ > 0) vpZ = cam.vpZ;
+  _syncZoomHudFromVp();
+  return true;
+}
+
+window.saveEditorCamera       = saveEditorCamera;
+window.clearSavedEditorCamera = clearSavedEditorCamera;
+window.restoreEditorCamera    = restoreEditorCamera;
+window._syncZoomHudFromVp     = _syncZoomHudFromVp;
+
 function goStart(){
+  const hasSession = _hasActiveSession();
+  // Capture exact camera position BEFORE closing sidebar or hiding editor
+  if(hasSession){
+    saveEditorCamera();
+    if(typeof autosaveFlush === 'function') autosaveFlush();
+    else if(typeof autosaveMarkDirty === 'function') autosaveMarkDirty(150);
+  }
   closeEditorDrawer();
   show('s-start');
   document.getElementById('viewport')?.classList.remove('active');
+  if(typeof window._bgOnScreenChange === 'function') window._bgOnScreenChange();
   _syncThemeBtns();
   if(typeof closeSidebar === 'function') closeSidebar();
   if(typeof exitGroupSelect === 'function') exitGroupSelect();
@@ -147,7 +206,6 @@ function goStart(){
   if(mainNav)   mainNav.style.display   = '';
   if(createNav) createNav.style.display = 'none';
   // Swap label + SVG icon based on whether a session exists
-  const hasSession = _hasActiveSession();
   const lbl  = document.getElementById('btn-new-label');
   const mico = document.getElementById('btn-new-mico');
   const btn  = document.getElementById('btn-new-system');
@@ -157,7 +215,6 @@ function goStart(){
     : '<svg class="icon"><use href="#icon-sparkle"></use></svg>';
   if(btn)  btn.style.borderColor = hasSession ? 'rgba(48,224,144,.45)' : '';
   if(btn)  btn.style.color       = hasSession ? 'var(--jade)' : '';
-  if(hasSession && typeof autosaveMarkDirty === 'function') autosaveMarkDirty(400);
 }
 
 function goNew(){
@@ -170,13 +227,25 @@ function goNew(){
     setTimeout(() => { sNew.style.pointerEvents = ''; }, 420);
   }
   document.getElementById('viewport')?.classList.add('active');
+  if(typeof window._bgOnScreenChange === 'function') window._bgOnScreenChange();
   if(Object.keys(bodies || {}).length === 0){
+    clearSavedEditorCamera();
     vpOffX = 0; vpOffY = 0; vpZ = 1;
-    const zb = document.getElementById('sb-zoom');
-    if(zb) zb.textContent = '100%';
+    _syncZoomHudFromVp();
+  } else {
+    // Restore exact remembered camera position if exiting & returning to this session
+    if(_savedEditorCam){
+      restoreEditorCamera(_savedEditorCam);
+    } else {
+      _syncZoomHudFromVp();
+    }
   }
   setTimeout(() => {
     if(typeof resizeViewport === 'function') resizeViewport();
+    if(Object.keys(bodies || {}).length > 0 && _savedEditorCam){
+      restoreEditorCamera(_savedEditorCam);
+      if(typeof drawViewport === 'function') drawViewport();
+    }
   }, 80);
   if(typeof syncAddBodyBtn === 'function') syncAddBodyBtn();
   if(typeof syncUndoRedoBtns === 'function') syncUndoRedoBtns();
@@ -210,6 +279,7 @@ function goNewFromOpen(){
       if(btn) btn.dataset.armed = '0';
     }
     bodies = {};
+    clearSavedEditorCamera();
     assets.textures = []; assets.heightmaps = []; assets.other = [];
     if(typeof clearUndoRedo === 'function') clearUndoRedo();
     else { undoStack = []; redoStack = []; }
@@ -223,8 +293,88 @@ function goNewFromOpen(){
   goNew();
 }
 
+// ── Featured Systems Preview Pre-Decode & Thumbnail Cache ───────────────────
+// Downscales multi-MB preview PNGs in memory to card-width bitmaps (~760px) and
+// keeps strong decoded references so fast mobile/desktop scrolling NEVER evicts
+// or stalls re-decoding thumbnails.
+const _fsThumbCache = new Map();
+let _fsWarmed = false;
+
+function _warmFeaturedPreviews(){
+  if(_fsWarmed) return;
+  _fsWarmed = true;
+  const imgs = document.querySelectorAll('#s-featured .fs-card-preview img');
+  const maxW = Math.min(820, Math.max(480, Math.round(Math.min(window.innerWidth, 900) * Math.min(window.devicePixelRatio || 1, 1.5))));
+
+  imgs.forEach(img => {
+    const origSrc = img.getAttribute('src');
+    if(!origSrc) return;
+    img.loading = 'eager';
+    img.decoding = 'async';
+
+    const processLoaded = () => {
+      if(_fsThumbCache.has(origSrc)) return;
+      const nw = img.naturalWidth, nh = img.naturalHeight;
+      if(!nw || !nh) return;
+      // Lock natural aspect ratio on wrapper so scrolling never reflows
+      const box = img.parentElement;
+      if(box && box.classList.contains('fs-card-preview')){
+        box.style.aspectRatio = `${nw} / ${nh}`;
+      }
+      // If source image is larger than display size, rasterize once to a compact
+      // GPU-friendly JPEG/WebP blob URL so Chromium never evicts giant PNG bitmaps
+      if(nw > maxW){
+        try {
+          const scale = maxW / nw;
+          const cw = Math.round(nw * scale);
+          const ch = Math.max(1, Math.round(nh * scale));
+          const cv = document.createElement('canvas');
+          cv.width = cw;
+          cv.height = ch;
+          const cx = cv.getContext('2d', { alpha: false });
+          cx.fillStyle = '#070a12';
+          cx.fillRect(0, 0, cw, ch);
+          cx.drawImage(img, 0, 0, cw, ch);
+          cv.toBlob(blob => {
+            if(!blob) return;
+            const blobUrl = URL.createObjectURL(blob);
+            const warmImg = new Image();
+            warmImg.decoding = 'async';
+            warmImg.onload = () => {
+              if(typeof warmImg.decode === 'function') warmImg.decode().catch(() => {});
+              _fsThumbCache.set(origSrc, { url: blobUrl, img: warmImg });
+              img.src = blobUrl;
+              img.classList.add('fs-img-ready');
+            };
+            warmImg.src = blobUrl;
+          }, 'image/jpeg', 0.86);
+          return;
+        } catch(_){}
+      }
+      if(typeof img.decode === 'function') img.decode().catch(() => {});
+      _fsThumbCache.set(origSrc, { url: origSrc, img });
+      img.classList.add('fs-img-ready');
+    };
+
+    if(img.complete && img.naturalWidth > 0){
+      processLoaded();
+    } else {
+      img.addEventListener('load', processLoaded, { once: true });
+    }
+  });
+}
+
+// Warm featured previews gently during idle time after initial load
+if(typeof requestIdleCallback === 'function'){
+  window.addEventListener('load', () => requestIdleCallback(_warmFeaturedPreviews, { timeout: 2500 }), { once: true });
+} else {
+  window.addEventListener('load', () => setTimeout(_warmFeaturedPreviews, 1500), { once: true });
+}
+
 function goFeatured(){
   closeEditorDrawer();
   show('s-featured');
+  if(typeof window._bgOnScreenChange === 'function') window._bgOnScreenChange();
   if(typeof exitGroupSelect === 'function') exitGroupSelect();
+  _warmFeaturedPreviews();
 }

@@ -158,56 +158,84 @@ const UIThemes = (() => {
 function setUiTheme(id) { UIThemes.set(id); }
 
 // ═════════════════════════════════════════════════════════════════════════════
-// PC / TABLET SIDEBAR DOCK (RIGHT ↔ BOTTOM) + DRAG-TO-RESIZE / COLLAPSE
+// PC / TABLET / MOBILE SIDEBAR DOCK (RIGHT ↔ BOTTOM) + PERSISTENT DRAG RESIZE
 // ═════════════════════════════════════════════════════════════════════════════
 const SidebarDock = (() => {
   const LS_MODE = 'sfs_sidebar_dock'; // 'right' | 'bottom'
-  const LS_W    = 'sfs_sidebar_w';
-  const LS_H    = 'sfs_sidebar_h';
+  const LS_W    = 'sfs_sidebar_w';    // desktop right-dock width
+  const LS_H    = 'sfs_sidebar_h';    // desktop bottom-dock height
+  const LS_MH   = 'sfs_sidebar_mh';   // mobile bottom-sheet height
 
-  let _mode = 'right';
+  const MIN_DESKTOP_W = 180;
+  const COLLAPSE_W    = 110;
+  const MIN_BOTTOM_H  = 84;
+  const COLLAPSE_H    = 62;
+
+  let _mode    = 'right';
   let _customW = 360;
   let _customH = 310;
+  let _mobileH = null; // null = default CSS (45vh) until user drags
   let _dragging = false;
 
   try {
     const m = localStorage.getItem(LS_MODE);
     if (m === 'bottom' || m === 'right') _mode = m;
     const sw = parseInt(localStorage.getItem(LS_W), 10);
-    if (sw >= 260 && sw <= 720) _customW = sw;
+    if (Number.isFinite(sw) && sw >= MIN_DESKTOP_W && sw <= 1400) _customW = sw;
     const sh = parseInt(localStorage.getItem(LS_H), 10);
-    if (sh >= 130 && sh <= 680) _customH = sh;
+    if (Number.isFinite(sh) && sh >= MIN_BOTTOM_H && sh <= 1400) _customH = sh;
+    const smh = parseInt(localStorage.getItem(LS_MH), 10);
+    if (Number.isFinite(smh) && smh >= MIN_BOTTOM_H && smh <= 1400) _mobileH = smh;
   } catch (_) {}
 
   function _isDesktopOrTablet() {
     return window.innerWidth >= 768;
   }
 
-  function _applyLayout() {
+  function _maxBottomH() {
+    const chrome = _isDesktopOrTablet() ? 84 : 104; // leave topbar + statusbar clear
+    return Math.max(MIN_BOTTOM_H + 40, window.innerHeight - chrome);
+  }
+
+  function _maxRightW() {
+    return Math.max(MIN_DESKTOP_W + 40, Math.round(window.innerWidth * 0.78));
+  }
+
+  function _applyLayout(skipViewportResize) {
     const sb = document.getElementById('sidebar');
     if (!sb) return;
-    const useBottom = _isDesktopOrTablet() && _mode === 'bottom';
+    const isDesk = _isDesktopOrTablet();
+    const useBottom = isDesk && _mode === 'bottom';
     sb.classList.toggle('sb-dock-bottom', useBottom);
     document.body.classList.toggle('sb-is-bottom', useBottom);
 
-    if (_isDesktopOrTablet()) {
+    if (isDesk) {
       if (useBottom) {
+        const clampedH = Math.max(MIN_BOTTOM_H, Math.min(_maxBottomH(), _customH));
         sb.style.width = '';
-        sb.style.height = _customH + 'px';
+        sb.style.height = clampedH + 'px';
       } else {
+        const clampedW = Math.max(MIN_DESKTOP_W, Math.min(_maxRightW(), _customW));
         sb.style.height = '';
-        sb.style.width = _customW + 'px';
+        sb.style.width = clampedW + 'px';
       }
     } else {
+      // Mobile bottom sheet: keep exact user-dragged height instead of snapping back!
       sb.style.width = '';
-      sb.style.height = '';
+      if (_mobileH !== null) {
+        const clampedMH = Math.max(MIN_BOTTOM_H, Math.min(_maxBottomH(), _mobileH));
+        sb.style.height = clampedMH + 'px';
+      } else {
+        sb.style.height = '';
+      }
     }
 
     // Sync statusbar & toggle button icon/tooltip
     const st = document.getElementById('statusbar');
     if (st) {
-      if (_isDesktopOrTablet() && !useBottom && sb.classList.contains('open')) {
-        st.style.right = _customW + 'px';
+      if (isDesk && !useBottom && sb.classList.contains('open')) {
+        const appliedW = Math.max(MIN_DESKTOP_W, Math.min(_maxRightW(), _customW));
+        st.style.right = appliedW + 'px';
       } else {
         st.style.right = '0px';
       }
@@ -221,7 +249,7 @@ const SidebarDock = (() => {
     const sel = document.getElementById('opt-sidebar-dock');
     if (sel) sel.value = _mode;
 
-    if (typeof resizeViewport === 'function') resizeViewport();
+    if (!skipViewportResize && typeof resizeViewport === 'function') resizeViewport();
   }
 
   function setMode(mode) {
@@ -242,23 +270,29 @@ const SidebarDock = (() => {
     handle._bound = true;
 
     let startX = 0, startY = 0, startW = 0, startH = 0;
+    let lastW = 0, lastH = 0, moved = false;
 
     const onMove = (e) => {
       if (!_dragging) return;
+      if (e.cancelable) e.preventDefault();
       const pt = e.touches ? e.touches[0] : e;
+      if (!pt) return;
+      moved = true;
       const isBottom = sb.classList.contains('sb-dock-bottom') || !_isDesktopOrTablet();
       if (isBottom) {
         const dy = startY - pt.clientY;
-        const maxH = Math.round(window.innerHeight * 0.84);
-        const nextH = Math.max(48, Math.min(maxH, startH + dy));
+        const nextH = Math.max(36, Math.min(_maxBottomH(), Math.round(startH + dy)));
+        lastH = nextH;
         sb.style.height = nextH + 'px';
-        sb.classList.toggle('sb-collapsing', nextH < 105);
+        sb.classList.toggle('sb-collapsing', nextH < COLLAPSE_H);
       } else {
         const dx = startX - pt.clientX;
-        const maxW = Math.round(window.innerWidth * 0.65);
-        const nextW = Math.max(80, Math.min(maxW, startW + dx));
+        const nextW = Math.max(70, Math.min(_maxRightW(), Math.round(startW + dx)));
+        lastW = nextW;
         sb.style.width = nextW + 'px';
-        sb.classList.toggle('sb-collapsing', nextW < 150);
+        const st = document.getElementById('statusbar');
+        if (st && sb.classList.contains('open')) st.style.right = nextW + 'px';
+        sb.classList.toggle('sb-collapsing', nextW < COLLAPSE_W);
       }
     };
 
@@ -266,54 +300,74 @@ const SidebarDock = (() => {
       if (!_dragging) return;
       _dragging = false;
       sb.classList.remove('sb-resizing');
-      const isBottom = sb.classList.contains('sb-dock-bottom') || !_isDesktopOrTablet();
-      const rect = sb.getBoundingClientRect();
+      const isDesk = _isDesktopOrTablet();
+      const isBottom = sb.classList.contains('sb-dock-bottom') || !isDesk;
 
-      if (isBottom) {
-        if (rect.height < 105) {
-          sb.classList.remove('sb-collapsing');
-          sb.style.height = '';
-          if (typeof closeSidebar === 'function') closeSidebar();
-        } else {
-          sb.classList.remove('sb-collapsing');
-          if (_isDesktopOrTablet()) {
-            _customH = Math.round(rect.height);
-            try { localStorage.setItem(LS_H, String(_customH)); } catch (_) {}
-          }
-          _applyLayout();
-        }
-      } else {
-        if (rect.width < 150) {
-          sb.classList.remove('sb-collapsing');
-          sb.style.width = '';
-          if (typeof closeSidebar === 'function') closeSidebar();
-        } else {
-          sb.classList.remove('sb-collapsing');
-          _customW = Math.max(260, Math.round(rect.width));
-          try { localStorage.setItem(LS_W, String(_customW)); } catch (_) {}
-          _applyLayout();
-        }
-      }
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onEnd);
       window.removeEventListener('touchmove', onMove);
       window.removeEventListener('touchend', onEnd);
+      window.removeEventListener('touchcancel', onEnd);
+
+      if (!moved) {
+        sb.classList.remove('sb-collapsing');
+        return;
+      }
+
+      if (isBottom) {
+        const finalH = lastH || Math.round(sb.getBoundingClientRect().height);
+        sb.classList.remove('sb-collapsing');
+        if (finalH < COLLAPSE_H) {
+          // Collapse sidebar cleanly, but keep the user's last non-collapsed height for next open
+          if (typeof closeSidebar === 'function') closeSidebar();
+          _applyLayout(true);
+        } else {
+          const clampedH = Math.max(MIN_BOTTOM_H, Math.min(_maxBottomH(), finalH));
+          if (isDesk) {
+            _customH = clampedH;
+            try { localStorage.setItem(LS_H, String(_customH)); } catch (_) {}
+          } else {
+            _mobileH = clampedH;
+            try { localStorage.setItem(LS_MH, String(_mobileH)); } catch (_) {}
+          }
+          sb.style.height = clampedH + 'px';
+          _applyLayout();
+        }
+      } else {
+        const finalW = lastW || Math.round(sb.getBoundingClientRect().width);
+        sb.classList.remove('sb-collapsing');
+        if (finalW < COLLAPSE_W) {
+          if (typeof closeSidebar === 'function') closeSidebar();
+          _applyLayout(true);
+        } else {
+          const clampedW = Math.max(MIN_DESKTOP_W, Math.min(_maxRightW(), finalW));
+          _customW = clampedW;
+          try { localStorage.setItem(LS_W, String(_customW)); } catch (_) {}
+          sb.style.width = clampedW + 'px';
+          _applyLayout();
+        }
+      }
     };
 
     const onStart = (e) => {
-      e.preventDefault();
+      if (e.cancelable) e.preventDefault();
       const pt = e.touches ? e.touches[0] : e;
+      if (!pt) return;
       const rect = sb.getBoundingClientRect();
       _dragging = true;
+      moved = false;
       startX = pt.clientX;
       startY = pt.clientY;
       startW = rect.width;
       startH = rect.height;
+      lastW = Math.round(rect.width);
+      lastH = Math.round(rect.height);
       sb.classList.add('sb-resizing');
       window.addEventListener('mousemove', onMove);
       window.addEventListener('mouseup', onEnd);
       window.addEventListener('touchmove', onMove, { passive: false });
       window.addEventListener('touchend', onEnd);
+      window.addEventListener('touchcancel', onEnd);
     };
 
     handle.addEventListener('mousedown', onStart);
@@ -322,13 +376,24 @@ const SidebarDock = (() => {
 
   function init() {
     _bindDragHandle();
-    _applyLayout();
-    window.addEventListener('resize', _applyLayout);
+    _applyLayout(true);
+    let _lastWinW = window.innerWidth;
+    window.addEventListener('resize', () => {
+      if (_dragging) return;
+      // Avoid layout jitter on mobile address-bar show/hide unless width or extreme height changed
+      const curW = window.innerWidth;
+      if (curW < 768 && curW === _lastWinW) {
+        _applyLayout(true);
+        return;
+      }
+      _lastWinW = curW;
+      _applyLayout();
+    });
     // Re-sync layout whenever sidebar opens/closes
     const sb = document.getElementById('sidebar');
     if (sb) {
       new MutationObserver(() => {
-        if (!_dragging) _applyLayout();
+        if (!_dragging) _applyLayout(true);
       }).observe(sb, { attributes: true, attributeFilter: ['class'] });
     }
   }

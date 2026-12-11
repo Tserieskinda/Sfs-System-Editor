@@ -967,92 +967,328 @@ function drawViewport(){
 // deep zoom can hit float32 precision limits in the canvas transform,
 // producing blocky terrain) — accepted for now, not fixed.
 
-// ── Post-processing helpers (mirrors SFS PostProcessingModule.Evaluate + SetAmbient) ──
+// ── Post-processing helpers (mirrors SFS PostProcessingModule.cs + WorldView.cs + PostProcessing.cs) ──
+const _SFS_DEFAULT_PP_KEY = Object.freeze({
+  height: 0,
+  shadowIntensity: 1.75,
+  starIntensity: 1,
+  hueShift: 0,
+  saturation: 0.95,
+  contrast: 1.1,
+  red: 1,
+  green: 1,
+  blue: 1,
+});
+
 function _lerpPPKey(a, b, t){
   const L = (x,y) => x + (y-x)*t;
-  return { height:L(a.height,b.height), shadowIntensity:L(a.shadowIntensity,b.shadowIntensity),
-    starIntensity:L(a.starIntensity,b.starIntensity), hueShift:L(a.hueShift,b.hueShift),
-    saturation:L(a.saturation,b.saturation), contrast:L(a.contrast,b.contrast),
-    red:L(a.red,b.red), green:L(a.green,b.green), blue:L(a.blue,b.blue) };
+  return {
+    height:          L(a.height ?? 0,           b.height ?? 0),
+    shadowIntensity: L(a.shadowIntensity ?? 1.75, b.shadowIntensity ?? 1.75),
+    starIntensity:   L(a.starIntensity ?? 1,    b.starIntensity ?? 1),
+    hueShift:        L(a.hueShift ?? 0,         b.hueShift ?? 0),
+    saturation:      L(a.saturation ?? 1,       b.saturation ?? 1),
+    contrast:        L(a.contrast ?? 1.1,       b.contrast ?? 1.1),
+    red:             L(a.red ?? 1,              b.red ?? 1),
+    green:           L(a.green ?? 1,            b.green ?? 1),
+    blue:            L(a.blue ?? 1,             b.blue ?? 1),
+  };
 }
+
 function getPostProcessKey(bodyData, altM){
-  const keys = bodyData?.POST_PROCESSING?.keys;
-  if(!keys || keys.length === 0) return null;
-  if(altM <= keys[0].height) return keys[0];
-  if(altM >= keys[keys.length-1].height) return keys[keys.length-1];
-  for(let i=0;i<keys.length-1;i++){
-    if(altM < keys[i+1].height){
-      const t = (altM - keys[i].height) / (keys[i+1].height - keys[i].height);
-      return _lerpPPKey(keys[i], keys[i+1], t);
+  const rawKeys = bodyData?.POST_PROCESSING?.keys;
+  if(!rawKeys || rawKeys.length === 0) return null;
+  // Ensure keys are ordered ascending by height without mutating source array
+  let keys = rawKeys;
+  if(rawKeys.length > 1){
+    let sorted = true;
+    for(let i = 1; i < rawKeys.length; i++){
+      if((rawKeys[i].height ?? 0) < (rawKeys[i - 1].height ?? 0)){ sorted = false; break; }
+    }
+    if(!sorted) keys = rawKeys.slice().sort((a, b) => (a.height ?? 0) - (b.height ?? 0));
+  }
+  const h0 = keys[0].height ?? 0;
+  const hLast = keys[keys.length - 1].height ?? 0;
+  if(altM <= h0) return keys[0];
+  if(altM >= hLast) return keys[keys.length - 1];
+  for(let i = 0; i < keys.length - 1; i++){
+    const hi = keys[i].height ?? 0;
+    const hj = keys[i + 1].height ?? 0;
+    if(altM <= hj){
+      const span = hj - hi;
+      const t = span > 1e-6 ? Math.max(0, Math.min(1, (altM - hi) / span)) : 0;
+      return _lerpPPKey(keys[i], keys[i + 1], t);
     }
   }
-  return keys[keys.length-1];
+  return keys[keys.length - 1];
 }
-// ── Post-processing — exact reproduction of the decompiled pixel shader ──
-// (hash fa05cde4-eae677f2-8903d1e7-1a8bef02). Constant mapping confirmed via RenderDoc +
-// disassembly: cb0[2].x=Hue(deg), cb0[2].y=Saturation, cb0[2].z=Contrast, cb0[3].xyz=Multiplier
-// (matches PostProcessing.cs SetAmbient's SetFloat(Hue/Saturation/Contrast) + SetVector(Multiplier)
-// property names exactly). Real order, from the disassembly: CONTRAST -> HUE ROTATE -> SATURATION -> TINT.
-// This previously ran as CSS `hue-rotate() saturate() contrast()` (wrong order — hue first, contrast
-// last) using three formulas that don't match the game's:
-//   - CONTRAST (steps 1-4): the shader is ASYMMETRIC — `movc r0.xyz, (0.5<original), (c-0.5)*contrast+0.5, original`
-//     means channels <=0.5 pass through completely UNCHANGED; only channels >0.5 get scaled. CSS
-//     contrast() scales the whole range symmetrically — a different function, not just a different order.
-//   - HUE ROTATION (steps 6-15): the 0.577350 constant is 1/sqrt(3) — this is Rodrigues' rotation
-//     formula rotating the RGB vector about the UNIFORM gray axis (1,1,1)/sqrt(3):
-//       result = color*cosT + axis*(axis.color)*(1-cosT) + (axis x color)*sinT
-//     CSS hue-rotate() also rotates about the gray diagonal but per the W3C spec uses a perceptually-
-//     weighted (~Rec.709) construction instead of this uniform axis — different matrix, different
-//     result at the same angle. Not an HSL/HSV shift either.
-//   - SATURATION (steps 16-18): lerp(luma, color, saturation) with luma = 0.22R+0.707G+0.071B — a
-//     DIFFERENT luma weighting than the 0.3/0.59/0.11 SetAmbient uses to build the tint Multiplier
-//     (two distinct luma constants really are used in two different places; confirmed by the raw
-//     0.220000/0.707000/0.071000 immediates in the disassembly vs. the C# SetAmbient formula).
-//   - TINT (step 19): a plain multiply by Multiplier, NO clamp. The previous code additionally
-//     divided the tint by max(mr,mg,mb,1) to prevent >1 brightness — that clamp has no basis in the
-//     shader; the game lets channels legitimately blow out past 1.0 here.
-// Hue-rotate + saturation + tint are all linear (matrix) ops, so they're composed into ONE
-// feColorMatrix. Contrast is non-linear but has exactly one breakpoint (0.5), so it's reproduced
-// with ZERO approximation error via a 3-point feComponentTransfer table: identity on [0,0.5],
-// (x-0.5)*contrast+0.5 on [0.5,1] — a piecewise-linear function is exactly what SVG's "table" type
-// interpolates between control points, and putting a point exactly at x=0.5 needs only 3 samples.
-const PP_BRIGHTNESS_BOOST = 1.0; // editor-only extra multiplier on top of the exact game math; 1.0 = no-op
 
+// ── Exact SFS WorldView.UpdatePostProcessing() planet & altitude resolver ────
+// Finds the deepest body in the SOI hierarchy containing the camera center,
+// computes camera altitude + SFS viewDistance (halfViewH / tan(30°)),
+// evaluates PostProcessingModule.Evaluate(height + viewDistance), and computes
+// maxStarIntensity = InverseLerp(1.2, 1.8, (height + viewDistance/2500) / gradH).
+function _resolveSfsPostProcessing(names, centerName, scl){
+  if(!scl || !Number.isFinite(scl) || scl <= 0 || !vp || !vp.width || !vp.height){
+    return { bodyName: centerName, key: _SFS_DEFAULT_PP_KEY, starIntensity: 1, altM: 0, viewDistM: 0 };
+  }
+  const camW = screenToWorld(vp.width * 0.5, vp.height * 0.5);
+  // Unity CameraManager.PositionCamera(): orthographicSize = tan(0.5 * 60deg) * distance
+  const halfViewH_m = (vp.height * 0.5) / Math.max(1e-30, scl * vpZ);
+  const viewDistM = halfViewH_m / 0.57735027;
+
+  let bestName = null;
+  let bestSoi  = Infinity;
+  let bestDistM = Infinity;
+
+  // 1. Deepest (smallest-SOI) body whose SOI contains the camera center
+  for(let i = 0; i < names.length; i++){
+    const n = names[i];
+    const b = bodies[n];
+    if(!b || b.isCenter || isDayNightCarrier(n)) continue;
+    const wp = bodyWorldPos[n];
+    if(!wp) continue;
+    const rad_m = (b.data?.BASE_DATA?.radius || 0) * getRadiusDifficultyMult(b.data);
+    if(rad_m <= 0) continue;
+    const dist_m = Math.hypot(camW.x - wp.x, camW.y - wp.y) / scl;
+    const soi_m  = computeSOI_m(n);
+    const gradH_m = (b.data?.ATMOSPHERE_VISUALS_DATA?.GRADIENT?.height || 0) * getAtmoDifficultyMult(b.data);
+    const effRange = soi_m > 0 ? soi_m : (rad_m + gradH_m * 1.8);
+    if(effRange > 0 && dist_m <= effRange){
+      const sortKey = soi_m > 0 ? soi_m : (effRange * 0.99);
+      if(sortKey < bestSoi || (sortKey === bestSoi && dist_m < bestDistM)){
+        bestSoi = sortKey;
+        bestName = n;
+        bestDistM = dist_m;
+      }
+    }
+  }
+
+  // 2. Fallback to system center body (Sun / central star) just like SFS space view
+  if(!bestName && centerName && bodies[centerName]){
+    bestName = centerName;
+    const wp = bodyWorldPos[centerName] || { x: 0, y: 0 };
+    bestDistM = Math.hypot(camW.x - wp.x, camW.y - wp.y) / scl;
+  }
+
+  const activeBody = bestName ? bodies[bestName] : null;
+  if(!activeBody){
+    return { bodyName: null, key: _SFS_DEFAULT_PP_KEY, starIntensity: 1, altM: 0, viewDistM };
+  }
+
+  const activeRad_m = (activeBody.data?.BASE_DATA?.radius || 0) * getRadiusDifficultyMult(activeBody.data);
+  const altM = Math.max(0, bestDistM - activeRad_m);
+
+  // WorldView.cs: Evaluate(num + viewDistance.Value), or SFS default fallback Key
+  const hasPP = !!(activeBody.data?.POST_PROCESSING?.keys?.length);
+  const key = hasPP
+    ? getPostProcessKey(activeBody.data, altM + viewDistM)
+    : _SFS_DEFAULT_PP_KEY;
+
+  // WorldView.cs: hideStarsInAtmosphere -> InverseLerp(1.2, 1.8, (height + viewDist/2500) / gradH)
+  let maxStarIntensity = 1;
+  const grad = activeBody.data?.ATMOSPHERE_VISUALS_DATA?.GRADIENT;
+  const gradH_m = (grad && grad.height ? grad.height : 0) * getAtmoDifficultyMult(activeBody.data);
+  const hasAtmoVis = gradH_m > 0 && grad?.texture && grad.texture !== 'None';
+  if(envFlags.atmo && hasAtmoVis){
+    const ratio = (altM + viewDistM / 2500) / gradH_m;
+    maxStarIntensity = Math.max(0, Math.min(1, (ratio - 1.2) / 0.6));
+  }
+  const starIntensity = Math.max(0, Math.min(1, Math.min(key.starIntensity ?? 1, maxStarIntensity)));
+
+  return { bodyName: bestName, key, starIntensity, altM, viewDistM };
+}
+
+// ── Exact GPU Shader Port of SFS/Post Processing (hash 55af3e31676ad5c6) ────
+// Direct 1:1 HLSL -> GLSL translation of the decompiled Unity fragment shader
+// in full 32-bit float (no 8-bit SVG clamping on contrast > 1 or negative contrast,
+// exact Rodrigues hue axis 0.57735002, exact 0.22/0.707/0.071 saturation luma,
+// exact 0.3/0.59/0.11 SetAmbient multiplier luma, and exact alpha compositing
+// over black space so transparent atmosphere rims never misfire the 0.5 threshold).
+const PP_BRIGHTNESS_BOOST = 1.0;
+
+const _PP_VS_SRC = `
+attribute vec2 a_pos;
+varying vec2 v_uv;
+void main() {
+  v_uv = a_pos * 0.5 + 0.5;
+  v_uv.y = 1.0 - v_uv.y;
+  gl_Position = vec4(a_pos, 0.0, 1.0);
+}`;
+
+const _PP_FS_SRC = `
+precision highp float;
+uniform sampler2D u_tex;
+uniform float u_hue;
+uniform float u_saturation;
+uniform float u_contrast;
+uniform vec3  u_multiplier;
+varying vec2 v_uv;
+
+void main() {
+  vec4 col = texture2D(u_tex, v_uv);
+  if (col.a <= 0.0001) {
+    gl_FragColor = vec4(0.0);
+    return;
+  }
+  // Evaluate on space-composited (premultiplied) RGB so transparent atmosphere edges
+  // match Unity's opaque framebuffer brightness before the 0.5 contrast breakpoint.
+  vec3 r0 = col.rgb * col.a;
+
+  // 1. Asymmetric contrast (SFS shader steps 1-4): only channels strictly > 0.5 scale
+  vec3 r1 = (r0 - vec3(0.5)) * u_contrast + vec3(0.5);
+  r0.x = (r0.x > 0.5) ? r1.x : r0.x;
+  r0.y = (r0.y > 0.5) ? r1.y : r0.y;
+  r0.z = (r0.z > 0.5) ? r1.z : r0.z;
+
+  // 2. Rodrigues hue rotation around uniform gray axis (0.57735002 = 1/sqrt(3))
+  const float A = 0.57735002;
+  vec3 kCross = vec3(
+    A * (r0.z - r0.y),
+    A * (r0.x - r0.z),
+    A * (r0.y - r0.x)
+  );
+  float rad = 0.0174532924 * u_hue;
+  float s = sin(rad);
+  float c = cos(rad);
+  float kDot = dot(vec3(A), r0) * A;
+  r0 = r0 * c + kCross * s + vec3(kDot * (1.0 - c));
+
+  // 3. Saturation with exact shader luma weights (0.22, 0.707, 0.071)
+  float luma = dot(r0, vec3(0.219999999, 0.707000017, 0.0710000023));
+  r0 = mix(vec3(luma), r0, u_saturation);
+
+  // 4. Unclamped SetAmbient Multiplier tint (exact shader step 19)
+  r0 *= u_multiplier;
+
+  // Output premultiplied RGBA matching WebGL drawing buffer for lossless 2D canvas blit
+  gl_FragColor = vec4(max(r0, vec3(0.0)), col.a);
+}`;
+
+let _ppGlCanvas = null;
+let _ppGl = null;
+let _ppGlProg = null;
+let _ppGlTex = null;
+let _ppGlBuf = null;
+let _ppGlLoc = null;
+let _ppGlFailed = false;
+
+function _initPPWebGL(){
+  if(_ppGlFailed) return false;
+  if(_ppGl && _ppGlProg) return true;
+  try {
+    const c = document.createElement('canvas');
+    const gl = c.getContext('webgl', {
+      alpha: true,
+      premultipliedAlpha: true,
+      antialias: false,
+      depth: false,
+      stencil: false,
+      preserveDrawingBuffer: false,
+      powerPreference: 'high-performance',
+    });
+    if(!gl){ _ppGlFailed = true; return false; }
+
+    c.addEventListener('webglcontextlost', e => {
+      e.preventDefault();
+      _ppGl = null;
+      _ppGlProg = null;
+      _ppGlTex = null;
+      _ppGlBuf = null;
+      _ppGlLoc = null;
+    }, false);
+
+    const compile = (type, src) => {
+      const sh = gl.createShader(type);
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      if(!gl.getShaderParameter(sh, gl.COMPILE_STATUS)){
+        console.warn('[SFS|PP] shader error:', gl.getShaderInfoLog(sh));
+        gl.deleteShader(sh);
+        return null;
+      }
+      return sh;
+    };
+    const vs = compile(gl.VERTEX_SHADER, _PP_VS_SRC);
+    const fs = compile(gl.FRAGMENT_SHADER, _PP_FS_SRC);
+    if(!vs || !fs){ _ppGlFailed = true; return false; }
+
+    const prog = gl.createProgram();
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    if(!gl.getProgramParameter(prog, gl.LINK_STATUS)){
+      console.warn('[SFS|PP] link error:', gl.getProgramInfoLog(prog));
+      _ppGlFailed = true;
+      return false;
+    }
+
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+
+    gl.useProgram(prog);
+    const aPos = gl.getAttribLocation(prog, 'a_pos');
+    gl.enableVertexAttribArray(aPos);
+    gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+
+    _ppGlCanvas = c;
+    _ppGl = gl;
+    _ppGlProg = prog;
+    _ppGlTex = tex;
+    _ppGlBuf = buf;
+    _ppGlLoc = {
+      tex: gl.getUniformLocation(prog, 'u_tex'),
+      hue: gl.getUniformLocation(prog, 'u_hue'),
+      sat: gl.getUniformLocation(prog, 'u_saturation'),
+      con: gl.getUniformLocation(prog, 'u_contrast'),
+      mul: gl.getUniformLocation(prog, 'u_multiplier'),
+    };
+    gl.uniform1i(_ppGlLoc.tex, 0);
+    return true;
+  } catch(e){
+    console.warn('[SFS|PP] WebGL init failed, using SVG fallback:', e);
+    _ppGlFailed = true;
+    return false;
+  }
+}
+
+// Fallback SVG matrix builder (only used if WebGL is completely unavailable)
 function _buildPostProcessMatrix(hueDeg, sat, r, g, b){
   const rad = hueDeg * Math.PI / 180;
   const c = Math.cos(rad), s = Math.sin(rad);
-  const a = 1 / Math.sqrt(3);
+  const a = 0.57735002;
   const k = (1 - c) / 3;
-  // Hue-rotation matrix (Rodrigues, uniform axis (1,1,1)/sqrt(3)) — v1 = H * v0
   const H = [
     [c + k,       k - s*a,     k + s*a],
     [k + s*a,     c + k,       k - s*a],
     [k - s*a,     k + s*a,     c + k]
   ];
-  // Saturation matrix (luma weights 0.22/0.707/0.071 — matches this shader's saturation step
-  // specifically, NOT the 0.3/0.59/0.11 used below for the tint) — v2 = S * v1
   const lr = 0.22, lg = 0.707, lb = 0.071;
   const S = [
     [sat + (1-sat)*lr,  (1-sat)*lg,        (1-sat)*lb      ],
     [(1-sat)*lr,        sat + (1-sat)*lg,  (1-sat)*lb      ],
     [(1-sat)*lr,        (1-sat)*lg,        sat + (1-sat)*lb]
   ];
-  // Compose hue then saturation: M = S * H
   const M = [[0,0,0],[0,0,0],[0,0,0]];
   for(let i=0;i<3;i++) for(let j=0;j<3;j++)
     M[i][j] = S[i][0]*H[0][j] + S[i][1]*H[1][j] + S[i][2]*H[2][j];
-  // Tint (Multiplier from SetAmbient: red/luma, green/luma, blue/luma, luma via 0.3/0.59/0.11), no
-  // clamp — applied last, as a left-multiply by diag(mr,mg,mb), i.e. scale each output row.
-  const lumaT = 0.3*r + 0.59*g + 0.11*b || 1;
-  const mr = (r/lumaT) * PP_BRIGHTNESS_BOOST, mg = (g/lumaT) * PP_BRIGHTNESS_BOOST, mb = (b/lumaT) * PP_BRIGHTNESS_BOOST;
+  const lumaT = 0.3*r + 0.59*g + 0.11*b;
+  const invL = lumaT > 1e-6 ? (PP_BRIGHTNESS_BOOST / lumaT) : 0;
+  const mr = r * invL, mg = g * invL, mb = b * invL;
   M[0] = M[0].map(v => v*mr);
   M[1] = M[1].map(v => v*mg);
   M[2] = M[2].map(v => v*mb);
   return M;
 }
 
-// SVG filter injected into <defs>: feComponentTransfer (exact asymmetric contrast) into
-// feColorMatrix (composed hue x saturation x tint). Re-created only when values change.
 let _ppSvgFilter = null;
 let _ppSvgFilterKey = '';
 function _ensureSvgFilter(filterId, contrast, M){
@@ -1068,8 +1304,6 @@ function _ensureSvgFilter(filterId, contrast, M){
   const filter = document.createElementNS(ns, 'filter');
   filter.setAttribute('id', filterId);
   filter.setAttribute('color-interpolation-filters','sRGB');
-
-  // Stage 1: asymmetric contrast (shader steps 1-4) — exact via a 3-point piecewise-linear table
   const top = Math.max(0, 0.5 + 0.5*contrast);
   const feCT = document.createElementNS(ns, 'feComponentTransfer');
   ['feFuncR','feFuncG','feFuncB'].forEach(tag => {
@@ -1079,8 +1313,6 @@ function _ensureSvgFilter(filterId, contrast, M){
     feCT.appendChild(f);
   });
   filter.appendChild(feCT);
-
-  // Stage 2: composed hue-rotation x saturation x tint (shader steps 6-19)
   const [[m00,m01,m02],[m10,m11,m12],[m20,m21,m22]] = M;
   const fe = document.createElementNS(ns, 'feColorMatrix');
   fe.setAttribute('type','matrix');
@@ -1090,7 +1322,6 @@ function _ensureSvgFilter(filterId, contrast, M){
     `${m20} ${m21} ${m22} 0 0  ` +
     `0 0 0 1 0`);
   filter.appendChild(fe);
-
   defs.appendChild(filter);
   svg.appendChild(defs);
   document.body.appendChild(svg);
@@ -1098,18 +1329,71 @@ function _ensureSvgFilter(filterId, contrast, M){
 }
 
 function _applyPostProcessingOverlay(ctx, w, h, key){
-  if(!key) return;
-  const hueDeg = key.hueShift || 0;
-  const sat    = key.saturation ?? 1;
-  const con    = key.contrast   ?? 1;
-  const r = key.red ?? 1, g = key.green ?? 1, b = key.blue ?? 1;
+  if(!key || !w || !h) return;
+  const hueDeg = Number.isFinite(key.hueShift)   ? key.hueShift   : 0;
+  const sat    = Number.isFinite(key.saturation) ? key.saturation : 1;
+  const con    = Number.isFinite(key.contrast)   ? key.contrast   : 1;
+  const r      = Number.isFinite(key.red)        ? key.red        : 1;
+  const g      = Number.isFinite(key.green)      ? key.green      : 1;
+  const b      = Number.isFinite(key.blue)       ? key.blue       : 1;
+
+  // PostProcessing.cs SetAmbient: luma = 0.3*r + 0.59*g + 0.11*b; Multiplier = rgb / luma
+  const lumaT = 0.3 * r + 0.59 * g + 0.11 * b;
+  const invL  = lumaT > 1e-6 ? (PP_BRIGHTNESS_BOOST / lumaT) : 0;
+  const mr = r * invL, mg = g * invL, mb = b * invL;
+
+  // Skip pass entirely when parameters are an exact no-op
+  if(
+    Math.abs(hueDeg) < 1e-4 &&
+    Math.abs(sat - 1) < 1e-4 &&
+    Math.abs(con - 1) < 1e-4 &&
+    Math.abs(mr - 1) < 1e-4 &&
+    Math.abs(mg - 1) < 1e-4 &&
+    Math.abs(mb - 1) < 1e-4
+  ){
+    return;
+  }
+
+  // Primary path: exact GPU fragment shader pass (in-place before editor overlays!)
+  if(_initPPWebGL()){
+    const gl = _ppGl;
+    if(_ppGlCanvas.width !== w || _ppGlCanvas.height !== h){
+      _ppGlCanvas.width = w;
+      _ppGlCanvas.height = h;
+      gl.viewport(0, 0, w, h);
+    }
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, _ppGlTex);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, ctx.canvas);
+
+    gl.useProgram(_ppGlProg);
+    gl.uniform1f(_ppGlLoc.hue, hueDeg);
+    gl.uniform1f(_ppGlLoc.sat, sat);
+    gl.uniform1f(_ppGlLoc.con, con);
+    gl.uniform3f(_ppGlLoc.mul, mr, mg, mb);
+
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+    // Replace world pixels in-place so editor overlays drawn afterward stay 100% ungraded
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalCompositeOperation = 'copy';
+    ctx.drawImage(_ppGlCanvas, 0, 0);
+    ctx.restore();
+    return;
+  }
+
+  // Fallback only if WebGL is unavailable
   const M = _buildPostProcessMatrix(hueDeg, sat, r, g, b);
   const FILTER_ID = '_sfs_pp_full';
   _ensureSvgFilter(FILTER_ID, con, M);
   ctx.canvas.style.filter = `url(#${FILTER_ID})`;
 }
 
-// Called when post-proc is disabled to remove the canvas filter
+// Called when post-proc is disabled to remove any fallback canvas filter
 function _clearPostProcessingFilter(){
   if(vp) vp.style.filter = '';
 }
@@ -1263,6 +1547,7 @@ function _drawViewportNow(){
     clearTimeout(drawViewport._settleTimer);
     drawViewport._settleTimer = setTimeout(() => {
       if(typeof drawViewport === 'function') drawViewport();
+      if(typeof window._bgMarkDirty === 'function') window._bgMarkDirty();
     }, 140);
   }
   // ── Adaptive detail: measure real frame-to-frame time and back off the
@@ -4102,32 +4387,24 @@ function _drawViewportNow(){
     ctx2.restore();
   }
 
-  // ── Post-processing: find the relevant body's PP key once ──
-  // Prefer system center PP keys; fall back to any body that has keys.
-  let _ppBody = null;
-  const _cname = _centerBodyName;
-  if(_cname && bodies[_cname].data?.POST_PROCESSING?.keys?.length) _ppBody = bodies[_cname];
-  if(!_ppBody){
-    const _fallback = Object.keys(bodies).find(n => bodies[n].data?.POST_PROCESSING?.keys?.length);
-    if(_fallback) _ppBody = bodies[_fallback];
+  // ── Post-processing: SFS WorldView.UpdatePostProcessing() + GPU shader pass ──
+  // Resolves the body whose SOI contains the camera center, evaluates its
+  // POST_PROCESSING curve at (cameraAltitude + viewDistance), applies the exact
+  // SFS/Post Processing pixel shader in-place BEFORE editor overlays (SOI, HUD),
+  // and drives gamelike starfield fade via starIntensity & hideStarsInAtmosphere.
+  const _ppResolved = _resolveSfsPostProcessing(names, _centerBodyName, _newSMAScale);
+  const _ppKey = _ppResolved.key;
+
+  const _prevStarInt = typeof window._sfsBgStarIntensity === 'number' ? window._sfsBgStarIntensity : 1;
+  window._sfsBgStarIntensity = _ppResolved.starIntensity;
+  if(Math.abs(_prevStarInt - _ppResolved.starIntensity) > 0.015 && typeof window._bgMarkDirty === 'function'){
+    window._bgMarkDirty();
   }
-  const _ppKey = _ppBody ? getPostProcessKey(_ppBody.data, 0) : null;
 
-  // Star intensity feeds the 'gamelike' background (js/background.js) so its
-  // starfield dims/brightens the same way the game's own background stars do
-  // (SFS fades stars out based on a body's authored PostProcessing curve —
-  // see PostProcessingModule.Key.starIntensity / WorldView.UpdatePostProcessing
-  // in the decompiled source). This is intentionally independent of the
-  // envFlags.postProc toggle below (that toggle is just the colour-grading
-  // overlay) — star visibility is its own concern and should track the real
-  // per-body curve regardless of whether colour tinting is enabled. Defaults
-  // to 1 (fully visible) when there's no relevant body/curve data.
-  window._sfsBgStarIntensity = (_ppKey && typeof _ppKey.starIntensity === 'number') ? _ppKey.starIntensity : 1;
-
-  // ── Post-processing colour-tint overlay — applied after world render, before
-  //    editor overlays (SOI circles, physAtmo disk, labels must not be graded) ──
-  if(envFlags.postProc){
-    if(_ppKey) _applyPostProcessingOverlay(ctx2, vp.width, vp.height, _ppKey);
+  // Apply exact GPU post-processing pass in-place BEFORE editor overlays
+  // (SOI circles, distance rings, image overlays stay 100% crisp and ungraded)
+  if(envFlags.postProc && _ppKey){
+    _applyPostProcessingOverlay(ctx2, vp.width, vp.height, _ppKey);
   }
 
   // ── SOI pass — drawn on top of everything else ──

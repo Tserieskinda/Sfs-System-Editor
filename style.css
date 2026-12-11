@@ -2755,17 +2755,20 @@ body.pseudo-fullscreen {
 }
 
 .fs-card-preview {
-  background: #090912;
-  min-height: 60px;
+  background: #070a12;
+  min-height: 150px;
   height: auto;
   display: flex; align-items: center; justify-content: center;
   padding: 16px;
   overflow: hidden;
+  contain: layout style paint;
 }
 .fs-card-preview img {
   width: 100%;
   height: auto;
   display: block;
+  backface-visibility: hidden;
+  transform: translateZ(0);
 }
 .fs-planet-row {
   display: flex; align-items: center; justify-content: center;
@@ -4005,6 +4008,7 @@ svg.icon {
   display: flex;
   align-items: center;
   justify-content: center;
+  touch-action: none;
 }
 #sb-resize-handle span {
   width: 3px;
@@ -4085,10 +4089,11 @@ svg.icon {
 /* Mobile bottom-sheet drag handle */
 @media (max-width: 767px) {
   #sidebar #sb-resize-handle {
-    left: 0; right: 0; top: -4px; bottom: auto;
-    width: 100%; height: 14px; cursor: ns-resize;
+    left: 0; right: 0; top: -10px; bottom: auto;
+    width: 100%; height: 22px; cursor: ns-resize;
+    touch-action: none;
   }
-  #sidebar #sb-resize-handle span { width: 48px; height: 3px; }
+  #sidebar #sb-resize-handle span { width: 52px; height: 4px; border-radius: 3px; }
   .sb-head { padding: 14px 12px 8px; }
 }
 
@@ -4849,14 +4854,22 @@ html[data-ui-theme="deepspace"] #s-start-main-nav .menu-btn.primary .arr {
   color: var(--sky2);
 }
 html[data-ui-theme="deepspace"] .mpanel,
-html[data-ui-theme="deepspace"] .open-card,
-html[data-ui-theme="deepspace"] .fs-card,
-html[data-ui-theme="deepspace"] .tex-card {
+html[data-ui-theme="deepspace"] .open-card {
   border-radius: 14px !important;
   background: rgba(10, 15, 27, 0.92);
   border: 1px solid var(--ac24);
   box-shadow: inset 0 1px 0 rgba(255,255,255,.06), 0 18px 48px rgba(0,0,0,.52);
   backdrop-filter: blur(16px);
+  clip-path: none !important;
+}
+/* Omit heavy backdrop-filter on scrolling gallery cards so mobile GPUs never evict preview bitmaps */
+html[data-ui-theme="deepspace"] .fs-card,
+html[data-ui-theme="deepspace"] .tex-card {
+  border-radius: 14px !important;
+  background: rgba(10, 15, 27, 0.95);
+  border: 1px solid var(--ac24);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.06), 0 12px 32px rgba(0,0,0,.46);
+  backdrop-filter: none;
   clip-path: none !important;
 }
 html[data-ui-theme="deepspace"] .mpanel h2,

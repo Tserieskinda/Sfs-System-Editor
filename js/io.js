@@ -1001,6 +1001,8 @@ async function loadZipFile(file){
     // Show/hide the SYSTEM tab in the preset modal based on whether bodies loaded
     prsRefreshSystemTab();
 
+    if(typeof clearSavedEditorCamera === 'function') clearSavedEditorCamera();
+    if(typeof vpOffX !== 'undefined'){ vpOffX = 0; vpOffY = 0; vpZ = 1; }
     setTimeout(() => { hideLoading(); hideLoadingBars(); setLoadingTitle('LOADING SYSTEM'); if(legacyFiles.length > 0){ _legacyPending = { kind: 'zip-system', items: legacyFiles, ctx: { zipFileName: file.name } }; showLegacyFormatNotice(legacyFiles.map(f => f.fileName), 'zip'); } goNew(); setTimeout(() => { console.log('[SFS|LOAD] delayed redraw, textureCache:', Object.keys(textureCache)); drawViewport(); }, 500); }, 350);
 
   } catch(err){

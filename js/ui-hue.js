@@ -83,6 +83,11 @@
     r.style.setProperty('--hp2', `rgba(${h2R},${h2G},${h2B},.98)`);
     r.style.setProperty('--hp3', `rgba(${h2R},${h2G},${h2B},.95)`);
 
+    // Refresh cached background accent color (avoids per-frame getComputedStyle)
+    if (typeof window._bgRefreshAccent === 'function') {
+      try { window._bgRefreshAccent(`${R},${G},${B}`); } catch (_) {}
+    }
+
     // Repaint viewport overlays (selection ring, labels, rings) in the new hue
     if (typeof drawViewport === 'function') {
       try { drawViewport(); } catch (_) {}
