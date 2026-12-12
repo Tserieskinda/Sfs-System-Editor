@@ -180,10 +180,10 @@ async function autosaveWrite(opts = {}) {
         vpZ:    typeof vpZ    !== 'undefined' ? vpZ    : 1,
         diff:   typeof viewDiffKey !== 'undefined' ? viewDiffKey : 'Normal',
       },
-      bodies:     typeof sfsClone === 'function' ? sfsClone(bodies) : JSON.parse(JSON.stringify(bodies)),
-      settings:   typeof sfsClone === 'function'
-                    ? sfsClone(typeof systemSettings !== 'undefined' ? systemSettings : {})
-                    : JSON.parse(JSON.stringify(typeof systemSettings !== 'undefined' ? systemSettings : {})),
+      bodies:     JSON.parse(JSON.stringify(bodies)),
+      settings:   JSON.parse(JSON.stringify(
+                    typeof systemSettings !== 'undefined' ? systemSettings : {}
+                  )),
     });
 
     for (const t of textures) {
@@ -384,7 +384,7 @@ async function autosaveRestore() {
 
     // 5. Bodies + settings + editor view metadata
     setMsg('Restoring system…');
-    bodies = typeof sfsClone === 'function' ? sfsClone(rec.bodies) : JSON.parse(JSON.stringify(rec.bodies));
+    bodies = JSON.parse(JSON.stringify(rec.bodies));
     if (rec.settings && typeof systemSettings !== 'undefined') {
       Object.assign(systemSettings, rec.settings);
     }

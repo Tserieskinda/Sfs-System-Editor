@@ -2476,81 +2476,21 @@
 
             document.getElementById('featUndo').addEventListener('click', () => { if (!state.features.length) return; state.features.pop(); renderFeatureList(); rebuildGuides(); recomputeAll(); });
             document.getElementById('featClear').addEventListener('click', () => { if (!state.features.length) return; state.features = []; renderFeatureList(); rebuildGuides(); recomputeAll(); });
-            function _toolToast(msg, isOk) {
-                let el = document.getElementById('tool-toast');
-                if (!el) {
-                    el = document.createElement('div');
-                    el.id = 'tool-toast';
-                    el.style.cssText = 'position:fixed;bottom:20px;left:50%;transform:translateX(-50%);z-index:99999;background:rgba(12,16,28,.96);font-family:monospace;font-size:12px;padding:8px 16px;border-radius:6px;box-shadow:0 6px 20px rgba(0,0,0,.6);pointer-events:none;transition:opacity .2s';
-                    document.body.appendChild(el);
-                }
-                el.style.border = isOk ? '1px solid rgba(48,224,144,.6)' : '1px solid rgba(255,140,80,.6)';
-                el.style.color = isOk ? '#70f0b4' : '#ffb080';
-                el.textContent = msg;
-                el.style.opacity = '1';
-                clearTimeout(el._t);
-                el._t = setTimeout(() => { el.style.opacity = '0'; }, 3000);
-            }
-            function _openFeatJsonModal(mode, initialVal, onApply) {
-                let ov = document.getElementById('feat-json-modal');
-                if (!ov) {
-                    ov = document.createElement('div');
-                    ov.id = 'feat-json-modal';
-                    ov.style.cssText = 'position:fixed;inset:0;z-index:99998;background:rgba(6,8,16,.84);backdrop-filter:blur(4px);display:none;align-items:center;justify-content:center;padding:16px';
-                    ov.innerHTML = `<div style="background:#0d1322;border:1px solid rgba(100,170,255,.35);border-radius:8px;padding:16px;width:min(460px,92vw);color:#e6eefc;font-family:monospace">
-                        <div id="fjm-title" style="font-size:13px;font-weight:700;margin-bottom:8px;letter-spacing:.05em"></div>
-                        <textarea id="fjm-text" rows="6" style="width:100%;box-sizing:border-box;background:#070a14;border:1px solid rgba(100,170,255,.3);border-radius:4px;color:#dbe7ff;font-family:monospace;font-size:11px;padding:8px;resize:vertical;outline:none"></textarea>
-                        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px">
-                            <button id="fjm-cancel" style="padding:6px 14px;background:transparent;border:1px solid rgba(255,255,255,.22);color:#cdd8ee;border-radius:4px;cursor:pointer;font-family:monospace;font-size:11px">CANCEL</button>
-                            <button id="fjm-ok" style="padding:6px 14px;background:rgba(80,170,255,.16);border:1px solid rgba(100,170,255,.55);color:#bfe0ff;border-radius:4px;cursor:pointer;font-family:monospace;font-size:11px">APPLY</button>
-                        </div>
-                    </div>`;
-                    document.body.appendChild(ov);
-                    ov.addEventListener('click', ev => { if (ev.target === ov) ov.style.display = 'none'; });
-                }
-                const titleEl = ov.querySelector('#fjm-title');
-                const ta = ov.querySelector('#fjm-text');
-                const cancelBtn = ov.querySelector('#fjm-cancel');
-                const okBtn = ov.querySelector('#fjm-ok');
-                const isCopy = mode === 'copy';
-                titleEl.textContent = isCopy ? 'COPY FEATURES JSON' : 'PASTE FEATURES JSON';
-                ta.value = initialVal || '';
-                ta.readOnly = isCopy;
-                okBtn.textContent = isCopy ? 'DONE' : 'APPLY';
-                cancelBtn.style.display = isCopy ? 'none' : '';
-                cancelBtn.onclick = () => { ov.style.display = 'none'; };
-                okBtn.onclick = () => {
-                    if (isCopy) { ov.style.display = 'none'; return; }
-                    if (onApply(ta.value)) ov.style.display = 'none';
-                };
-                ov.style.display = 'flex';
-                setTimeout(() => { ta.focus(); if (isCopy) ta.select(); }, 20);
-            }
             document.getElementById('featCopy').addEventListener('click', () => {
                 const txt = JSON.stringify(state.features);
-                if (navigator.clipboard && navigator.clipboard.writeText) {
-                    navigator.clipboard.writeText(txt)
-                        .then(() => _toolToast('Features JSON copied to clipboard.', true))
-                        .catch(() => _openFeatJsonModal('copy', txt));
-                } else {
-                    _openFeatJsonModal('copy', txt);
-                }
+                if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).catch(() => window.prompt('Copy features JSON:', txt));
+                else window.prompt('Copy features JSON:', txt);
             });
             document.getElementById('featPaste').addEventListener('click', () => {
-                _openFeatJsonModal('paste', '', (txt) => {
-                    if (!txt || !txt.trim()) return true;
-                    try {
-                        const arr = JSON.parse(txt);
-                        const ok = Array.isArray(arr) ? arr.filter(f => FEAT_NAMES[f.type] && Array.isArray(f.pts) && isFinite(f.width) && isFinite(f.height)) : [];
-                        ok.forEach(f => { if (f.rough === undefined) f.rough = 0.5; if (!f.seed) f.seed = 1; });
-                        state.features = ok;
-                        renderFeatureList(); rebuildGuides(); recomputeAll();
-                        return true;
-                    } catch (err) {
-                        _toolToast('That is not valid features JSON.', false);
-                        return false;
-                    }
-                });
+                const txt = window.prompt('Paste features JSON:');
+                if (!txt) return;
+                try {
+                    const arr = JSON.parse(txt);
+                    const ok = Array.isArray(arr) ? arr.filter(f => FEAT_NAMES[f.type] && Array.isArray(f.pts) && isFinite(f.width) && isFinite(f.height)) : [];
+                    ok.forEach(f => { if (f.rough === undefined) f.rough = 0.5; if (!f.seed) f.seed = 1; });
+                    state.features = ok;
+                    renderFeatureList(); rebuildGuides(); recomputeAll();
+                } catch (err) { window.alert('That is not valid features JSON.'); }
             });
             renderFeatureList();
             rebuildGuides();

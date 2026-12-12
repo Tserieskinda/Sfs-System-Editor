@@ -891,14 +891,9 @@ const TC = (() => {
   }
 
   // ── Export texture ─────────────────────────────────────────────────
-  async function _exportTexture(){
+  function _exportTexture(){
     // Ask for a name
-    const raw = await appPrompt({
-      title: 'EXPORT TEXTURE',
-      message: 'Texture name:',
-      defaultValue: 'AtmoTex_' + Date.now(),
-      confirmText: 'EXPORT',
-    });
+    const raw = prompt('Texture name:', 'AtmoTex_' + Date.now());
     if(raw === null) return; // cancelled
     const safeName = raw.trim().replace(/[^a-zA-Z0-9_\-]/g,'_') || ('AtmoTex_' + Date.now());
     _composeGradients();

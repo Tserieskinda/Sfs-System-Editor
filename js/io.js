@@ -9,45 +9,16 @@
 // invisible in any text editor, but JSON.parse's whitespace rule is strict
 // ASCII-only (space/tab/CR/LF), so those files fail to parse with an opaque
 // "Expecting property name" error at the very first indented line.
-const _SFS_NAN_TOKEN = '__SFS_NAN__';
-
-function sfsClone(val){
-  if(val === null || typeof val !== 'object') return val;
-  if(Array.isArray(val)) return val.map(sfsClone);
-  const out = {};
-  for(const k in val){
-    if(Object.prototype.hasOwnProperty.call(val, k)) out[k] = sfsClone(val[k]);
-  }
-  return out;
-}
-
-function sfsSnapshotStringify(val){
-  return JSON.stringify(val, (k, v) => (typeof v === 'number' && Number.isNaN(v)) ? _SFS_NAN_TOKEN : v);
-}
-
-function sfsSnapshotParse(str){
-  return JSON.parse(str, (k, v) => v === _SFS_NAN_TOKEN ? NaN : v);
-}
-
-function sfsExportStringify(val){
-  return JSON.stringify(
-    val,
-    (k, v) => (typeof v === 'number' && Number.isNaN(v)) ? _SFS_NAN_TOKEN : v,
-    2
-  ).replace(/"__SFS_NAN__"/g, 'NaN');
-}
-
 function _sfsLenientJsonFix(raw){
   return raw
     .replace(/\uFEFF/g, '')                  // BOM
     .replace(/[\u200B-\u200D]/g, '')         // zero-width space / ZWNJ / ZWJ
     .replace(/\p{Zs}/gu, ' ')                // any Unicode space separator (NBSP, thin space, em space, ideographic space, etc.) → regular space
     .replace(/,\s*([}\]])/g, '$1')           // trailing commas
-    .replace(/(\d)\.(?=[,\s}\]])/g, '$1.0')   // bare decimals: 0. → 0.0
+    .replace(/(\d)\.(?=[,\s}\]])/g, '$10')   // bare decimals: 0. → 0.0
     .replace(/:\s*Infinity\b/g,  ': 1e38')   // Unity JsonUtility Infinity
     .replace(/:\s*-Infinity\b/g, ': -1e38')  // Unity JsonUtility -Infinity
-    .replace(/("gravity"\s*:\s*)NaN\b/g, '$1"' + _SFS_NAN_TOKEN + '"') // Preserve BASE_DATA.gravity = NaN
-    .replace(/:\s*NaN\b/g,       ': 0');     // Other Unity JsonUtility NaN
+    .replace(/:\s*NaN\b/g,       ': 0');     // Unity JsonUtility NaN
 }
 
 // Detects the pre-1.5 "●"-delimited legacy planet format (see the game's own
@@ -92,7 +63,7 @@ function showLegacyFormatNotice(fileNames, context){
   if(!fileNames.length) return;
   const dlg = document.getElementById('legacy-notice-modal');
   if(!dlg){
-    if(typeof showEditorToast === 'function') showEditorToast('Legacy (pre-1.5) planet file(s) detected — convert before use:\n' + fileNames.join('\n'), 'warn');
+    alert('Legacy (pre-1.5) planet file(s) detected — these need to be converted before they can be used:\n' + fileNames.join('\n'));
     return;
   }
   const listEl = document.getElementById('legacy-notice-list');
@@ -325,9 +296,6 @@ function _lcConvertBatch(items){
     } catch(e){
       console.error('[SFS|LEGACY] failed to convert', item.fileName, e);
       failed.push(item.fileName);
-      if(typeof TxtErrorLog !== 'undefined'){
-        TxtErrorLog.add({ fileName: item.fileName, source: 'Legacy Convert', raw: item.raw || '', reason: 'Legacy conversion failed: ' + (e.message || e), summary: 'Legacy parse error' });
-      }
     }
   });
   // Rewrite parent references among the converted batch itself
@@ -567,7 +535,7 @@ function runLegacyConversion(){
     else outcome = { added: [], failed: pending.items.map(i => i.fileName) };
   } catch(e){
     console.error('[SFS|LEGACY] conversion failed:', e);
-    if(typeof showEditorToast === 'function') showEditorToast('Conversion failed: ' + e.message, 'warn');
+    alert('Conversion failed: ' + e.message);
     _legacyPending = null;
     closeLegacyFormatNotice();
     return;
@@ -579,7 +547,7 @@ function runLegacyConversion(){
   const addedN = outcome.added.length;
   const failedN = outcome.failed.length;
   if(addedN) console.log(`[SFS|LEGACY] converted and added ${addedN} file(s):`, outcome.added);
-  if(failedN && typeof showEditorToast === 'function') showEditorToast(`${failedN} file${failedN!==1?'s':''} could not be converted:\n` + outcome.failed.join('\n'), 'warn');
+  if(failedN) alert(`${failedN} file${failedN!==1?'s':''} could not be converted:\n` + outcome.failed.join('\n'));
 }
 
 // ════════════════════════════════ ZIP READER ════════════════════════════════
@@ -788,42 +756,15 @@ async function decompressEntries(raw, onProgress){
   return out;
 }
 
-let _replaceSessionResolver = null;
-function resolveReplaceSessionModal(accepted){
-  const modal = document.getElementById('modal-confirm-load');
-  if(modal) modal.classList.remove('open');
-  const res = _replaceSessionResolver;
-  _replaceSessionResolver = null;
-  if(res) res(!!accepted);
-}
-function confirmReplaceActiveSession(fileName){
-  const modal = document.getElementById('modal-confirm-load');
-  if(!modal) return Promise.resolve(true);
-  const msgEl = document.getElementById('confirm-load-msg');
-  if(msgEl){
-    const safe = String(fileName || 'this system').replace(/</g, '&lt;');
-    msgEl.innerHTML = `A session is already loaded.<br>Clear the current system and load <strong style="color:var(--sky2)">${safe}</strong>?`;
-  }
-  if(_replaceSessionResolver){
-    _replaceSessionResolver(false);
-    _replaceSessionResolver = null;
-  }
-  modal.classList.add('open');
-  return new Promise(resolve => { _replaceSessionResolver = resolve; });
-}
-
 function handleZipDrop(e){
   e.preventDefault();
   document.getElementById('zip-drop-zone').classList.remove('drag-over');
   const file = Array.from(e.dataTransfer.files).find(f => f.name.endsWith('.zip'));
-  if(!file){
-    if(typeof showEditorToast === 'function') showEditorToast('Please drop a .zip file.', 'warn');
-    return;
-  }
+  if(!file){ alert('Please drop a .zip file.'); return; }
   loadZipFile(file);
 }
 
-async function loadZipFile(file, opts){
+async function loadZipFile(file){
   if(!file) return;
   // Reset the file input immediately so the same file can be picked again on mobile
   const _fiZip = document.getElementById('fi-zip');
@@ -834,11 +775,10 @@ async function loadZipFile(file, opts){
     const buffer = await file.arrayBuffer();
     setLoadingMsg('Parsing entries…');
 
-    // Warn before clearing an active session (iframe-safe in-app modal)
-    if(!(opts && opts.skipConfirm) && Object.keys(bodies).length > 0){
+    // Warn before clearing an active session
+    if(Object.keys(bodies).length > 0){
       hideLoading(); hideLoadingBars();
-      const confirmed = await confirmReplaceActiveSession(file.name);
-      if(!confirmed){
+      if(!confirm('Clear current system and load "' + file.name + '"?')){
         return; // user cancelled
       }
       showLoading(); setLoadingMsg('Parsing entries…');
@@ -852,15 +792,6 @@ async function loadZipFile(file, opts){
     const entries = await decompressEntries(rawEntries, pct => setBar1(pct));
 
     const dec = bytes => new TextDecoder().decode(bytes);
-
-    // Close sidebar / clear selection before wiping previous session bodies
-    if(typeof exitGroupSelect === 'function' && typeof groupSelectMode !== 'undefined' && groupSelectMode){
-      exitGroupSelect();
-    }
-    if(typeof closeSidebar === 'function' && typeof selectedBody !== 'undefined' && selectedBody){
-      closeSidebar();
-    }
-    if(typeof selectedBody !== 'undefined') selectedBody = null;
 
     // Reset state — but preserve any asset-zip textures (vanilla/custom) that were
     // loaded before this system zip.  We snapshot them, wipe per-body state, then
@@ -907,7 +838,6 @@ async function loadZipFile(file, opts){
     // after each decode — cascading reflows that exhaust memory on low-end devices.
     _bulkBegin();
 
-    if(typeof TxtErrorLog !== 'undefined') TxtErrorLog.clearSource('System ZIP');
     let planetCount = 0;
     const legacyFiles = []; // pre-1.5 format files found — skipped, reported at the end
     const entryKeys = Object.keys(entries);
@@ -931,25 +861,17 @@ async function loadZipFile(file, opts){
       setLoadingMsg(`Loading ${filename}…`);
 
       if(folder === 'Planet Data' && filename.endsWith('.txt')){
-        let raw = '';
         try{
-          raw = dec(data);
+          const raw = dec(data);
           const name = filename.replace('.txt','');
-          if(name === 'Import_Settings'){ systemSettings.importSettings = sfsSnapshotParse(_sfsLenientJsonFix(raw)); continue; }
-          if(name === 'Space_Center_Data'){ systemSettings.spaceCenterData = sfsSnapshotParse(_sfsLenientJsonFix(raw)); continue; }
+          if(name === 'Import_Settings'){ systemSettings.importSettings = JSON.parse(_sfsLenientJsonFix(raw)); continue; }
+          if(name === 'Space_Center_Data'){ systemSettings.spaceCenterData = JSON.parse(_sfsLenientJsonFix(raw)); continue; }
           if(name === 'Version') continue;
           if(_isLegacyPlanetText(raw)){ legacyFiles.push({ fileName: filename, raw }); continue; }
           // Lenient parse: normalise invisible whitespace, strip trailing commas,
           // fix bare decimals, Unity Infinity/NaN
           const _fixedRaw = _sfsLenientJsonFix(raw);
-          const bodyData = normalizeDiffScaleKeys(sfsSnapshotParse(_fixedRaw));
-          if(typeof TxtErrorLog !== 'undefined'){
-            const valRes = TxtErrorLog.validatePlanetData(bodyData, raw);
-            if(!valRes.ok){
-              TxtErrorLog.add({ fileName: filename, source: 'System ZIP', raw, reason: valRes.reason, summary: valRes.summary, issues: valRes.issues });
-              continue;
-            }
-          }
+          const bodyData = normalizeDiffScaleKeys(JSON.parse(_fixedRaw));
           // isCenter determined later — first pass just stores data
           const lacksOrbit = !bodyData.ORBIT_DATA;
           const r   = bodyData.BASE_DATA?.radius || 0;
@@ -966,12 +888,7 @@ async function loadZipFile(file, opts){
           const _meta = inferPresetMeta(name, bodyData);
           bodies[name] = { data: bodyData, preset: _meta.id, isCenter: false, _lacksOrbit: lacksOrbit, color: _meta.color, glow: _meta.glow, icon: _meta.icon };
           planetCount++;
-        } catch(e){
-          console.warn('Failed to parse planet', filename, e);
-          if(typeof TxtErrorLog !== 'undefined'){
-            TxtErrorLog.add({ fileName: filename, source: 'System ZIP', raw, error: e });
-          }
-        }
+        } catch(e){ console.warn('Failed to parse planet', filename, e); }
 
       } else if(folder === 'Heightmap Data' && filename.endsWith('.txt')){
         const content = dec(data);
@@ -1011,13 +928,9 @@ async function loadZipFile(file, opts){
         if(_texBatchCount % 4 === 0) await _yield();
 
       } else if(filename === 'Import_Settings.txt'){
-        const rawSet = dec(data);
-        try{ systemSettings.importSettings = JSON.parse(_sfsLenientJsonFix(rawSet)); }
-        catch(e){ if(typeof TxtErrorLog !== 'undefined') TxtErrorLog.add({ fileName: filename, source: 'System ZIP', raw: rawSet, error: e }); }
+        try{ systemSettings.importSettings = JSON.parse(_sfsLenientJsonFix(dec(data))); } catch(e){}
       } else if(filename === 'Space_Center_Data.txt'){
-        const rawSc = dec(data);
-        try{ systemSettings.spaceCenterData = JSON.parse(_sfsLenientJsonFix(rawSc)); }
-        catch(e){ if(typeof TxtErrorLog !== 'undefined') TxtErrorLog.add({ fileName: filename, source: 'System ZIP', raw: rawSc, error: e }); }
+        try{ systemSettings.spaceCenterData = JSON.parse(_sfsLenientJsonFix(dec(data))); } catch(e){}
       }
     }
 
@@ -1042,12 +955,7 @@ async function loadZipFile(file, opts){
         _legacyPending = { kind: 'zip-system', items: legacyFiles, ctx: { zipFileName: file.name } };
         showLegacyFormatNotice(legacyFiles.map(f => f.fileName), 'zip');
       }
-      else {
-        const msg = (typeof TxtErrorLog !== 'undefined' && TxtErrorLog.getCount() > 0)
-          ? 'No valid planet files loaded — check Error Log.'
-          : 'No planet files found in zip. Make sure it contains a Planet Data/ folder.';
-        if(typeof showEditorToast === 'function') showEditorToast(msg, 'warn');
-      }
+      else { alert('No planet files found in zip. Make sure it contains a Planet Data/ folder.'); }
       return;
     }
 
@@ -1100,7 +1008,7 @@ async function loadZipFile(file, opts){
   } catch(err){
     hideLoading(); hideLoadingBars(); setLoadingTitle('LOADING SYSTEM');
     console.error('Load error:', err);
-    if(typeof showEditorToast === 'function') showEditorToast('Failed to load zip: ' + err.message, 'warn');
+    alert('Failed to load zip: ' + err.message);
   }
 }
 
@@ -1170,7 +1078,7 @@ async function importFeatured(url, displayName){
   } catch(err){
     hideLoading(); hideLoadingBars();
     console.error('Featured import error:', err);
-    if(typeof showEditorToast === 'function') showEditorToast('Failed to import "' + displayName + '": ' + err.message, 'warn');
+    alert('Failed to import "' + displayName + '":\n' + err.message);
   }
 }
 
@@ -1180,11 +1088,10 @@ async function importFeatured(url, displayName){
 async function loadZipFromUrl(cdnUrl, displayName){
   showLoading(); setLoadingMsg('Downloading ' + displayName + '…');
   try {
-    // Warn before clearing an active session (iframe-safe in-app modal)
+    // Warn before clearing an active session
     if(Object.keys(bodies).length > 0){
       hideLoading(); hideLoadingBars();
-      const confirmed = await confirmReplaceActiveSession(displayName);
-      if(!confirmed){
+      if(!confirm('Clear current system and load "' + displayName + '"?')){
         return;
       }
       showLoading(); setLoadingMsg('Downloading ' + displayName + '…');
@@ -1223,12 +1130,12 @@ async function loadZipFromUrl(cdnUrl, displayName){
     // Feed through the same pipeline as a manually-uploaded zip
     const fakeFile = new File([buffer], displayName, { type: 'application/zip' });
     hideLoading(); hideLoadingBars();
-    await loadZipFile(fakeFile, { skipConfirm: true });
+    await loadZipFile(fakeFile);
 
   } catch(err){
     hideLoading(); hideLoadingBars(); setLoadingTitle('LOADING SYSTEM');
     console.error('Featured system load error:', err);
-    if(typeof showEditorToast === 'function') showEditorToast('Failed to download "' + displayName + '": ' + err.message, 'warn');
+    alert('Failed to download "' + displayName + '":\n' + err.message);
   }
 }
 
@@ -1922,23 +1829,12 @@ function _presetCategory(pathLower){
 }
 
 // Parse a preset .txt file leniently (same approach as the zip importer)
-function _parsePresetTxt(raw, filename, source){
+function _parsePresetTxt(raw, filename){
   try{
     let fixed = _sfsLenientJsonFix(raw);
-    const parsed = normalizeDiffScaleKeys(sfsSnapshotParse(fixed));
-    if(typeof TxtErrorLog !== 'undefined'){
-      const valRes = TxtErrorLog.validatePlanetData(parsed, raw);
-      if(!valRes.ok){
-        TxtErrorLog.add({ fileName: filename || 'preset.txt', source: source || 'Assets ZIP', raw, reason: valRes.reason, summary: valRes.summary, issues: valRes.issues });
-        return null;
-      }
-    }
-    return parsed;
+    return normalizeDiffScaleKeys(JSON.parse(fixed));
   } catch(e){
     console.warn('[SFS|IO] Preset parse error' + (filename ? ` in "${filename}"` : '') + ':', e.message);
-    if(typeof TxtErrorLog !== 'undefined'){
-      TxtErrorLog.add({ fileName: filename || 'preset.txt', source: source || 'Assets ZIP', raw, error: e });
-    }
     return null;
   }
 }
@@ -2049,7 +1945,7 @@ async function _loadSFSAssetBufferImpl(buffer, zipName, onDecompProgress, onTexP
         legacyFiles.push({ fileName: filename, raw: dec, pathLower, namedCategory, zipName });
         continue;
       }
-      const parsed = _parsePresetTxt(dec, filename, zipName || 'Assets ZIP');
+      const parsed = _parsePresetTxt(dec);
       if(parsed){
         const pname = filename.replace(/\.txt$/i, '').trim();
         if(namedCategory){
@@ -2207,7 +2103,7 @@ let _importOpt = 'a'; // 'a' = barycentre, 'b' = new orbits existing centre, 'c'
 function openImportSystemModal(){
   // Must have an active session to import into
   if(Object.keys(bodies).length === 0){
-    if(typeof showEditorToast === 'function') showEditorToast('Load or create a system first before importing into it.', 'warn');
+    alert('Load or create a system first before importing into it.');
     return;
   }
   // Populate parent-body dropdown for option C
@@ -2280,9 +2176,8 @@ async function importSystemZip(file){
       setLoadingMsg(`Loading ${filename}…`);
 
       if(folder === 'Planet Data' && filename.endsWith('.txt')){
-        let raw = '';
         try{
-          raw = dec(data);
+          const raw = dec(data);
           const name = filename.replace('.txt','');
           if(['Import_Settings','Space_Center_Data','Version'].includes(name)) continue;
           if(_isLegacyPlanetText(raw)){
@@ -2291,25 +2186,13 @@ async function importSystemZip(file){
             continue;
           }
           const fixedRaw = _sfsLenientJsonFix(raw);
-          const bodyData = normalizeDiffScaleKeys(sfsSnapshotParse(fixedRaw));
-          if(typeof TxtErrorLog !== 'undefined'){
-            const valRes = TxtErrorLog.validatePlanetData(bodyData, raw);
-            if(!valRes.ok){
-              TxtErrorLog.add({ fileName: filename, source: 'Import ZIP', raw, reason: valRes.reason, summary: valRes.summary, issues: valRes.issues });
-              continue;
-            }
-          }
+          const bodyData = normalizeDiffScaleKeys(JSON.parse(fixedRaw));
           const lacksOrbit = !bodyData.ORBIT_DATA;
           const _meta = inferPresetMeta(name, bodyData);
           inBodies[name] = { data: bodyData, preset: _meta.id, isCenter: false,
                              _lacksOrbit: lacksOrbit, color: _meta.color, glow: _meta.glow, icon: _meta.icon };
           planetCount++;
-        } catch(e){
-          console.warn('[IMPORT] failed to parse', filename, e);
-          if(typeof TxtErrorLog !== 'undefined'){
-            TxtErrorLog.add({ fileName: filename, source: 'Import ZIP', raw, error: e });
-          }
-        }
+        } catch(e){ console.warn('[IMPORT] failed to parse', filename, e); }
 
       } else if(folder === 'Texture Data'){
         const ext = filename.split('.').pop().toLowerCase();
@@ -2362,7 +2245,7 @@ async function importSystemZip(file){
         };
         showLegacyFormatNotice(legacyFiles.map(f => f.fileName), 'zip');
       } else {
-        if(typeof showEditorToast === 'function') showEditorToast('No planet files found in the import zip.', 'warn');
+        alert('No planet files found in the import zip.');
       }
       return;
     }
@@ -2532,7 +2415,7 @@ async function importSystemZip(file){
   } catch(err){
     hideLoading(); hideLoadingBars(); setLoadingTitle('LOADING SYSTEM');
     console.error('[SFS|IMPORT] error:', err);
-    if(typeof showEditorToast === 'function') showEditorToast('Failed to import zip: ' + err.message, 'warn');
+    alert('Failed to import zip: ' + err.message);
   }
 }
 

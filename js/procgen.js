@@ -1140,7 +1140,7 @@ function pgImportReplace() {
 function pgImportOrbit() {
   const parentName = document.getElementById('pg-orbit-parent-sel').value;
   if (!parentName || !bodies[parentName]) {
-    showEditorToast('Select a valid parent body first.', 'warn'); return;
+    alert('Select a valid parent body first.'); return;
   }
   pgImportCancel();
   if (typeof pushUndo === 'function') pushUndo();

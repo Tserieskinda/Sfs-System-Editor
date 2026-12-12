@@ -764,7 +764,7 @@ const _PSC = {           // namespace object for all comparison-tool state
 // ── Open / close ──────────────────────────────────────────────────────────
 function openPlanetComparison(){
   if(!Object.keys(bodies).length){
-    showEditorToast('No bodies in system yet.', 'warn');
+    alert('No bodies in system yet.');
     return;
   }
   _toolsDropOpen = false;
@@ -1817,11 +1817,19 @@ function groupSelDeleteAll(){
       getSatelliteNames(n).forEach(s => toDelete.add(s));
     }
   });
-  if(!toDelete.size) return;
-  if(typeof openGroupDeleteModal === 'function'){
-    openGroupDeleteModal([...toDelete]);
-    return;
+  const total = toDelete.size;
+  if(!confirm(`Delete ${total} bod${total===1?'y':'ies'}?`)) return;
+  pushUndo();
+  const texturesToCheck = [...toDelete]
+    .map(n => bodies[n]?.data?.FRONT_CLOUDS_DATA?.cloudsTexture)
+    .filter(Boolean);
+  toDelete.forEach(n => delete bodies[n]);
+  if(typeof _dncCleanupOrphanTexture === 'function'){
+    texturesToCheck.forEach(tex => _dncCleanupOrphanTexture(tex, null));
   }
+  exitGroupSelect();
+  drawViewport();
+  if(typeof updateStatusBar === 'function') updateStatusBar();
 }
 
 // Invert selection (all orbital bodies, not system center)
@@ -1834,16 +1842,12 @@ function groupSelInvert(){
 }
 
 // Scale SMA of all selected bodies by a factor
-async function groupSelScaleSMA(){
-  if(!groupSelected.size){ showEditorToast('No bodies selected.', 'warn'); return; }
-  const raw = await appPrompt({
-    title: 'SCALE SMA',
-    message: 'Enter factor (e.g. 2) or percentage (e.g. 150%):',
-    placeholder: 'e.g. 2 or 150%',
-  });
+function groupSelScaleSMA(){
+  if(!groupSelected.size){ alert('No bodies selected.'); return; }
+  const raw = prompt('Scale SMA — enter factor (e.g. 2) or percentage (e.g. 150%):');
   if(raw === null || raw.trim() === '') return;
   const factor = _gsParseFactorOrPct(raw);
-  if(factor === null){ showEditorToast('Invalid value.', 'warn'); return; }
+  if(factor === null){ alert('Invalid value.'); return; }
   pushUndo();
   groupSelected.forEach(name => {
     const od = bodies[name]?.data?.ORBIT_DATA;
@@ -1855,16 +1859,12 @@ async function groupSelScaleSMA(){
 }
 
 // Scale radii of all selected bodies by a factor
-async function groupSelScaleRadii(){
-  if(!groupSelected.size){ showEditorToast('No bodies selected.', 'warn'); return; }
-  const raw = await appPrompt({
-    title: 'SCALE RADII',
-    message: 'Enter factor (e.g. 0.5) or percentage (e.g. 75%):',
-    placeholder: 'e.g. 0.5 or 75%',
-  });
+function groupSelScaleRadii(){
+  if(!groupSelected.size){ alert('No bodies selected.'); return; }
+  const raw = prompt('Scale Radii — enter factor (e.g. 0.5) or percentage (e.g. 75%):');
   if(raw === null || raw.trim() === '') return;
   const factor = _gsParseFactorOrPct(raw);
-  if(factor === null){ showEditorToast('Invalid value.', 'warn'); return; }
+  if(factor === null){ alert('Invalid value.'); return; }
   pushUndo();
   groupSelected.forEach(name => {
     const bd = bodies[name]?.data?.BASE_DATA;
@@ -1876,16 +1876,12 @@ async function groupSelScaleRadii(){
 }
 
 // Jitter SMA: randomise each selected body's SMA by ±bound%
-async function groupSelJitterSMA(){
-  if(!groupSelected.size){ showEditorToast('No bodies selected.', 'warn'); return; }
-  const raw = await appPrompt({
-    title: 'JITTER SMA',
-    message: 'Enter max percentage offset (e.g. 10 for ±10%):',
-    placeholder: 'e.g. 10',
-  });
+function groupSelJitterSMA(){
+  if(!groupSelected.size){ alert('No bodies selected.'); return; }
+  const raw = prompt('Jitter SMA — enter max percentage offset (e.g. 10 for ±10%):');
   if(raw === null || raw.trim() === '') return;
   const pct = parseFloat(raw.replace('%',''));
-  if(isNaN(pct) || pct < 0){ showEditorToast('Invalid value.', 'warn'); return; }
+  if(isNaN(pct) || pct < 0){ alert('Invalid value.'); return; }
   pushUndo();
   const bound = pct / 100;
   groupSelected.forEach(name => {
@@ -1899,16 +1895,12 @@ async function groupSelJitterSMA(){
 }
 
 // Jitter eccentricity: randomise each selected body's ecc by ±bound
-async function groupSelJitterEcc(){
-  if(!groupSelected.size){ showEditorToast('No bodies selected.', 'warn'); return; }
-  const raw = await appPrompt({
-    title: 'JITTER ECCENTRICITY',
-    message: 'Enter max absolute offset (e.g. 0.05 for ±0.05):',
-    placeholder: 'e.g. 0.05',
-  });
+function groupSelJitterEcc(){
+  if(!groupSelected.size){ alert('No bodies selected.'); return; }
+  const raw = prompt('Jitter Eccentricity — enter max absolute offset (e.g. 0.05 for ±0.05):');
   if(raw === null || raw.trim() === '') return;
   const bound = parseFloat(raw);
-  if(isNaN(bound) || bound < 0){ showEditorToast('Invalid value.', 'warn'); return; }
+  if(isNaN(bound) || bound < 0){ alert('Invalid value.'); return; }
   pushUndo();
   groupSelected.forEach(name => {
     const od = bodies[name]?.data?.ORBIT_DATA;
@@ -1923,16 +1915,12 @@ async function groupSelJitterEcc(){
 
 // Jitter argument of periapsis: randomise each selected body's AoP by ±bound
 // degrees, wrapping the result into [0, 360).
-async function groupSelJitterAoP(){
-  if(!groupSelected.size){ showEditorToast('No bodies selected.', 'warn'); return; }
-  const raw = await appPrompt({
-    title: 'JITTER ARGUMENT OF PERIAPSIS',
-    message: 'Enter max degree offset (e.g. 30 for ±30°):',
-    placeholder: 'e.g. 30',
-  });
+function groupSelJitterAoP(){
+  if(!groupSelected.size){ alert('No bodies selected.'); return; }
+  const raw = prompt('Jitter Argument of Periapsis — enter max degree offset (e.g. 30 for ±30°):');
   if(raw === null || raw.trim() === '') return;
   const bound = parseFloat(raw);
-  if(isNaN(bound) || bound < 0){ showEditorToast('Invalid value.', 'warn'); return; }
+  if(isNaN(bound) || bound < 0){ alert('Invalid value.'); return; }
   pushUndo();
   groupSelected.forEach(name => {
     const od = bodies[name]?.data?.ORBIT_DATA;

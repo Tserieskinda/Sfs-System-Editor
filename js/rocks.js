@@ -1,7 +1,8 @@
 // ════════════════════════════════ SFS SURFACE ROCKS ════════════════════════════════
 // Authentic Spaceflight Simulator surface rock renderer extracted from game assets
 // (RoundedRock.png, SquaredRock.png, Rock Round/Square prefabs, DynamicTerrain.cs).
-// Renders when envFlags.rocks is ON and the camera is zoomed close to the planetary surface. Aggressively arc- and frustum-
+// Renders ONLY when LAND (envFlags.heightmaps) AND envFlags.rocks are ON and the
+// camera is zoomed close to the planetary surface. Aggressively arc- and frustum-
 // culled with a strict per-frame budget for smooth performance on weak devices.
 (function(){
   const ROCK_SPRITES_B64 = {
@@ -222,7 +223,7 @@
   // Public entry point called from viewport.js inside the terrain draw pass.
   // Returns the number of rocks rendered (useful for diagnostics/testing).
   function drawSurfaceRocks(ctx, b, name, sp, physR_px, radius_m, W, H, terrSamples, zoomSettled){
-    if(typeof envFlags === 'undefined' || envFlags.rocks === false) return 0;
+    if(typeof envFlags === 'undefined' || !envFlags.heightmaps || envFlags.rocks === false) return 0;
     const rockData = b?.data?.TERRAIN_DATA?.rocks;
     if(!rockData || !(rockData.rockDensity > 0)) return 0;
     if(!terrSamples || !terrSamples.heights || terrSamples.heights.length < 2) return 0;

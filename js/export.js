@@ -128,12 +128,11 @@ function _exportSystemProceed(){
 
   // Planet Data/
   bodyEntries.forEach(([name, b]) => {
-    const _ed = typeof sfsClone === 'function' ? sfsClone(b.data) : JSON.parse(JSON.stringify(b.data));
+    const _ed = JSON.parse(JSON.stringify(b.data));
     const { version: _ev, editor: _etags, ..._er } = _ed;
     // editor goes last so it sits cleanly at the bottom of the file
     const out = { version: _ev || '1.5', ..._er, ...(_etags !== undefined ? { editor: _etags } : {}) };
-    const jsonText = typeof sfsExportStringify === 'function' ? sfsExportStringify(out) : JSON.stringify(out, null, 2);
-    zipFiles[`${sysName}/Planet Data/${name}.txt`] = enc(jsonText);
+    zipFiles[`${sysName}/Planet Data/${name}.txt`] = enc(JSON.stringify(out, null, 2));
   });
 
   // ── Collect only textures / heightmaps actually referenced by the exported bodies ──
@@ -272,7 +271,7 @@ function _exportSystemProceed(){
     URL.revokeObjectURL(a.href);
   } catch(err){
     console.error('Export error:', err);
-    showEditorToast('Export failed: ' + err.message, 'warn');
+    alert('Export failed: ' + err.message);
   }
 }
 

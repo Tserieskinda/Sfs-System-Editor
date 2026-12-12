@@ -312,23 +312,9 @@
         }
     });
 
-    function _toolToast(msg) {
-        let el = document.getElementById('tool-toast');
-        if (!el) {
-            el = document.createElement('div');
-            el.id = 'tool-toast';
-            el.style.cssText = 'position:fixed;bottom:20px;left:50%;transform:translateX(-50%);z-index:99999;background:rgba(12,16,28,.96);border:1px solid rgba(255,140,80,.6);color:#ffb080;font-family:monospace;font-size:12px;padding:8px 16px;border-radius:6px;box-shadow:0 6px 20px rgba(0,0,0,.6);pointer-events:none;transition:opacity .2s';
-            document.body.appendChild(el);
-        }
-        el.textContent = msg;
-        el.style.opacity = '1';
-        clearTimeout(el._t);
-        el._t = setTimeout(() => { el.style.opacity = '0'; }, 3200);
-    }
-
     function handleFile(file) {
         if (!file.type.startsWith('image/')) {
-            _toolToast('Please select a valid image file.');
+            alert('Please select a valid image file.');
             return;
         }
 
@@ -564,7 +550,7 @@
 
     // ── Downloads ───────────────────────────────────────────────────────────
     function downloadResult() {
-        if (!hasWarpResult) { _toolToast('Run a transform first.'); return; }
+        if (!hasWarpResult) { alert('Run a transform first.'); return; }
         const scale = parseFloat(document.getElementById('outputScale').value);
         const link = document.createElement('a');
         link.download = `transformed_${scale}x.png`;
@@ -576,7 +562,7 @@
         if (!img.src) return;
         const scale = parseFloat(document.getElementById('outputScale').value);
         const rIn = parseFloat(document.getElementById('innerRadius').value) * scale;
-        if (rIn <= 0) { _toolToast('Inner radius is 0 — nothing to export.'); return; }
+        if (rIn <= 0) { alert('Inner radius is 0 — nothing to export.'); return; }
 
         const diameter = Math.ceil(rIn * 2);
         const offC = document.createElement('canvas');

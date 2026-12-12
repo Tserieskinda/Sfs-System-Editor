@@ -678,6 +678,10 @@
         <button class="tb-btn" id="btn-env" onclick="toggleEnvDropdown()" title="Environment render toggles"
           style="font-size:.88rem;padding:7px 11px"><svg class="icon"><use href="#icon-globe"></use></svg></button>
       </div>
+      <div style="position:relative;display:inline-flex;align-items:stretch">
+        <button class="tb-btn env-off" id="env-btn-heightmaps" onclick="toggleEnvFlag('heightmaps')" title="Toggle terrain heightmap rendering"
+          style="font-size:.78rem;letter-spacing:.06em;padding:7px 10px;border-radius:4px"><svg class="icon"><use href="#icon-mountain"></use></svg> LAND</button>
+      </div>
       <button class="tb-btn" onclick="openBodySearch()" title="Search bodies in system" style="font-size:.85rem;padding:7px 10px"><svg class="icon"><use href="#icon-search"></use></svg></button>
       <button class="tb-btn" id="btn-difficulty" onclick="cycleDifficulty()" title="Switch orbit display difficulty" style="min-width:96px"><svg class="icon"><use href="#icon-scale"></use></svg> NORMAL</button>
       <button class="tb-btn" id="btn-dist-rings" onclick="toggleDistRings()" title="Toggle AU distance rings around selected body" style="font-size:.75rem;letter-spacing:.05em;padding:7px 10px"><svg class="icon"><use href="#icon-circle-dot"></use></svg> AU</button><button class="tb-btn" onclick="openDistRingsMenu()" title="Configure ring distances" style="font-size:.7rem;padding:7px 7px;margin-left:-6px;border-left:none;border-radius:0 5px 5px 0"><svg class="icon"><use href="#icon-settings"></use></svg></button>
@@ -1908,9 +1912,7 @@
             </div>
           </div>
           <div class="frow"><span class="flabel">Direction</span>
-            <input class="finput" id="or-dir" style="flex:1;min-width:60px" type="text" inputmode="numeric" placeholder="1" onkeydown="if(event.key==='.'||event.key===',')event.preventDefault();" oninput="const c=this.value.replace(/[.,]\d*/g,'').replace(/[^0-9-]/g,'').replace(/(?!^)-/g,'');if(c!==this.value)this.value=c;">
-            <select class="funit-sel" id="or-dir-preset" style="width:94px" onchange="if(this.value!==''){const el=document.getElementById('or-dir');if(el){el.value=this.value;if(typeof liveSync==='function')liveSync();}this.value='';}" title="Quick direction presets">
-              <option value="">Preset</option>
+            <select class="fselect" id="or-dir">
               <option value="1">1 — Prograde</option>
               <option value="-1">-1 — Retrograde</option>
               <option value="0">0 — Stationary</option>
@@ -2599,45 +2601,15 @@
   </div>
 </div>
 
-<!-- ══════════════ REPLACE ACTIVE SESSION MODAL ══════════════ -->
-<div id="modal-confirm-load" onclick="if(event.target===this && typeof resolveReplaceSessionModal==='function') resolveReplaceSessionModal(false)">
-  <div class="mpanel" style="width:440px;text-align:center">
-    <div style="margin-bottom:12px;color:var(--amber)"><svg class="icon" style="width:34px;height:34px"><use href="#icon-alert-triangle"></use></svg></div>
-    <h2 style="margin-bottom:8px">LOAD NEW SYSTEM?</h2>
-    <p style="margin-bottom:24px;line-height:1.7" id="confirm-load-msg">A session is already loaded. Loading a new system will clear all current bodies.</p>
-    <div class="modal-footer" style="justify-content:center;gap:12px">
-      <button class="mf-btn" style="min-width:100px" onclick="resolveReplaceSessionModal(false)">CANCEL</button>
-      <button class="mf-btn ok" style="min-width:120px" onclick="resolveReplaceSessionModal(true)">LOAD SYSTEM</button>
-    </div>
-  </div>
-</div>
-
-<!-- ══════════════ SHARED APP CONFIRM / PROMPT DIALOG ══════════════ -->
-<div id="modal-app-dialog" onclick="if(event.target===this && typeof _resolveAppDialog==='function') _resolveAppDialog(null)">
-  <div class="mpanel" style="width:min(440px,92vw);text-align:center">
-    <div id="app-dialog-icon" style="margin-bottom:12px;color:var(--amber)"><svg class="icon" style="width:32px;height:32px"><use href="#icon-alert-triangle"></use></svg></div>
-    <h2 id="app-dialog-title" style="margin-bottom:8px">CONFIRM</h2>
-    <p id="app-dialog-msg" style="margin-bottom:18px;line-height:1.65;white-space:pre-line"></p>
-    <div id="app-dialog-input-wrap" style="display:none;margin-bottom:18px;text-align:left">
-      <input id="app-dialog-input" type="text" autocomplete="off" spellcheck="false"
-        style="width:100%;box-sizing:border-box;padding:9px 12px;background:var(--dp3,rgba(6,10,24,.9));border:1px solid var(--ac38,rgba(100,170,255,.4));border-radius:4px;color:var(--ink,#eef4ff);font-family:'JetBrains Mono',monospace;font-size:.78rem;outline:none" />
-    </div>
-    <div class="modal-footer" style="justify-content:center;gap:12px">
-      <button id="app-dialog-cancel" class="mf-btn" style="min-width:100px" onclick="if(typeof _resolveAppDialog==='function') _resolveAppDialog(false)">CANCEL</button>
-      <button id="app-dialog-ok" class="mf-btn ok" style="min-width:110px" onclick="if(typeof _resolveAppDialog==='function') _resolveAppDialog(true)">OK</button>
-    </div>
-  </div>
-</div>
-
 <!-- ══════════════ DELETE BODY MODAL ══════════════ -->
-<div id="modal-delete" onclick="if(event.target===this) closeDeleteModal()">
+<div id="modal-delete">
   <div class="mpanel" style="width:440px;text-align:center">
     <div style="font-size:2.2rem;margin-bottom:12px"><svg class="icon"><use href="#icon-trash-2"></use></svg></div>
     <h2 style="margin-bottom:8px">DELETE <span id="del-name" style="color:var(--rose)">BODY</span>?</h2>
     <p style="margin-bottom:8px;line-height:1.7" id="del-desc">This body and all its satellites will be permanently removed.</p>
     <p style="margin-bottom:24px;font-size:.75rem;color:var(--ink4)" id="del-satellites"></p>
     <div class="modal-footer" style="justify-content:center;gap:12px">
-      <button class="mf-btn" style="min-width:100px" onclick="closeDeleteModal()">CANCEL</button>
+      <button class="mf-btn" style="min-width:100px" onclick="document.getElementById('modal-delete').classList.remove('open')">CANCEL</button>
       <button class="mf-btn" style="min-width:100px;border-color:rgba(255,64,96,.5);color:var(--rose);background:rgba(255,64,96,.08)" onclick="executeDeleteBody()">DELETE</button>
     </div>
   </div>
@@ -2784,45 +2756,44 @@
 
 <!-- PeerJS: WebRTC wrapper used for serverless multiplayer signaling (see js/collab.js) -->
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
-<script src="js/background.js?v=6.4"></script>
-<script src="js/ui-hue.js?v=6.3"></script>
-<script src="js/themes.js?v=6.3"></script>
-<script src="js/nav-state.js?v=6.3"></script>
+<script src="js/background.js?v=6.1"></script>
+<script src="js/ui-hue.js?v=6.0"></script>
+<script src="js/themes.js?v=6.0"></script>
+<script src="js/nav-state.js?v=6.0"></script>
 <!-- io.js must precede presets.js — it declares dynamicPresets which
      buildAllPresets() references at parse/call time. -->
-<script src="js/idb-cache.js?v=6.3"></script>
-<script src="js/txt-error-log.js?v=6.3"></script>
-<script src="js/assets.js?v=6.3"></script>
-<script src="js/io.js?v=6.3"></script>
-<script src="js/presets.js?v=6.3"></script>
-<script src="js/state.js?v=6.3"></script>
-<script src="js/collab.js?v=6.3"></script>
-<script src="js/collab-ui.js?v=6.3"></script>
-<script src="js/autosave.js?v=6.3"></script>
-<script src="js/settings.js?v=6.3"></script>
-<script src="js/preset-modal.js?v=6.3"></script>
-<script src="js/rocks.js?v=6.3"></script>
-<script src="js/viewport.js?v=6.3"></script>
-<script src="js/tools.js?v=6.3"></script>
-<script src="js/explorer-tools.js?v=6.3"></script>
-<script src="js/units.js?v=6.3"></script>
-<script src="js/sidebar.js?v=6.3"></script>
-<script src="js/export.js?v=6.3"></script>
-<script src="js/body-search.js?v=6.3"></script>
-<script src="js/sc-picker.js?v=6.3"></script>
-<script src="js/namegen.js?v=6.3"></script>
-<script src="js/tex-creator.js?v=6.3"></script>
-<script src="js/daycycle-tex-creator.js?v=6.3"></script>
-<script src="js/external-tools.js?v=6.3"></script>
-<script src="js/sfx.js?v=6.3"></script>
-<script src="js/utils.js?v=6.3"></script>
-<script src="js/images.js?v=6.3"></script>
-<script src="js/placer.js?v=6.3"></script>
-<script src="js/procgen.js?v=6.3"></script>
-<script src="js/landmark-features.js?v=6.3"></script>
-<script src="js/collab-sync.js?v=6.3"></script>
-<script src="js/collab-debug.js?v=6.3"></script>
-<script src="js/help-modal.js?v=6.3"></script>
+<script src="js/idb-cache.js?v=6.0"></script>
+<script src="js/assets.js?v=6.0"></script>
+<script src="js/io.js?v=6.0"></script>
+<script src="js/presets.js?v=6.0"></script>
+<script src="js/state.js?v=6.0"></script>
+<script src="js/collab.js?v=6.0"></script>
+<script src="js/collab-ui.js?v=6.0"></script>
+<script src="js/autosave.js?v=6.0"></script>
+<script src="js/settings.js?v=6.0"></script>
+<script src="js/preset-modal.js?v=6.0"></script>
+<script src="js/rocks.js?v=6.0"></script>
+<script src="js/viewport.js?v=6.2"></script>
+<script src="js/tools.js?v=6.0"></script>
+<script src="js/explorer-tools.js?v=6.0"></script>
+<script src="js/units.js?v=6.0"></script>
+<script src="js/sidebar.js?v=6.0"></script>
+<script src="js/export.js?v=6.0"></script>
+<script src="js/body-search.js?v=6.0"></script>
+<script src="js/sc-picker.js?v=6.0"></script>
+<script src="js/namegen.js?v=6.0"></script>
+<script src="js/tex-creator.js?v=6.0"></script>
+<script src="js/daycycle-tex-creator.js?v=6.0"></script>
+<script src="js/external-tools.js?v=6.0"></script>
+<script src="js/sfx.js?v=6.0"></script>
+<script src="js/utils.js?v=6.0"></script>
+<script src="js/images.js?v=6.0"></script>
+<script src="js/placer.js?v=6.0"></script>
+<script src="js/procgen.js?v=6.0"></script>
+<script src="js/landmark-features.js?v=6.0"></script>
+<script src="js/collab-sync.js?v=6.0"></script>
+<script src="js/collab-debug.js?v=6.0"></script>
+<script src="js/help-modal.js?v=6.0"></script>
 <!-- ══ ENV DROPDOWN (body-level to escape topbar stacking context) ══ -->
 <div id="env-dropdown" style="display:none;position:fixed;
   min-width:210px;background:var(--dp6,rgba(6,10,22,.97));border:1px solid var(--ac22,rgba(64,200,255,.22));
@@ -2836,33 +2807,9 @@
   <button id="env-btn-fog"         onclick="toggleEnvFlag('fog')"         class="env-row"><svg class="icon"><use href="#icon-cloud-fog"></use></svg> <span>Fog</span></button>
   <button id="env-btn-water"       onclick="toggleEnvFlag('water')"       class="env-row"><svg class="icon"><use href="#icon-waves"></use></svg> <span>Water</span></button>
   <button id="env-btn-surface"     onclick="toggleEnvFlag('surface')"     class="env-row"><svg class="icon"><use href="#icon-map"></use></svg> <span>Surface texture</span></button>
-  <button id="env-btn-rocks"       onclick="toggleEnvFlag('rocks')"       class="env-row" title="Toggle procedural surface rocks on terrain"><svg class="icon"><use href="#icon-mountain"></use></svg> <span>Surface rocks</span></button>
+  <button id="env-btn-rocks"       onclick="toggleEnvFlag('rocks')"       class="env-row" title="Visible when LAND (heightmaps) is active"><svg class="icon"><use href="#icon-mountain"></use></svg> <span>Surface rocks</span></button>
   <button id="env-btn-edgeShading" onclick="toggleEnvFlag('edgeShading')" class="env-row" title="SFS-accurate planet limb &amp; edge shading"><svg class="icon"><use href="#icon-contrast"></use></svg> <span>Edge shading</span></button>
   <button id="env-btn-postProc"    onclick="toggleEnvFlag('postProc')"    class="env-row"><svg class="icon"><use href="#icon-palette"></use></svg> <span>Post processing</span></button>
-  <button id="env-btn-accurateDepth" onclick="toggleEnvFlag('accurateDepth')" class="env-row" title="Toggle positionZ parallax &amp; accurate depth sorting"><svg class="icon"><use href="#icon-hexagon"></use></svg> <span>PositionZ Depth</span></button>
-</div>
-
-<!-- ══ TXT ERROR LOG (bottom-right, visible only when a .txt fails or is rejected) ══ -->
-<button id="txt-err-btn" type="button" onclick="TxtErrorLog.toggleMenu()" style="display:none" title="TXT Error Log" aria-label="TXT Error Log">
-  <svg class="icon"><use href="#icon-alert-triangle"></use></svg>
-  <span class="tel-btn-lbl">ERROR LOG</span>
-  <span class="tel-btn-count" id="txt-err-count">0</span>
-</button>
-<div id="txt-err-menu" role="dialog" aria-label="TXT Error Log">
-  <div class="tel-head">
-    <span class="tel-head-title">
-      <svg class="icon"><use href="#icon-alert-triangle"></use></svg>
-      <span>TXT ERROR LOG</span>
-      <span id="txt-err-menu-count">(0)</span>
-    </span>
-    <div class="tel-head-actions">
-      <button type="button" class="tel-clear-btn" onclick="TxtErrorLog.clearAll()" title="Clear error log">CLEAR</button>
-      <button type="button" class="tel-close-btn" onclick="TxtErrorLog.closeMenu()" aria-label="Close">
-        <svg class="icon"><use href="#icon-x"></use></svg>
-      </button>
-    </div>
-  </div>
-  <div class="tel-list" id="txt-err-list"></div>
 </div>
 
 <!-- ══ TAG DROPDOWN ══ -->
@@ -4563,9 +4510,9 @@ function astUpdateApplyPreview() {
 }
 
 function astApplyToBody() {
-  if (!astRawMapData) { showEditorToast('Generate a heightmap first.', 'warn'); return; }
+  if (!astRawMapData) { alert('Generate a heightmap first.'); return; }
   const bodyName = document.getElementById('ast-body-select').value;
-  if (!bodyName || !bodies[bodyName]) { showEditorToast('Select a target body first.', 'warn'); return; }
+  if (!bodyName || !bodies[bodyName]) { alert('Select a target body first.'); return; }
 
   const rawName = (document.getElementById('ast-png-name').value || 'asteroid_heightmap').trim().replace(/\.png$/i,'');
   
@@ -4581,18 +4528,18 @@ function astApplyToBody() {
   const pngName = uniqueName + '.png';
   const height = parseFloat(document.getElementById('ast-hmap-height-val').value) || 5000;
   const circ = astGetCircumference(bodyName);
-  if (circ === null) { showEditorToast('Could not read body radius.', 'warn'); return; }
+  if (circ === null) { alert('Could not read body radius.'); return; }
 
   const formulaLine = `OUTPUT = AddHeightMap(${uniqueName}.png, ${circ}, ${height})`;
 
   // 1. Save PNG into assets.heightmaps
   const mc = astBuildOffscreenCanvas();
-  if (!mc) { showEditorToast('Failed to render heightmap.', 'warn'); return; }
+  if (!mc) { alert('Failed to render heightmap.'); return; }
   // Use toDataURL so the URL is a real data: URL (not a blob: URL).
   // This ensures export.js dataUrlToBytes() can read it correctly, and
   // avoids the async race where entry.bytes was null at export time.
   const dataUrl = mc.toDataURL('image/png');
-  if (!dataUrl || dataUrl === 'data:,') { showEditorToast('Failed to export PNG.', 'warn'); return; }
+  if (!dataUrl || dataUrl === 'data:,') { alert('Failed to export PNG.'); return; }
 
   // Synchronously convert to bytes for ZIP export
   const b64 = dataUrl.split(',')[1];
@@ -6558,21 +6505,14 @@ document.addEventListener('keydown', function(e){
     <!-- Orbit direction -->
     <div>
       <div style="font-size:.48rem;letter-spacing:.1em;color:rgba(255,200,80,.55);margin-bottom:5px">ORBIT DIRECTION</div>
-      <div style="display:flex;gap:4px">
-        <input id="placer-dir-inp" type="text" inputmode="numeric" value="1" placeholder="1" onkeydown="if(event.key==='.'||event.key===',')event.preventDefault();" oninput="placerOnDirChange()" style="
-          flex:1;min-width:0;background:rgba(var(--dp-rgb,9,16,32),.9);border:1px solid rgba(255,180,60,.25);
-          border-radius:3px;color:rgba(220,220,255,.9);font-family:'JetBrains Mono',monospace;
-          font-size:.58rem;padding:6px 8px;box-sizing:border-box;min-height:34px">
-        <select id="placer-dir-preset" onchange="if(this.value!==''){const el=document.getElementById('placer-dir-inp');if(el)el.value=this.value;placerOnDirChange();this.value='';}" style="
-          width:96px;background:rgba(var(--dp-rgb,9,16,32),.9);border:1px solid rgba(255,180,60,.25);
-          border-radius:3px;color:rgba(220,220,255,.9);font-family:'JetBrains Mono',monospace;
-          font-size:.54rem;padding:6px 6px;box-sizing:border-box;min-height:34px">
-          <option value="">Preset</option>
-          <option value="1">1 (CW)</option>
-          <option value="-1">-1 (CCW)</option>
-          <option value="0">0 (Static)</option>
-        </select>
-      </div>
+      <select id="placer-dir-sel" onchange="placerOnDirChange()" style="
+        width:100%;background:rgba(var(--dp-rgb,9,16,32),.9);border:1px solid rgba(255,180,60,.25);
+        border-radius:3px;color:rgba(220,220,255,.9);font-family:'JetBrains Mono',monospace;
+        font-size:.58rem;padding:6px 8px;box-sizing:border-box;min-height:34px">
+        <option value="1">Clockwise (direction = 1)</option>
+        <option value="-1">Counterclockwise (direction = −1)</option>
+        <option value="0">Stationary (direction = 0)</option>
+      </select>
     </div>
 
     <!-- Eccentricity -->

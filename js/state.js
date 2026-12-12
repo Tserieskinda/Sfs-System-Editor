@@ -31,16 +31,14 @@ function clearUndoRedo(){
 
 function pushUndo(){
   // Deep-clone current bodies state and push onto undo stack; new action clears redo stack
-  const ser = typeof sfsSnapshotStringify === 'function' ? sfsSnapshotStringify : JSON.stringify;
-  undoStack.push(ser(bodies));
+  undoStack.push(JSON.stringify(bodies));
   if(undoStack.length > MAX_UNDO) undoStack.shift();
   redoStack = [];
   syncUndoRedoBtns();
 }
 
 function _applyHistorySnapshot(snapshot){
-  const parse = typeof sfsSnapshotParse === 'function' ? sfsSnapshotParse : JSON.parse;
-  bodies = parse(snapshot);
+  bodies = JSON.parse(snapshot);
   // Clear or refresh sidebar depending on whether selected body still exists
   if(selectedBody && !bodies[selectedBody]){
     if(typeof closeSidebar === 'function') closeSidebar();
@@ -61,8 +59,7 @@ function _applyHistorySnapshot(snapshot){
 
 function undoAction(){
   if(!undoStack.length) return;
-  const ser = typeof sfsSnapshotStringify === 'function' ? sfsSnapshotStringify : JSON.stringify;
-  redoStack.push(ser(bodies));
+  redoStack.push(JSON.stringify(bodies));
   if(redoStack.length > MAX_UNDO) redoStack.shift();
   const snapshot = undoStack.pop();
   _applyHistorySnapshot(snapshot);
@@ -71,8 +68,7 @@ function undoAction(){
 
 function redoAction(){
   if(!redoStack.length) return;
-  const ser = typeof sfsSnapshotStringify === 'function' ? sfsSnapshotStringify : JSON.stringify;
-  undoStack.push(ser(bodies));
+  undoStack.push(JSON.stringify(bodies));
   if(undoStack.length > MAX_UNDO) undoStack.shift();
   const snapshot = redoStack.pop();
   _applyHistorySnapshot(snapshot);
@@ -152,22 +148,6 @@ document.addEventListener('keydown', e => {
       return;
     case 'Escape':
       e.preventDefault();
-      if(document.getElementById('txt-err-menu')?.classList.contains('open') && typeof TxtErrorLog !== 'undefined'){
-        TxtErrorLog.closeMenu();
-        break;
-      }
-      if(document.getElementById('modal-confirm-load')?.classList.contains('open') && typeof resolveReplaceSessionModal === 'function'){
-        resolveReplaceSessionModal(false);
-        break;
-      }
-      if(document.getElementById('modal-delete')?.classList.contains('open') && typeof closeDeleteModal === 'function'){
-        closeDeleteModal();
-        break;
-      }
-      if(document.getElementById('modal-clear')?.classList.contains('open') && typeof closeClearAll === 'function'){
-        closeClearAll();
-        break;
-      }
       if(typeof closeEditorDrawer === 'function') closeEditorDrawer();
       if(typeof groupSelectMode !== 'undefined' && groupSelectMode){
         if(typeof exitGroupSelect === 'function') exitGroupSelect();

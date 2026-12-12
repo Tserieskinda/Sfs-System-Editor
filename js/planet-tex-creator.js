@@ -526,15 +526,10 @@ const PT = (() => {
   }
 
   // ── Export ────────────────────────────────────────────────────────
-  async function exportPlanetPNG() {
+  function exportPlanetPNG() {
     renderScale = 1;
     generatePlanet();
-    const raw = await appPrompt({
-      title: 'EXPORT TEXTURE',
-      message: 'Texture name:',
-      defaultValue: 'PlanetTex_' + Date.now(),
-      confirmText: 'EXPORT',
-    });
+    const raw = prompt('Texture name:', 'PlanetTex_' + Date.now());
     if (raw === null) return;
     const safeName = raw.trim().replace(/[^a-zA-Z0-9_\-]/g, '_') || ('PlanetTex_' + Date.now());
     const name = safeName.endsWith('.png') ? safeName : safeName + '.png';
