@@ -1376,10 +1376,24 @@
       }, 'image/png');
     } catch(err) {
       console.error(err);
-      alert("Failed to export image.");
+      _toolToast("Failed to export image.");
       hideExportLoading();
     }
   });
+
+  function _toolToast(msg) {
+    let el = document.getElementById('tool-toast');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'tool-toast';
+      el.style.cssText = 'position:fixed;bottom:20px;left:50%;transform:translateX(-50%);z-index:99999;background:rgba(12,16,28,.96);border:1px solid rgba(255,140,80,.6);color:#ffb080;font-family:monospace;font-size:12px;padding:8px 16px;border-radius:6px;box-shadow:0 6px 20px rgba(0,0,0,.6);pointer-events:none;transition:opacity .2s';
+      document.body.appendChild(el);
+    }
+    el.textContent = msg;
+    el.style.opacity = '1';
+    clearTimeout(el._t);
+    el._t = setTimeout(() => { el.style.opacity = '0'; }, 3200);
+  }
 
   document.getElementById('ggExportEqui').addEventListener('click', async () => {
     const val = document.getElementById('ggEquiRes').value;
@@ -1410,7 +1424,7 @@
       }, 'image/png');
     } catch(err) {
       console.error(err);
-      alert("Failed to export equirectangular map.");
+      _toolToast("Failed to export equirectangular map.");
       hideExportLoading();
     }
   });

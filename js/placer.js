@@ -67,8 +67,8 @@ function _placerSyncActive() {
 
 // ── Toggle click-to-place mode ────────────────────────────────
 function placerToggleActive() {
-  if (!_placerPresetKey) { alert('Select a body type first.'); return; }
-  if (!_placerParent)    { alert('Select a parent body first.'); return; }
+  if (!_placerPresetKey) { showEditorToast('Select a body type first.', 'warn'); return; }
+  if (!_placerParent)    { showEditorToast('Select a parent body first.', 'warn'); return; }
   _placerActive = !_placerActive;
   _placerSyncActive();
 }
@@ -164,8 +164,19 @@ function placerOnPresetChange() {
 
 // ── Direction / eccentricity controls ────────────────────────
 function placerOnDirChange() {
-  const sel = document.getElementById('placer-dir-sel');
-  _placerDirection = parseInt(sel?.value ?? '1') || 1;
+  const inp = document.getElementById('placer-dir-inp');
+  const sanitized = (inp?.value ?? '')
+    .replace(/[.,]\d*/g, '')
+    .replace(/[^0-9-]/g, '')
+    .replace(/(?!^)-/g, '');
+  if (inp && sanitized !== inp.value) inp.value = sanitized;
+  const raw = sanitized.trim();
+  if (raw === '') { _placerDirection = 1; return; }
+  if (raw === '-') return;
+  if (/^-?\d+$/.test(raw)) {
+    const val = parseInt(raw, 10);
+    if (Number.isSafeInteger(val)) _placerDirection = val;
+  }
 }
 
 function placerOnEccInput() {
@@ -221,7 +232,7 @@ function _placerPlaceAt(worldX, worldY) {
   const aopRad = Math.atan2(-dy, dx);
   const aopDeg = aopRad * 180 / Math.PI;
 
-  const data = JSON.parse(JSON.stringify(preset.data));
+  const data = typeof sfsClone === 'function' ? sfsClone(preset.data) : JSON.parse(JSON.stringify(preset.data));
   data.ORBIT_DATA = {
     parent:             _placerParent,
     semiMajorAxis:      smaM,

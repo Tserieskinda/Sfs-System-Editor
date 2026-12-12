@@ -658,7 +658,7 @@ function confirmPreset(){
   if(_prsMode === 'save-preset'){
     const all    = buildAllPresets();
     const preset = all.find(p => p.key === selectedPresetKey);
-    if(!preset){ alert('No preset selected.'); return; }
+    if(!preset){ showEditorToast('No preset selected.', 'warn'); return; }
 
     const nameEl = document.getElementById('prs-save-name');
     const catEl  = document.getElementById('prs-save-cat');
@@ -685,7 +685,7 @@ function confirmPreset(){
   if(typeof selectedPresetKey === 'string' && selectedPresetKey.startsWith('__clip__')){
     const idx = parseInt(selectedPresetKey.slice(8), 10);
     const entry = (typeof _bodyClipboard !== 'undefined') ? _bodyClipboard[idx] : null;
-    if(!entry){ alert('Clipboard entry not found.'); return; }
+    if(!entry){ showEditorToast('Clipboard entry not found.', 'warn'); return; }
     let newName = entry.name;
     let n = 2;
     while(bodies[newName]) { newName = entry.name + '_copy' + (n++); }
@@ -713,11 +713,11 @@ function confirmPreset(){
 
   const all = buildAllPresets();
   const preset = all.find(p => p.key === selectedPresetKey);
-  if(!preset){ alert('No preset selected.'); return; }
+  if(!preset){ showEditorToast('No preset selected.', 'warn'); return; }
 
   // Guard: only one center allowed
   if(isForCenter && Object.values(bodies).some(b => b.isCenter)){
-    alert('A system center already exists. Remove it first, or add this body as an orbiting body instead.');
+    showEditorToast('A system center already exists. Remove it first, or add this body as an orbiting body instead.', 'warn');
     return;
   }
 

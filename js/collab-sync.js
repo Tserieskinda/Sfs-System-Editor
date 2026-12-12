@@ -122,9 +122,10 @@
   function _computeBodiesDiff(before, after){
     const diff = {};
     const allKeys = new Set([...Object.keys(before), ...Object.keys(after)]);
+    const ser = typeof sfsSnapshotStringify === 'function' ? sfsSnapshotStringify : JSON.stringify;
     for(const key of allKeys){
       const b = before[key], a = after[key];
-      if(JSON.stringify(b) !== JSON.stringify(a)) diff[key] = { before: b, after: a };
+      if(ser(b) !== ser(a)) diff[key] = { before: b, after: a };
     }
     return diff;
   }
@@ -147,9 +148,10 @@
   const _origPushUndo = pushUndo;
   pushUndo = function(){
     if(!Collab.isActive()){ _origPushUndo(); return; }
-    const before = JSON.parse(JSON.stringify(bodies));
+    const cln = typeof sfsClone === 'function' ? sfsClone : x => JSON.parse(JSON.stringify(x));
+    const before = cln(bodies);
     setTimeout(() => {
-      const after = JSON.parse(JSON.stringify(bodies));
+      const after = cln(bodies);
       const diff = _computeBodiesDiff(before, after);
       if(Object.keys(diff).length){
         _mpUndoStack.push(diff);
@@ -165,7 +167,7 @@
     for(const [name, entry] of Object.entries(diff)){
       const target = useAfter ? entry.after : entry.before;
       if(target === undefined) delete bodies[name];
-      else bodies[name] = JSON.parse(JSON.stringify(target));
+      else bodies[name] = typeof sfsClone === 'function' ? sfsClone(target) : JSON.parse(JSON.stringify(target));
     }
     if(selectedBody && !bodies[selectedBody]){
       selectedBody = null;
@@ -665,9 +667,10 @@
       _showSyncPill('Receiving system update…');
       const prevCenter = Object.keys(bodies).find(n => bodies[n]?.isCenter) || null;
 
-      bodies = JSON.parse(JSON.stringify(newBodies || {}));
+      const cln = typeof sfsClone === 'function' ? sfsClone : x => JSON.parse(JSON.stringify(x));
+      bodies = cln(newBodies || {});
       if(newSettings && typeof systemSettings !== 'undefined'){
-        systemSettings = JSON.parse(JSON.stringify(newSettings));
+        systemSettings = cln(newSettings);
       }
       _lastStateFp = _stateFp(); // baseline so our own poll doesn't immediately re-broadcast this right back
 
@@ -764,11 +767,12 @@
     // Only the selected body's own DATA CONTENTS are excluded from the deep
     // comparison, since those already propagate via the fast per-edit
     // broadcastEdit/remote-edit channel.
+    const ser = typeof sfsSnapshotStringify === 'function' ? sfsSnapshotStringify : JSON.stringify;
     const names = Object.keys(bodies).sort();
-    const bodiesPart = names.map(name => name === selectedBody ? name : name + ':' + JSON.stringify(bodies[name])).join('|');
+    const bodiesPart = names.map(name => name === selectedBody ? name : name + ':' + ser(bodies[name])).join('|');
     // systemSettings is a small plain object (no binaries) — always
     // included in full, unlike bodies' selected-body exclusion above.
-    const settingsPart = typeof systemSettings !== 'undefined' ? JSON.stringify(systemSettings) : '';
+    const settingsPart = typeof systemSettings !== 'undefined' ? ser(systemSettings) : '';
     return bodiesPart + '::' + settingsPart;
   }
   function _checkStructuralChange(){
@@ -1045,7 +1049,7 @@
     if(!bodies[body]) return;
     applyingRemote = true;
     try {
-      bodies[body].data = JSON.parse(JSON.stringify(patch));
+      bodies[body].data = typeof sfsClone === 'function' ? sfsClone(patch) : JSON.parse(JSON.stringify(patch));
       if(selectedBody === body && typeof fillSidebar === 'function') fillSidebar(body);
       if(typeof drawViewport === 'function') drawViewport();
     } catch(err){
@@ -1102,7 +1106,7 @@
       if(Collab.isLockedByOther(selectedBody)) return; // UI already blocks input here, but never trust that alone
       const b = bodies[selectedBody];
       if(!b) return;
-      Collab.broadcastEdit(selectedBody, JSON.parse(JSON.stringify(b.data)));
+      Collab.broadcastEdit(selectedBody, typeof sfsClone === 'function' ? sfsClone(b.data) : JSON.parse(JSON.stringify(b.data)));
     };
   }
 
@@ -1133,6 +1137,20 @@
     confirmDeleteBody = function(){
       if(_denyIfBelow('manager', 'deleting bodies')) return;
       _origConfirmDeleteBody();
+    };
+  }
+  if(typeof groupSelDeleteAll === 'function'){
+    const _origGroupSelDeleteAll = groupSelDeleteAll;
+    groupSelDeleteAll = function(){
+      if(_denyIfBelow('manager', 'deleting bodies')) return;
+      _origGroupSelDeleteAll();
+    };
+  }
+  if(typeof executeDeleteBody === 'function'){
+    const _origExecuteDeleteBody = executeDeleteBody;
+    executeDeleteBody = function(){
+      _origExecuteDeleteBody();
+      if(Collab.isActive()) _checkStructuralChange();
     };
   }
   if(typeof confirmClearAll === 'function'){

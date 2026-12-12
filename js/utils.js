@@ -9,7 +9,7 @@ function showEditorToast(msg, kind) {
   if (!host) {
     host = document.createElement('div');
     host.id = 'editor-toast-host';
-    host.style.cssText = 'position:fixed;bottom:34px;left:50%;transform:translateX(-50%);z-index:100001;display:flex;flex-direction:column;align-items:center;gap:6px;pointer-events:none;max-width:min(92vw,420px)';
+    host.style.cssText = 'position:fixed;bottom:34px;left:50%;transform:translateX(-50%);z-index:300010;display:flex;flex-direction:column;align-items:center;gap:6px;pointer-events:none;max-width:min(92vw,440px)';
     document.body.appendChild(host);
   }
   const el = document.createElement('div');
@@ -17,15 +17,113 @@ function showEditorToast(msg, kind) {
   const isOk   = kind === 'ok'   || kind === 'success';
   const border = isWarn ? 'rgba(255,140,80,.55)' : isOk ? 'rgba(48,224,144,.55)' : 'var(--ac50,rgba(100,170,255,.5))';
   const color  = isWarn ? '#ffb080'              : isOk ? '#70f0b4'              : 'var(--sky3,#d8f2ff)';
-  el.style.cssText = `background:var(--dp6,rgba(8,14,30,.96));border:1px solid ${border};color:${color};font-family:'JetBrains Mono',monospace;font-size:.66rem;letter-spacing:.04em;padding:7px 14px;border-radius:5px;box-shadow:0 6px 24px rgba(0,0,0,.6);opacity:0;transform:translateY(6px);transition:opacity .18s,transform .18s;pointer-events:auto;text-align:center`;
-  el.textContent = String(msg || '');
+  const text   = String(msg || '');
+  const isMultiline = text.includes('\n');
+  el.style.cssText = `background:var(--dp6,rgba(8,14,30,.96));border:1px solid ${border};color:${color};font-family:'JetBrains Mono',monospace;font-size:.66rem;letter-spacing:.04em;padding:8px 14px;border-radius:5px;box-shadow:0 6px 24px rgba(0,0,0,.6);opacity:0;transform:translateY(6px);transition:opacity .18s,transform .18s;pointer-events:auto;text-align:${isMultiline ? 'left' : 'center'};white-space:pre-line;line-height:1.45`;
+  el.textContent = text;
   host.appendChild(el);
   requestAnimationFrame(() => { el.style.opacity = '1'; el.style.transform = 'translateY(0)'; });
   setTimeout(() => {
     el.style.opacity = '0';
     el.style.transform = 'translateY(-4px)';
     setTimeout(() => el.remove(), 220);
-  }, isWarn ? 3600 : 2400);
+  }, isWarn ? (isMultiline ? 5200 : 3800) : 2500);
+}
+
+// ── Shared iframe-safe in-app Confirm / Prompt modal helpers ─────────────────
+let _appDialogPending = null;
+
+function _resolveAppDialog(ok) {
+  const modal = document.getElementById('modal-app-dialog');
+  if (modal) modal.classList.remove('open');
+  const pending = _appDialogPending;
+  _appDialogPending = null;
+  if (!pending) return;
+  if (pending.keyHandler) document.removeEventListener('keydown', pending.keyHandler, true);
+  if (pending.mode === 'prompt') {
+    const inp = document.getElementById('app-dialog-input');
+    pending.resolve(ok === true ? (inp ? inp.value : '') : null);
+  } else {
+    pending.resolve(ok === true);
+  }
+}
+
+function _openAppDialog(mode, opts) {
+  if (_appDialogPending) _resolveAppDialog(false);
+  const modal = document.getElementById('modal-app-dialog');
+  if (!modal) return Promise.resolve(mode === 'prompt' ? null : false);
+
+  const iconEl  = document.getElementById('app-dialog-icon');
+  const titleEl = document.getElementById('app-dialog-title');
+  const msgEl   = document.getElementById('app-dialog-msg');
+  const wrapEl  = document.getElementById('app-dialog-input-wrap');
+  const inpEl   = document.getElementById('app-dialog-input');
+  const cancelBtn = document.getElementById('app-dialog-cancel');
+  const okBtn   = document.getElementById('app-dialog-ok');
+
+  const isPrompt = mode === 'prompt';
+  const danger   = !!opts.danger;
+
+  if (iconEl) {
+    iconEl.style.color = danger ? 'var(--rose,#ff4060)' : isPrompt ? 'var(--sky2,#70b8ff)' : 'var(--amber,#ffb84d)';
+    iconEl.innerHTML = isPrompt
+      ? '<svg class="icon" style="width:30px;height:30px"><use href="#icon-pencil"></use></svg>'
+      : '<svg class="icon" style="width:32px;height:32px"><use href="#icon-alert-triangle"></use></svg>';
+  }
+  if (titleEl) titleEl.textContent = opts.title || (isPrompt ? 'ENTER VALUE' : 'CONFIRM');
+  if (msgEl)   msgEl.textContent = opts.message || '';
+
+  if (wrapEl && inpEl) {
+    wrapEl.style.display = isPrompt ? 'block' : 'none';
+    inpEl.value = isPrompt ? (opts.defaultValue != null ? String(opts.defaultValue) : '') : '';
+    inpEl.placeholder = opts.placeholder || '';
+  }
+  if (cancelBtn) cancelBtn.textContent = opts.cancelText || 'CANCEL';
+  if (okBtn) {
+    okBtn.textContent = opts.confirmText || (isPrompt ? 'APPLY' : 'CONFIRM');
+    okBtn.className = 'mf-btn' + (danger ? '' : ' ok');
+    okBtn.style.borderColor = danger ? 'rgba(255,64,96,.55)' : '';
+    okBtn.style.color       = danger ? 'var(--rose,#ff4060)' : '';
+    okBtn.style.background  = danger ? 'rgba(255,64,96,.08)' : '';
+  }
+
+  return new Promise(resolve => {
+    const keyHandler = e => {
+      if (!_appDialogPending) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        _resolveAppDialog(false);
+      } else if (e.key === 'Enter' && (isPrompt ? document.activeElement === inpEl : true)) {
+        e.preventDefault();
+        e.stopPropagation();
+        _resolveAppDialog(true);
+      }
+    };
+    _appDialogPending = { mode, resolve, keyHandler };
+    document.addEventListener('keydown', keyHandler, true);
+    modal.classList.add('open');
+    setTimeout(() => {
+      if (isPrompt && inpEl) { inpEl.focus(); inpEl.select(); }
+      else if (okBtn) okBtn.focus();
+    }, 30);
+  });
+}
+
+function appConfirm(optsOrMsg) {
+  const opts = typeof optsOrMsg === 'string' ? { message: optsOrMsg } : (optsOrMsg || {});
+  return _openAppDialog('confirm', opts);
+}
+
+function appPrompt(optsOrMsg, defaultValue) {
+  const opts = typeof optsOrMsg === 'string'
+    ? { message: optsOrMsg, defaultValue: defaultValue != null ? defaultValue : '' }
+    : (optsOrMsg || {});
+  return _openAppDialog('prompt', opts);
+}
+
+function appAlert(msg, kind) {
+  showEditorToast(msg, kind || 'warn');
 }
 
 // ── Shared toolbar-dropdown positioning ─────────────────────
@@ -916,13 +1014,13 @@ function _hmtUniqueName(base) {
 
 // ── Save to heightmap assets (auto-numbered, injects into HMAP) ─
 function hmtSaveToAssets() {
-  if(!_hmtProfile) { alert('Load a bump map first.'); return; }
+  if(!_hmtProfile) { showEditorToast('Load a bump map first.', 'warn'); return; }
   const rawName = (document.getElementById('hmt-out-name').value || 'bumpmap_hm').trim().replace(/\.png$/i, '');
   const uniqueName = _hmtUniqueName(rawName);
   const pngName    = uniqueName + '.png';
 
   const outC = _hmtBuildCanvas();
-  if(!outC) { alert('Failed to build heightmap.'); return; }
+  if(!outC) { showEditorToast('Failed to build heightmap.', 'warn'); return; }
   const dataUrl = outC.toDataURL('image/png');
 
   // Convert to bytes for ZIP export
@@ -950,7 +1048,7 @@ function hmtSaveToAssets() {
 
 // ── Download PNG directly ─────────────────────────────────────
 function hmtDownloadPNG() {
-  if(!_hmtProfile) { alert('Load a bump map first.'); return; }
+  if(!_hmtProfile) { showEditorToast('Load a bump map first.', 'warn'); return; }
   const rawName    = (document.getElementById('hmt-out-name').value || 'bumpmap_hm').trim().replace(/\.png$/i, '');
   const uniqueName = _hmtUniqueName(rawName);
   const outC = _hmtBuildCanvas();
@@ -1430,13 +1528,13 @@ function _htxUniqueName(base) {
 
 // ── Save to texture assets ───────────────────────────────────
 function htxSaveToAssets() {
-  if(!_htxSrcPx) { alert('Load a texture map first.'); return; }
+  if(!_htxSrcPx) { showEditorToast('Load a texture map first.', 'warn'); return; }
   const rawName    = (document.getElementById('htx-out-name').value || 'planet_texture').trim().replace(/\.png$/i, '');
   const uniqueName = _htxUniqueName(rawName);
   const pngName    = uniqueName + '.png';
 
   const outC = _htxBuildCanvas();
-  if(!outC) { alert('Failed to build texture.'); return; }
+  if(!outC) { showEditorToast('Failed to build texture.', 'warn'); return; }
   const dataUrl = outC.toDataURL('image/png');
 
   const b64     = dataUrl.split(',')[1];
@@ -1460,7 +1558,7 @@ function htxSaveToAssets() {
 
 // ── Download PNG directly ────────────────────────────────────
 function htxDownloadPNG() {
-  if(!_htxSrcPx) { alert('Load a texture map first.'); return; }
+  if(!_htxSrcPx) { showEditorToast('Load a texture map first.', 'warn'); return; }
   const rawName    = (document.getElementById('htx-out-name').value || 'planet_texture').trim().replace(/\.png$/i, '');
   const uniqueName = _htxUniqueName(rawName);
   const outC = _htxBuildCanvas();
@@ -1489,7 +1587,7 @@ function _htxEdgeV() {
 // as a flat horizontal line at that latitude, then update the bump map.
 function htxCopyLineToBumpMap() {
   const edgeV = _htxEdgeV();
-  if(typeof _hmtBreakpoints === 'undefined') { alert('Bump map editor not initialised.'); return; }
+  if(typeof _hmtBreakpoints === 'undefined') { showEditorToast('Bump map editor not initialised.', 'warn'); return; }
   // Set to flat line at edgeV
   _hmtBreakpoints = [{ x: 0, lat: edgeV }, { x: 1, lat: edgeV }];
   if(typeof hmtUpdate === 'function') hmtUpdate();

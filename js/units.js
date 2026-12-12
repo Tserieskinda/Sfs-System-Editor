@@ -47,7 +47,7 @@ function _metresToDisplay(metres, unit) {
 // ── Parse "1.5 AU" or "300 km" or "1.5e11" ────────────────────────────────────
 function _parseUnitString(str) {
   if (!str) return null;
-  const m = str.trim().match(/^([+-]?\d*\.?\d+(?:[eE][+-]?\d+)?)\s*([a-zA-Z_⊕☉°]*)$/);
+  const m = str.trim().replace(/,/g, '.').match(/^([+-]?\d*\.?\d+(?:[eE][+-]?\d+)?)\s*([a-zA-Z_⊕☉°]*)$/);
   if (!m) return null;
   return { value: parseFloat(m[1]), unit: m[2] || null };
 }

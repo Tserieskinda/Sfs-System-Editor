@@ -484,10 +484,6 @@ const ExplorerTools = (() => {
   function jumpToSurface(bodyName, angleRad, heightM, label, color) {
     const b = bodies[bodyName];
     if (!b) return;
-    // Enable LAND heightmaps so the user sees the real terrain immediately
-    if (typeof envFlags !== 'undefined' && !envFlags.heightmaps && typeof toggleEnvFlag === 'function') {
-      toggleEnvFlag('heightmaps');
-    }
     if (typeof selectBody === 'function') selectBody(bodyName);
 
     const wp = (typeof bodyWorldPos !== 'undefined' && bodyWorldPos[bodyName]) ? bodyWorldPos[bodyName] : { x: 0, y: 0 };

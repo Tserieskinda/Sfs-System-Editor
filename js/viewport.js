@@ -461,7 +461,9 @@ if(typeof window !== 'undefined') window.toggleFcDebug = toggleFcDebug;
 let _accurateDepthMode = true;
 function toggleAccurateDepth(force){
   _accurateDepthMode = (typeof force === 'boolean') ? force : !_accurateDepthMode;
+  if(typeof envFlags !== 'undefined') envFlags.accurateDepth = _accurateDepthMode;
   console.log('[ACCURATE_DEPTH]', _accurateDepthMode ? 'ON (3D perspective Z-parallax + SFS SortingLayer depth enabled, FOV 38°)' : 'OFF');
+  if(typeof _syncEnvButtons === 'function') _syncEnvButtons();
   if(typeof drawViewport === 'function') drawViewport();
   return _accurateDepthMode;
 }
@@ -482,23 +484,28 @@ if(typeof window !== 'undefined'){
 
 // ── Environment render flags ──
 const envFlags = {
-  soi:         true,
-  atmo:        true,
-  clouds:      true,
-  fclouds:     true,
-  fog:         true,
-  water:       true,
-  surface:     true,
-  rocks:       true,
-  edgeShading: true,
-  physAtmo:    false,
-  postProc:    true,
-  heightmaps:  false,
+  soi:           true,
+  atmo:          true,
+  clouds:        true,
+  fclouds:       true,
+  fog:           true,
+  water:         true,
+  surface:       true,
+  rocks:         true,
+  edgeShading:   true,
+  physAtmo:      false,
+  postProc:      true,
+  accurateDepth: true,
+  heightmaps:    false,
 };
 
 function toggleEnvFlag(key){
   envFlags[key] = !envFlags[key];
   if(typeof SFX !== 'undefined') SFX.click();
+  if(key === 'accurateDepth'){
+    toggleAccurateDepth(envFlags.accurateDepth);
+    return;
+  }
   // Keep legacy alias in sync
   if(key === 'fclouds') showFrontClouds = envFlags.fclouds;
   // Remove GPU tint filter from canvas when post-proc is turned off
@@ -1056,7 +1063,8 @@ function _resolveSfsPostProcessing(names, centerName, scl){
     const b = bodies[n];
     if(!b || b.isCenter || b.preset === 'barycentre' || isDayNightCarrier(n)) continue;
     // Skip bodies without real gravity or SOI (VFX carriers have no real SOI)
-    if((b.data?.BASE_DATA?.gravity ?? 0) <= 0) continue;
+    const _gRaw = b.data?.BASE_DATA?.gravity;
+    if(!Number.isFinite(_gRaw) || _gRaw <= 0) continue;
     if(b.data?.ORBIT_DATA && (b.data.ORBIT_DATA.multiplierSOI ?? 1) <= 0) continue;
     const wp = bodyWorldPos[n];
     if(!wp) continue;
@@ -4681,6 +4689,22 @@ function _parseHmText(content, filename) {
   }
 
   console.error(`[SFS|HM] ${label}: FAILED to parse — content starts with: ${JSON.stringify(content.slice(0,80))}`);
+  if (typeof TxtErrorLog !== 'undefined') {
+    const looksJson = /^\s*[\[{]/.test(content);
+    let errObj = null;
+    if (looksJson) {
+      try { JSON.parse(content); } catch(je) { errObj = je; }
+    }
+    TxtErrorLog.add({
+      fileName: filename || 'heightmap.txt',
+      source: 'Heightmap',
+      raw: content,
+      error: errObj,
+      reason: errObj
+        ? `Invalid Heightmap JSON: ${errObj.message}`
+        : 'Could not parse heightmap .txt — expected JSON {"points": [...]} or numeric height values.'
+    });
+  }
   return new Float64Array([0, 1]);
 }
 

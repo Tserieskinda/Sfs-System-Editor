@@ -839,6 +839,20 @@
   function hideExport() { overlay.classList.remove('active'); }
   function updateProgress(percent) { document.getElementById('exportProgressBar').style.width = `${percent}%`; }
 
+  function _toolToast(msg) {
+    let el = document.getElementById('tool-toast');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'tool-toast';
+      el.style.cssText = 'position:fixed;bottom:20px;left:50%;transform:translateX(-50%);z-index:99999;background:rgba(12,16,28,.96);border:1px solid rgba(255,140,80,.6);color:#ffb080;font-family:monospace;font-size:12px;padding:8px 16px;border-radius:6px;box-shadow:0 6px 20px rgba(0,0,0,.6);pointer-events:none;transition:opacity .2s';
+      document.body.appendChild(el);
+    }
+    el.textContent = msg;
+    el.style.opacity = '1';
+    clearTimeout(el._t);
+    el._t = setTimeout(() => { el.style.opacity = '0'; }, 3200);
+  }
+
   document.getElementById('cgExportPng').addEventListener('click', async () => {
     const res = parseInt(document.getElementById('cgSphereRes').value, 10);
     showExport("Exporting Transparent 3D Sphere", `Rendering ${res}×${res} PNG`);
@@ -846,7 +860,7 @@
       await new Promise(r => setTimeout(r, 50));
       const cvs = await renderHighResAsync({ targetW: res, targetH: res, isEquirectangular: false, onProgress: updateProgress });
       cvs.toBlob(blob => { const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = `clouds_sphere_${res}p_seed${S.seed}.png`; a.click(); URL.revokeObjectURL(url); hideExport(); }, 'image/png');
-    } catch(err) { console.error(err); alert("Failed to export image."); hideExport(); }
+    } catch(err) { console.error(err); _toolToast("Failed to export image."); hideExport(); }
   });
 
   document.getElementById('cgExportEqui').addEventListener('click', async () => {
@@ -857,7 +871,7 @@
       await new Promise(r => setTimeout(r, 50));
       const cvs = await renderHighResAsync({ targetW: tw, targetH: th, isEquirectangular: true, onProgress: updateProgress });
       cvs.toBlob(blob => { const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = `clouds_equi_${tw}x${th}_seed${S.seed}.png`; a.click(); URL.revokeObjectURL(url); hideExport(); }, 'image/png');
-    } catch(err) { console.error(err); alert("Failed to export map."); hideExport(); }
+    } catch(err) { console.error(err); _toolToast("Failed to export map."); hideExport(); }
   });
 
   renderPaletteControls(); rebuildPaletteLUT(); render(previewRes);

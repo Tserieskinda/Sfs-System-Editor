@@ -40,7 +40,7 @@ const HELP_CONTENT = `
 
   ${_helpHeading('mountain', 'TERRAIN, SURFACE ROCKS &amp; ENVIRONMENTS')}
   <ul class="help-ul">
-    <li>Toggle <strong>LAND</strong> in the topbar to preview live heightmaps, oceans, SFS-accurate flat-zone transition ramps, and close-up <strong>surface rocks</strong>.</li>
+    <li>Terrain heightmaps, oceans, SFS-accurate flat-zone transition ramps, and close-up <strong>surface rocks</strong> render automatically and adapt resolution dynamically with camera zoom.</li>
     <li>Open the <strong>Environment (Globe)</strong> dropdown to toggle SOI circles, Atmosphere, Water, Fog, Post-Processing, Clouds, Front Clouds, Surface Texture, <strong>Surface Rocks</strong>, and <strong>Edge Shading</strong> (SFS limb darkening).</li>
     <li><strong>Accurate Depth Mode (Parallax Planets)</strong> — Enabled by default to visualize high-<code>positionZ</code> SFS parallax planets; toggle via <code>accurateDepth(false)</code> in the browser console.</li>
   </ul>
@@ -65,7 +65,7 @@ const HELP_CONTENT = `
   <ul class="help-ul">
     <li><strong>Multiplayer (Beta)</strong> — Free peer-to-peer WebRTC co-editing via Left Menu → Multiplayer. Claim bodies to edit without conflicts.</li>
     <li><strong>Export System</strong> — Left Menu → Export System packages your SFS <code>.zip</code>. Make sure the Space Centre is assigned to a valid body in System Settings.</li>
-    <li><strong>Lag Tips</strong> — Disable Post-Processing, Fog, or Surface Rocks in the Globe menu, lower the terrain resolution percentage next to LAND, or lock the sidebar while exploring close-up terrain.</li>
+    <li><strong>Lag Tips</strong> — Disable Post-Processing, Fog, or Surface Rocks in the Globe menu, or lock the sidebar while exploring close-up terrain.</li>
   </ul>
 </div>
 `;

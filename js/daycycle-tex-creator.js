@@ -554,8 +554,13 @@ const DC = (() => {
     setTimeout(() => { t.classList.remove('visible'); setTimeout(() => t.remove(), 400); }, 3000);
   }
 
-  function _exportTexture() {
-    const raw = prompt('Texture name:', 'DayCycleTex_' + Date.now());
+  async function _exportTexture() {
+    const raw = await appPrompt({
+      title: 'EXPORT TEXTURE',
+      message: 'Texture name:',
+      defaultValue: 'DayCycleTex_' + Date.now(),
+      confirmText: 'EXPORT',
+    });
     if (raw === null) return;
     const safeName = raw.trim().replace(/[^a-zA-Z0-9_\-]/g, '_') || ('DayCycleTex_' + Date.now());
 

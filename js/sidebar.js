@@ -314,24 +314,31 @@ function tagDdOpenUntagged() {
 }
 
 // Remove all tags with confirmation
-function tagDdRemoveAll() {
+async function tagDdRemoveAll() {
   const { total, untagged } = _tagDdCountStatus();
   const tagged = total - untagged;
   if(tagged === 0) {
-    alert('No tags to remove — all bodies are already untagged.');
+    showEditorToast('No tags to remove — all bodies are already untagged.', 'warn');
     return;
   }
-  const confirmed = confirm(
-    `Remove all tags from ${tagged} ${tagged===1?'body':'bodies'}?\n\n` +
-    `⚠ Warning: some features (like tag filtering in body search) won't work without tags, ` +
-    `and you'll have to tag all your bodies again manually if you remove them now.`
-  );
+  const dd = document.getElementById('tag-dropdown');
+  if (dd) { _tagDropOpen = false; dd.style.display = 'none'; }
+  const confirmed = await appConfirm({
+    title: 'REMOVE ALL TAGS?',
+    message:
+      `Remove all tags from ${tagged} ${tagged===1?'body':'bodies'}?\n\n` +
+      `Warning: features like tag filtering in body search won't work without tags, ` +
+      `and you'll have to tag all your bodies again manually if you remove them now.`,
+    confirmText: 'REMOVE ALL',
+    danger: true,
+  });
   if(!confirmed) return;
   Object.values(bodies).forEach(b => { delete b.data.editor; });
   // Refresh sidebar tag row if a body is open
   if(selectedBody && bodies[selectedBody]) fillTagRow(selectedBody);
   _tagDdRefreshStatus();
   pushUndo();
+  showEditorToast(`Removed tags from ${tagged} ${tagged===1?'body':'bodies'}.`, 'ok');
 }
 
 // Close tag dropdown on outside click
@@ -427,25 +434,100 @@ function getSatelliteNames(parentName){
   return result;
 }
 
+let _pendingDeleteCtx = null;
+
+function closeDeleteModal(){
+  _pendingDeleteCtx = null;
+  document.getElementById('modal-delete')?.classList.remove('open');
+}
+
+function openGroupDeleteModal(toDeleteList){
+  if(!toDeleteList || !toDeleteList.length) return;
+  _pendingDeleteCtx = { type: 'group', toDelete: [...toDeleteList] };
+  const modal = document.getElementById('modal-delete');
+  if(!modal) return;
+  const total = toDeleteList.length;
+  const nameEl = document.getElementById('del-name');
+  const descEl = document.getElementById('del-desc');
+  const satsEl = document.getElementById('del-satellites');
+  if(nameEl) nameEl.textContent = `${total} BOD${total === 1 ? 'Y' : 'IES'}`;
+  if(descEl) descEl.textContent = 'All selected bodies and their satellites will be permanently removed.';
+  if(satsEl){
+    const preview = toDeleteList.slice(0, 8).join(', ') + (toDeleteList.length > 8 ? ` (+${toDeleteList.length - 8} more)` : '');
+    satsEl.textContent = preview;
+  }
+  modal.classList.add('open');
+}
+
 function confirmDeleteBody(){
   if(!selectedBody || !bodies[selectedBody]) return;
   const sats = getSatelliteNames(selectedBody);
-  const total = sats.length;
-  const msg = total > 0
-    ? `Delete "${selectedBody}" and its ${total} satellite${total>1?'s':''} (${sats.join(', ')})?`
-    : `Delete "${selectedBody}"?`;
-  if(!confirm(msg)) return;
+  _pendingDeleteCtx = { type: 'single', target: selectedBody, sats };
+  const modal = document.getElementById('modal-delete');
+  if(!modal) return;
+  const nameEl = document.getElementById('del-name');
+  const descEl = document.getElementById('del-desc');
+  const satsEl = document.getElementById('del-satellites');
+  if(nameEl) nameEl.textContent = selectedBody;
+  if(descEl){
+    descEl.textContent = sats.length > 0
+      ? 'This body and all its satellites will be permanently removed.'
+      : 'This body will be permanently removed.';
+  }
+  if(satsEl){
+    satsEl.textContent = sats.length > 0
+      ? `Satellites (${sats.length}): ${sats.join(', ')}`
+      : '';
+  }
+  modal.classList.add('open');
+}
+
+function executeDeleteBody(){
+  const ctx = _pendingDeleteCtx;
+  closeDeleteModal();
+
+  if(ctx && ctx.type === 'group'){
+    const toDelete = ctx.toDelete.filter(n => !!bodies[n]);
+    if(!toDelete.length) return;
+    pushUndo();
+    const texturesToCheck = toDelete
+      .map(n => bodies[n]?.data?.FRONT_CLOUDS_DATA?.cloudsTexture)
+      .filter(Boolean);
+    toDelete.forEach(n => delete bodies[n]);
+    if(typeof _dncCleanupOrphanTexture === 'function'){
+      texturesToCheck.forEach(tex => _dncCleanupOrphanTexture(tex, null));
+    }
+    if(typeof exitGroupSelect === 'function') exitGroupSelect();
+    if(Object.keys(bodies).length === 0){
+      document.getElementById('empty-state')?.classList.remove('gone');
+    }
+    drawViewport();
+    if(typeof updateStatusBar === 'function') updateStatusBar();
+    syncAddBodyBtn();
+    if(typeof tagDdSyncBtn === 'function') tagDdSyncBtn();
+    if(typeof autosaveMarkDirty === 'function') autosaveMarkDirty(true);
+    return;
+  }
+
+  const target = (ctx && ctx.type === 'single' ? ctx.target : null) || selectedBody;
+  if(!target || !bodies[target]) return;
+  const sats = getSatelliteNames(target);
   pushUndo();
-  const toDelete = [selectedBody, ...sats];
+  const toDelete = [target, ...sats];
   const texturesToCheck = toDelete
     .map(n => bodies[n]?.data?.FRONT_CLOUDS_DATA?.cloudsTexture)
     .filter(Boolean);
   toDelete.forEach(n => delete bodies[n]);
   texturesToCheck.forEach(tex => _dncCleanupOrphanTexture(tex, null));
+  if(Object.keys(bodies).length === 0){
+    document.getElementById('empty-state')?.classList.remove('gone');
+  }
   closeSidebar();
+  if(typeof updateStatusBar === 'function') updateStatusBar();
   drawViewport();
   syncAddBodyBtn();
   if(typeof tagDdSyncBtn === 'function') tagDdSyncBtn();
+  if(typeof autosaveMarkDirty === 'function') autosaveMarkDirty(true);
 }
 
 // ── Change system center to an existing body (re-root the orbit tree) ────
@@ -456,10 +538,10 @@ function confirmDeleteBody(){
 function replaceCenterBody() {
   const names      = Object.keys(bodies);
   const centerName = names.find(n => bodies[n].isCenter);
-  if (!centerName) { alert('No system center found.'); return; }
+  if (!centerName) { showEditorToast('No system center found.', 'warn'); return; }
 
   const nonCenter = names.filter(n => !bodies[n].isCenter);
-  if (!nonCenter.length) { alert('No other bodies in the system to promote.'); return; }
+  if (!nonCenter.length) { showEditorToast('No other bodies in the system to promote.', 'warn'); return; }
 
   // Build / show modal
   let modal = document.getElementById('change-center-modal');
@@ -629,7 +711,7 @@ function _ccmApply(oldCenterName, newCenterName, recomputeDist, preserveEcc) {
   // Find path: newCenter → ... → oldCenter
   const path = _ccmPath(newCenterName, oldCenterName);
   if (!path) {
-    alert(`Cannot find path from "${newCenterName}" to "${oldCenterName}". Cannot re-root.`);
+    showEditorToast(`Cannot find path from "${newCenterName}" to "${oldCenterName}". Cannot re-root.`, 'warn');
     return;
   }
 
@@ -750,8 +832,9 @@ function replaceBodyPrompt(){
     if(!preset) return;
     pushUndo();
     const old = bodies[selectedBody];
-    const newData = normalizeDiffScaleKeys(JSON.parse(JSON.stringify(preset.data)));
-    if(old.data.ORBIT_DATA) newData.ORBIT_DATA = JSON.parse(JSON.stringify(old.data.ORBIT_DATA));
+    const _clone = typeof sfsClone === 'function' ? sfsClone : (o => JSON.parse(JSON.stringify(o)));
+    const newData = normalizeDiffScaleKeys(_clone(preset.data));
+    if(old.data.ORBIT_DATA) newData.ORBIT_DATA = _clone(old.data.ORBIT_DATA);
     else delete newData.ORBIT_DATA;
     bodies[selectedBody] = { data:newData, preset:preset.id, isCenter:old.isCenter, color:preset.color, glow:preset.glow, icon:preset.icon };
     closePreset();
@@ -791,21 +874,45 @@ function importBodyFromTxt(input){
         _legacyPending = { kind: 'addBody', items: [{ fileName: file.name, raw }] };
         showLegacyFormatNotice([file.name], 'single');
       } else {
-        alert('"' + file.name + '" uses the old pre-1.5 planet format and needs to be converted first.');
+        showEditorToast('"' + file.name + '" uses the old pre-1.5 planet format and needs to be converted first.', 'warn');
       }
       return;
     }
 
+    const origRaw = raw;
     // Lenient parse: same fixes as zip importer
     try {
-      raw = raw
-        .replace(/,\s*([}\]])/g, '$1')
-        .replace(/(\d)\.(?=[,\s}\]])/g, '$10');
+      raw = (typeof _sfsLenientJsonFix === 'function')
+        ? _sfsLenientJsonFix(raw)
+        : raw.replace(/,\s*([}\]])/g, '$1').replace(/(\d)\.(?=[,\s}\]])/g, '$1.0');
     } catch(_){}
 
     let bodyData;
-    try { bodyData = normalizeDiffScaleKeys(JSON.parse(raw)); }
-    catch(err) { alert('Could not parse .txt file:\n' + err.message); return; }
+    try {
+      const parse = typeof sfsSnapshotParse === 'function' ? sfsSnapshotParse : JSON.parse;
+      bodyData = normalizeDiffScaleKeys(parse(raw));
+    }
+    catch(err) {
+      if(typeof TxtErrorLog !== 'undefined'){
+        TxtErrorLog.add({ fileName: file.name, source: 'Upload TXT', raw: origRaw, error: err });
+      }
+      if(typeof showEditorToast === 'function'){
+        showEditorToast(`Rejected "${file.name}" — check Error Log`, 'warn');
+      }
+      return;
+    }
+
+    if(typeof TxtErrorLog !== 'undefined'){
+      const valRes = TxtErrorLog.validatePlanetData(bodyData, origRaw);
+      if(!valRes.ok){
+        TxtErrorLog.add({ fileName: file.name, source: 'Upload TXT', raw: origRaw, reason: valRes.reason, summary: valRes.summary, issues: valRes.issues });
+        if(typeof showEditorToast === 'function'){
+          showEditorToast(`Rejected "${file.name}" — check Error Log`, 'warn');
+        }
+        return;
+      }
+      TxtErrorLog.clearFile(file.name);
+    }
 
     _lcFinishAddBody(bodyData, file.name);
   };
@@ -836,7 +943,7 @@ function _lcFinishAddBody(bodyData, fileName){
   if(isForCenter){
     // Called from openPreset(true) — replace center slot
     if(existingCenter){
-      alert('A system center already exists. Remove it first.');
+      showEditorToast('A system center already exists. Remove it first.', 'warn');
       return;
     }
     delete bodyData.ORBIT_DATA;
@@ -894,7 +1001,7 @@ function _lcFinishAddBody(bodyData, fileName){
     const replaceMode = document.getElementById('prs-confirm-btn').textContent.includes('REPLACE');
     if(replaceMode && selectedBody && bodies[selectedBody]){
       const old = bodies[selectedBody];
-      if(old.data.ORBIT_DATA) bodyData.ORBIT_DATA = JSON.parse(JSON.stringify(old.data.ORBIT_DATA));
+      if(old.data.ORBIT_DATA) bodyData.ORBIT_DATA = (typeof sfsClone === 'function' ? sfsClone : (o => JSON.parse(JSON.stringify(o))))(old.data.ORBIT_DATA);
       else delete bodyData.ORBIT_DATA;
       name = selectedBody; // keep the same name slot
     } else if(bodyData.ORBIT_DATA){
@@ -1095,21 +1202,33 @@ function refreshJsonView(){
   if(!selectedBody) return;
   const b = bodies[selectedBody];
   if(!b) return;
-  const _jd = JSON.parse(JSON.stringify(b.data));
+  const _jd = typeof sfsClone === 'function' ? sfsClone(b.data) : JSON.parse(JSON.stringify(b.data));
   const { version: _jv, ..._jr } = _jd;
   const out = { version: _jv || '1.5', ..._jr };
   const el = document.getElementById('json-editor');
-  el.value = JSON.stringify(out, null, 2);
+  el.value = typeof sfsExportStringify === 'function' ? sfsExportStringify(out) : JSON.stringify(out, null, 2);
   el.style.borderColor = 'var(--ac15)';
   el.style.color = '#90d8a0';
   document.getElementById('json-error').style.display = 'none';
+}
+
+function _validateBodyJsonSemantics(parsed){
+  if(!parsed || typeof parsed !== 'object') return;
+  if(parsed.ORBIT_DATA && typeof parsed.ORBIT_DATA === 'object'){
+    const dir = parsed.ORBIT_DATA.direction;
+    if(dir !== undefined && (typeof dir !== 'number' || !Number.isInteger(dir))){
+      throw new Error('"ORBIT_DATA.direction" must be an integer (decimals are not allowed).');
+    }
+  }
 }
 
 function validateJsonEdit(text){
   const el = document.getElementById('json-editor');
   const err = document.getElementById('json-error');
   try {
-    JSON.parse(text);
+    const fixed = typeof _sfsLenientJsonFix === 'function' ? _sfsLenientJsonFix(text) : text;
+    const parsed = typeof sfsSnapshotParse === 'function' ? sfsSnapshotParse(fixed) : JSON.parse(fixed);
+    _validateBodyJsonSemantics(parsed);
     el.style.borderColor = 'rgba(48,200,100,.3)';
     el.style.color = '#90d8a0';
     err.style.display = 'none';
@@ -1125,7 +1244,10 @@ function applyJsonEdit(){
   if(!selectedBody) return;
   const text = document.getElementById('json-editor').value;
   try {
-    const parsed = normalizeDiffScaleKeys(JSON.parse(text));
+    const fixed = typeof _sfsLenientJsonFix === 'function' ? _sfsLenientJsonFix(text) : text;
+    const parse = typeof sfsSnapshotParse === 'function' ? sfsSnapshotParse : JSON.parse;
+    const parsed = normalizeDiffScaleKeys(parse(fixed));
+    _validateBodyJsonSemantics(parsed);
     // Keep the declared version (so a 1.7 system stays detected as 1.7 after a
     // JSON edit); the exporters fall back to '1.5' only when it is missing.
     if(parsed.version == null) delete parsed.version;
@@ -1154,15 +1276,27 @@ function _jsonAutoApply(text){
   clearTimeout(_jsonAutoApplyTimer);
   _jsonAutoApplyTimer = setTimeout(() => {
     try {
-      JSON.parse(text); // validate first — throws if invalid
+      const fixed = typeof _sfsLenientJsonFix === 'function' ? _sfsLenientJsonFix(text) : text;
+      const parsed = typeof sfsSnapshotParse === 'function' ? sfsSnapshotParse(fixed) : JSON.parse(fixed);
+      _validateBodyJsonSemantics(parsed);
       applyJsonEdit();
     } catch(e){ /* invalid JSON — wait for more input */ }
   }, 800);
 }
 
+// Parse a numeric input value accepting both "." and "," decimal separators.
+// Incomplete mid-edit strings like "-", ".", "-." return NaN without clobbering.
+function _parseDec(raw){
+  if(typeof raw === 'number') return raw;
+  const s = String(raw ?? '').trim().replace(/,/g, '.');
+  if(!s || s === '-' || s === '+' || s === '.' || s === '-.' || s === '+.') return NaN;
+  const n = Number(s);
+  return Number.isNaN(n) ? parseFloat(s) : n;
+}
+
 // Float value helper — like parseFloat but returns `fallback` only when the string is empty/NaN,
 // NOT when the parsed value is 0 or negative (unlike the `|| fallback` pattern).
-function _fv(str, fallback){ const n = parseFloat(str); return isNaN(n) ? fallback : n; }
+function _fv(str, fallback){ const n = _parseDec(str); return isNaN(n) ? fallback : n; }
 
 // Format a number for display in a sidebar input: high enough precision that
 // it never visibly truncates anything a person would type by hand (12
@@ -1185,7 +1319,14 @@ function onGravUnitChange() {
   const unitSel = document.getElementById('b-gravity-unit');
   if (!input || !unitSel) return;
   // Called only from the unit SELECT's onchange — convert displayed value to new unit
-  const raw = parseFloat(input.value);
+  const trimmed = input.value.trim();
+  if (/^nan$/i.test(trimmed)) {
+    input.value = 'NaN';
+    input.dataset.gravUnit = unitSel.value;
+    if (typeof liveSync === 'function') liveSync();
+    return;
+  }
+  const raw = _parseDec(trimmed);
   if (!isNaN(raw) && raw !== 0) {
     const prevUnit = input.dataset.gravUnit || 'ms2';
     const ms2 = _gravToMs2(raw, prevUnit);
@@ -1195,10 +1336,14 @@ function onGravUnitChange() {
   if (typeof liveSync === 'function') liveSync();
 }
 
-function getGravMs2() {
+function getGravMs2(fallback) {
   const input = document.getElementById('b-gravity');
   const unitSel = document.getElementById('b-gravity-unit');
-  const raw = parseFloat(input?.value) || 0;
+  const trimmed = (input?.value ?? '').trim();
+  if (/^nan$/i.test(trimmed)) return NaN;
+  if (trimmed === '') return fallback !== undefined ? fallback : 0;
+  const raw = _parseDec(trimmed);
+  if (!Number.isFinite(raw)) return fallback !== undefined ? fallback : 0;
   const unit = unitSel?.value || 'ms2';
   return _gravToMs2(raw, unit);
 }
@@ -1210,8 +1355,18 @@ function setGravDisplay(ms2) {
   // Don't overwrite a field the user is actively editing
   if (document.activeElement === input) return;
   const unit = unitSel?.value || 'ms2';
+  if (typeof ms2 === 'number' && Number.isNaN(ms2)) {
+    input.value = 'NaN';
+    input.dataset.gravUnit = unit;
+    return;
+  }
+  if (ms2 == null || ms2 === 0) {
+    input.value = '';
+    input.dataset.gravUnit = unit;
+    return;
+  }
   const v = _ms2ToGrav(ms2, unit);
-  input.value = ms2 !== 0 ? _fmtNum(v) : '';
+  input.value = _fmtNum(v);
   input.dataset.gravUnit = unit;
 }
 
@@ -1234,7 +1389,7 @@ function onSimpleKmChange(inputId) {
   const unitSel = document.getElementById(inputId + '-unit');
   if (!input || !unitSel) return;
   if (document.activeElement === input) return;  // don't clobber mid-edit
-  const raw = parseFloat(input.value);
+  const raw = _parseDec(input.value);
   if (isNaN(raw) || raw === 0) return;
   const newUnit = unitSel.value; // 'm' or 'km'
   const prevUnit = newUnit === 'km' ? 'm' : 'km';
@@ -1247,7 +1402,7 @@ function onSimpleKmChange(inputId) {
 function getSimpleKmMetres(inputId) {
   const input   = document.getElementById(inputId);
   const unitSel = document.getElementById(inputId + '-unit');
-  const raw = parseFloat(input?.value) || 0;
+  const raw = _parseDec(input?.value) || 0;
   const unit = unitSel?.value || 'm';
   return unit === 'km' ? raw * 1000 : raw;
 }
@@ -1275,7 +1430,7 @@ function syncSlider(id, min, max){
   const sl  = document.getElementById(id + '-sl');
   const val = document.getElementById(id + '-val');
   if(!inp || !sl) return;
-  const v = Math.max(min, Math.min(max, parseFloat(inp.value) || 0));
+  const v = Math.max(min, Math.min(max, _parseDec(inp.value) || 0));
   sl.value = v;
   sl.style.setProperty('--pct', _sliderPct(v, min, max));
   if(val) val.textContent = inp.value;
@@ -1697,7 +1852,10 @@ function fillSidebar(name){
   syncAopToRA();
   initSlider('or-ecc',0,0.999);
   initSlider('or-aop',-360,360);
-  setSelectVal('or-dir', String(OR.direction ?? 1));  // ?? not || so 0 is preserved
+  const _dirVal = (typeof OR.direction === 'number' && Number.isFinite(OR.direction))
+    ? (Number.isInteger(OR.direction) ? OR.direction : Math.trunc(OR.direction))
+    : 1;
+  setVal('or-dir', _dirVal);  // free integer direction; preserves 0
   setVal('or-soi',OR.multiplierSOI);
   const ssds=OR.soiDifficultyScale||{};
   // Same empty-string treatment as smaDifficultyScale above.
@@ -2052,12 +2210,13 @@ function flushSidebarEdits(){
     if(typeof finaliseRename === 'function') finaliseRename(nameInp.value);
   }
   // Synchronously commit all sidebar fields right now
+  const _ser = typeof sfsSnapshotStringify === 'function' ? sfsSnapshotStringify : JSON.stringify;
   if(!liveSync._undoPending){
-    liveSync._preEditSnapshot = JSON.stringify(bodies);
+    liveSync._preEditSnapshot = _ser(bodies);
   }
   _liveSyncNow();
   if(liveSync._preEditSnapshot){
-    const after = JSON.stringify(bodies);
+    const after = _ser(bodies);
     if(liveSync._preEditSnapshot !== after){
       undoStack.push(liveSync._preEditSnapshot);
       if(undoStack.length > MAX_UNDO) undoStack.shift();
@@ -2082,10 +2241,11 @@ function liveSync(){
 
   // Debounced undo: snapshot pre-edit state once, push after 800ms quiet
   if(!liveSync._undoPending){
+    const _ser = typeof sfsSnapshotStringify === 'function' ? sfsSnapshotStringify : JSON.stringify;
     liveSync._undoPending = true;
-    liveSync._preEditSnapshot = JSON.stringify(bodies);
+    liveSync._preEditSnapshot = _ser(bodies);
     setTimeout(()=>{
-      const after = JSON.stringify(bodies);
+      const after = _ser(bodies);
       if(liveSync._preEditSnapshot && liveSync._preEditSnapshot !== after){
         undoStack.push(liveSync._preEditSnapshot);
         if(undoStack.length > MAX_UNDO) undoStack.shift();
@@ -2140,12 +2300,25 @@ function _liveSyncNow(){
   function _sf(id, fallback) {
     const el = document.getElementById(id);
     if (!el) return fallback;
+    const n = _parseDec(el.value);
     if (el.id === _focusId) {
-      const n = parseFloat(el.value);
-      return isNaN(n) ? fallback : n;   // if mid-edit and value invalid, keep last good value
+      return Number.isFinite(n) ? n : fallback;   // if mid-edit and value invalid, keep last good value
     }
-    const n = parseFloat(el.value);
-    return isNaN(n) ? fallback : n;
+    return Number.isFinite(n) ? n : fallback;
+  }
+
+  function _si(id, fallback) {
+    const el = document.getElementById(id);
+    if (!el) return fallback;
+    const clean = String(el.value ?? '').replace(/[.,]\d*/g, '').replace(/[^0-9-]/g, '').replace(/(?!^)-/g, '');
+    if (clean !== el.value) el.value = clean;
+    const raw = clean.trim();
+    if (raw === '' || raw === '-') return fallback;
+    if (/^-?\d+$/.test(raw)) {
+      const n = parseInt(raw, 10);
+      return Number.isSafeInteger(n) ? n : fallback;
+    }
+    return fallback;
   }
 
   // Only invalidate terrain cache when a terrain-relevant field triggered the sync.
@@ -2160,7 +2333,8 @@ function _liveSyncNow(){
   // Non-center bodies always have orbit (it's mandatory)
   const _orbitAllowed = tog('or-has') || !b.isCenter;
   if(_orbitAllowed){
-    const dirRaw = document.getElementById('or-dir').value;
+    const _prevDir = (typeof d.ORBIT_DATA?.direction === 'number' && Number.isInteger(d.ORBIT_DATA.direction))
+      ? d.ORBIT_DATA.direction : 1;
     d.ORBIT_DATA = {
       parent:             val('or-par') || 'Sun',
       semiMajorAxis:      (() => {
@@ -2176,7 +2350,7 @@ function _liveSyncNow(){
       smaDifficultyScale: buildDiffScale('or-sn','or-sh','or-sr'),
       eccentricity:       Math.min(_sf('or-ecc', 0), 0.999),
       argumentOfPeriapsis:_sf('or-aop', 0),
-      direction:          parseInt(dirRaw),   // parseInt('0') = 0 correctly
+      direction:          _si('or-dir', _prevDir),
       multiplierSOI:      _sf('or-soi', 2.5),
       soiDifficultyScale: buildDiffScale('or-soin','or-soih','or-soir')
     };
@@ -2203,7 +2377,7 @@ function _liveSyncNow(){
   { const _rm = (typeof getRadiusDifficultyMult === 'function') ? getRadiusDifficultyMult(d.BASE_DATA) : 1;
     const _rv = getDistMetres('b-radius'); if(_rv) d.BASE_DATA.radius = _rm > 0 ? _rv / _rm : _rv; }
   d.BASE_DATA.radiusDifficultyScale = buildDiffScale('b-radius-n','b-radius-h','b-radius-r');
-  d.BASE_DATA.gravity             = getGravMs2() || d.BASE_DATA.gravity;
+  d.BASE_DATA.gravity             = getGravMs2(d.BASE_DATA.gravity);
   d.BASE_DATA.gravityDifficultyScale = buildDiffScale('b-grav-n','b-grav-h','b-grav-r');
   d.BASE_DATA.timewarpHeight      = _sf('b-twh', d.BASE_DATA.timewarpHeight);
   d.BASE_DATA.velocityArrowsHeight= _sf('b-vah', d.BASE_DATA.velocityArrowsHeight ?? 0);
@@ -2553,15 +2727,15 @@ function updateCloudStackPreview(){
 // + CLOUDS.height to use it.
 function fixCloudStacking(){
   const b = selectedBody && bodies[selectedBody];
-  if(!b){ alert('Select a body first.'); return; }
+  if(!b){ showEditorToast('Select a body first.', 'warn'); return; }
   const info = _cloudStackInfo();
-  if(!info){ alert('This body has no custom clouds texture set.'); return; }
-  if(!info.needsFix){ alert('No stacking detected — cloudSizeY is already ≤ 1.'); return; }
+  if(!info){ showEditorToast('This body has no custom clouds texture set.', 'warn'); return; }
+  if(!info.needsFix){ showEditorToast('No stacking detected — cloudSizeY is already ≤ 1.', 'warn'); return; }
 
   const oldName = info.CL.texture;
   const img = (typeof textureCache !== 'undefined') ? textureCache[oldName] : null;
   if(!img || !img.width || !img.height){
-    alert(`Texture "${oldName}" isn't loaded yet — open it in a texture picker preview first, then retry.`);
+    showEditorToast(`Texture "${oldName}" isn't loaded yet — open it in a texture picker preview first, then retry.`, 'warn');
     return;
   }
 
@@ -2803,7 +2977,7 @@ function normalizeDiffScaleKeys(bodyData){
 }
 
 function buildDiffScale(nId,hId,rId){
-  const n=parseFloat(val(nId)), h=parseFloat(val(hId)), r=parseFloat(val(rId));
+  const n=_parseDec(val(nId)), h=_parseDec(val(hId)), r=_parseDec(val(rId));
   const obj={};
   if(!isNaN(n)) obj.Normal=n;
   if(!isNaN(h)) obj.Hard=h;
@@ -3223,7 +3397,7 @@ function addDayNightCycle(opts){
   const centerName = Object.keys(bodies).find(n => bodies[n].isCenter);
   const targetName = (selectedBody && bodies[selectedBody]) ? selectedBody : centerName;
   if(!targetName){
-    alert('Add a planet first, then select it before generating a day/night cycle.');
+    showEditorToast('Add a planet first, then select it before generating a day/night cycle.', 'warn');
     return null;
   }
   const target = bodies[targetName];
@@ -3575,7 +3749,7 @@ if(typeof selectBody === 'function'){
     if(!_active() || !body || !bodies[body]) return;
     if(Collab.isLockedByOther(body)) return; // not ours to edit — don't send anything
     if(!_editBaseline || _editBaseline.body !== body){
-      _editBaseline = { body, data: JSON.parse(JSON.stringify(bodies[body].data)) };
+      _editBaseline = { body, data: typeof sfsClone === 'function' ? sfsClone(bodies[body].data) : JSON.parse(JSON.stringify(bodies[body].data)) };
     }
     const patch = _diff(_editBaseline.data, bodies[body].data);
     if(Object.keys(patch).length){
@@ -3680,7 +3854,7 @@ if(typeof selectBody === 'function'){
       Collab.requestLock(d.body);
       myLockedBody = d.body;
       lockOwner.set(d.body, Collab.getMyInfo().peerId);
-      _editBaseline = bodies[d.body] ? { body: d.body, data: JSON.parse(JSON.stringify(bodies[d.body].data)) } : null;
+      _editBaseline = bodies[d.body] ? { body: d.body, data: typeof sfsClone === 'function' ? sfsClone(bodies[d.body].data) : JSON.parse(JSON.stringify(bodies[d.body].data)) } : null;
     }
     if(selectedBody === d.body) _mpRenderLockState(d.body);
   });
@@ -3763,7 +3937,7 @@ if(typeof selectBody === 'function'){
         lockOwner.set(name, Collab.getMyInfo().peerId);
       }
     }
-    _editBaseline = (name && bodies[name]) ? { body: name, data: JSON.parse(JSON.stringify(bodies[name].data)) } : null;
+    _editBaseline = (name && bodies[name]) ? { body: name, data: typeof sfsClone === 'function' ? sfsClone(bodies[name].data) : JSON.parse(JSON.stringify(bodies[name].data)) } : null;
     _mpRenderLockState(name);
   };
 

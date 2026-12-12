@@ -179,10 +179,11 @@ function bsearchZoom(name){
 function downloadBodyTxt(name){
   const b = bodies[name];
   if(!b) return;
-  const _dd = JSON.parse(JSON.stringify(b.data));
+  const _dd = typeof sfsClone === 'function' ? sfsClone(b.data) : JSON.parse(JSON.stringify(b.data));
   const { version: _dv, editor: _etags, ..._dr } = _dd;
   const out = { version: _dv || '1.5', ..._dr, ...(_etags !== undefined ? { editor: _etags } : {}) };
-  const blob = new Blob([JSON.stringify(out, null, 2)], {type:'text/plain'});
+  const txt = typeof sfsExportStringify === 'function' ? sfsExportStringify(out) : JSON.stringify(out, null, 2);
+  const blob = new Blob([txt], {type:'text/plain'});
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = name + '.txt';
