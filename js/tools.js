@@ -1355,10 +1355,10 @@ function _pscDrawBody(ctx, b, name, cx, cy, displayR, r_m){
   const d = b.data || {};
   const BD = d.BASE_DATA || {};
   // mapColor is 0–1 range in SFS data
-  const mc = BD.mapColor || {r:0.5,g:0.55,b:0.7,a:1};
-  const mr = Math.round((mc.r||0.5)*255);
-  const mg = Math.round((mc.g||0.55)*255);
-  const mb = Math.round((mc.b||0.7)*255);
+  const mc = BD.mapColor || {};
+  const mr = Number.isFinite(mc.r) ? Math.max(0, Math.min(255, Math.round(mc.r*255))) : 128;
+  const mg = Number.isFinite(mc.g) ? Math.max(0, Math.min(255, Math.round(mc.g*255))) : 140;
+  const mb = Number.isFinite(mc.b) ? Math.max(0, Math.min(255, Math.round(mc.b*255))) : 179;
   const baseColor = `rgb(${mr},${mg},${mb})`;
 
   ctx.save();

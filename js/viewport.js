@@ -453,12 +453,12 @@ function toggleFcDebug(){
 if(typeof window !== 'undefined') window.toggleFcDebug = toggleFcDebug;
 
 // ── Accurate Depth Mode (global Z-sorting & parallax planet visualization) ──
-// Toggle from the browser console with toggleAccurateDepth() or accurateDepth().
+// Enabled by default. Toggle from the browser console with toggleAccurateDepth() or accurateDepth().
 // When ON, all visual layers (star glow, rings, atmosphere gradients, body cores,
 // front clouds) across ALL bodies are sorted globally by SFS positionZ instead of
 // per-parent hierarchy depth, enabling SFS parallax planets (radius~0 + large
 // GRADIENT.positionZ + GRADIENT.height).
-let _accurateDepthMode = false;
+let _accurateDepthMode = true;
 function toggleAccurateDepth(force){
   _accurateDepthMode = (typeof force === 'boolean') ? force : !_accurateDepthMode;
   console.log('[ACCURATE_DEPTH]', _accurateDepthMode ? 'ON (3D perspective Z-parallax + SFS SortingLayer depth enabled, FOV 38°)' : 'OFF');
@@ -965,6 +965,15 @@ function drawViewport(){
 // A known rare edge case remains (extreme radius + shallow local terrain +
 // deep zoom can hit float32 precision limits in the canvas transform,
 // producing blocky terrain) — accepted for now, not fixed.
+
+// Safe mapColor (0-1 float -> 0-255 int) helper — handles empty {} or partial C# Color objects without NaN
+function _safeMapRGB(mc, dr, dg, db){
+  return [
+    Number.isFinite(mc?.r) ? Math.max(0, Math.min(255, Math.round(mc.r * 255))) : dr,
+    Number.isFinite(mc?.g) ? Math.max(0, Math.min(255, Math.round(mc.g * 255))) : dg,
+    Number.isFinite(mc?.b) ? Math.max(0, Math.min(255, Math.round(mc.b * 255))) : db,
+  ];
+}
 
 // ── Post-processing helpers (mirrors SFS PostProcessingModule.cs + WorldView.cs + PostProcessing.cs) ──
 const _SFS_DEFAULT_PP_KEY = Object.freeze({
@@ -2261,7 +2270,7 @@ function _drawViewportNow(){
       }
     }
     let _anyProjOnScreen = false;
-    if((b.data.ATMOSPHERE_PHYSICS_DATA || !_effectiveHasTerrain || _isVfxZero || (_accurateDepthMode && Math.abs(_atmoGradZ) > 1)) && b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT){
+    if(b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT){
       const _GRD = b.data.ATMOSPHERE_VISUALS_DATA.GRADIENT;
       const _cAtmoMult = _atmoMultDepth;
       const _outerM = (_isVfxZero ? (_GRD.height || 0) : ((b.data.ATMOSPHERE_PHYSICS_DATA?.height || 0) + (_GRD.height || 0))) * _cAtmoMult;
@@ -2357,9 +2366,10 @@ function _drawViewportNow(){
        _isPlainIconBody(b)){
       const _fA = bodyFadeA;
       const _mc = b.data.BASE_DATA?.mapColor;
-      const _fr = Math.max(0, (_mc ? Math.min(255, Math.round(_mc.r * 255)) : 170) - 20);
-      const _fg = Math.max(0, (_mc ? Math.min(255, Math.round(_mc.g * 255)) : 170) - 20);
-      const _fb = Math.max(0, (_mc ? Math.min(255, Math.round(_mc.b * 255)) : 204) - 20);
+      const [_mcr, _mcg, _mcb] = _safeMapRGB(_mc, 170, 170, 204);
+      const _fr = Math.max(0, _mcr - 20);
+      const _fg = Math.max(0, _mcg - 20);
+      const _fb = Math.max(0, _mcb - 20);
       const _iconFade = Math.max(0, Math.min(1, 1 - (physR_px - 8) / 22));
       if(_iconFade > 0){
         _runDepth(1, 10, 0, 0, () => {
@@ -2398,11 +2408,15 @@ function _drawViewportNow(){
     const _atmoH_m  = (b.data.ATMOSPHERE_PHYSICS_DATA?.height || 0) * getAtmoDifficultyMult(b.data);
     const _gradH_m  = (b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT?.height || _atmoH_m) * getAtmoDifficultyMult(b.data);
     const _R_eff_px = _isVfxZero ? 0 : (bodyRadius_m * radiusMult);
+    // Visual gradient renders whenever GRADIENT texture + height > 0, even with NO physical atmosphere.
+    const _hasVisualGrad = !!(
+      b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT?.texture &&
+      b.data.ATMOSPHERE_VISUALS_DATA.GRADIENT.texture !== 'None'
+    ) && _gradH_m > 0;
     // Physics-less gradient carrier (VFX shell / parallax planet): visual gradient alone defines extent.
-    const _gradOnly = !b.data.ATMOSPHERE_PHYSICS_DATA && !_effectiveHasTerrain &&
-      !!(b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT?.texture && b.data.ATMOSPHERE_VISUALS_DATA.GRADIENT.texture !== 'None') &&
-      _gradH_m > 0;
-    const _atmoOuterPx = (_atmoH_m > 0 || _gradOnly)
+    const _gradOnly = (!b.data.ATMOSPHERE_PHYSICS_DATA || (b.data.ATMOSPHERE_PHYSICS_DATA.height || 0) <= 0) &&
+      !_effectiveHasTerrain && _hasVisualGrad;
+    const _atmoOuterPx = (_atmoH_m > 0 || _hasVisualGrad)
       ? (_isVfxZero ? (_gradH_m * scale * vpZ) : (physR_px * (_R_eff_px + _gradH_m) / _R_eff_px))
       : physR_px;
     const _projAtmoOuterPx = _atmoProj.visible ? (_atmoOuterPx * _atmoProj.persp) : 0;
@@ -2642,7 +2656,7 @@ function _drawViewportNow(){
     const _atmoSrcReady0 = !!(
       envFlags.atmo &&
       (!envFlags.heightmaps || _isParallaxGrad) &&
-      ((b.data.ATMOSPHERE_PHYSICS_DATA && (b.data.ATMOSPHERE_PHYSICS_DATA.height || 0) > 0) || _gradOnly || _isParallaxGrad) &&
+      _hasVisualGrad &&
       atmoTex0 && atmoTex0 !== 'None' &&
       textureCache[atmoTex0]?.complete &&
       textureCache[atmoTex0].naturalWidth > 0
@@ -2673,15 +2687,13 @@ function _drawViewportNow(){
       }
     }
 
-    if(envFlags.atmo && (!envFlags.heightmaps || _isParallaxGrad) && _atmoProj.visible && atmoFade > 0 && (b.data.ATMOSPHERE_PHYSICS_DATA || _gradOnly || _isParallaxGrad) && b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT){
-      const APD = b.data.ATMOSPHERE_PHYSICS_DATA || {};
+    if(envFlags.atmo && (!envFlags.heightmaps || _isParallaxGrad) && _atmoProj.visible && atmoFade > 0 && b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT){
       const GRD = b.data.ATMOSPHERE_VISUALS_DATA.GRADIENT;
-      const atmosH_m = (APD.height || 0) * getAtmoDifficultyMult(b.data);
       const gradH_m  = _gradH_m;
       const atmoTex  = GRD.texture;
       const _gradZ   = _atmoGradZ;
 
-      if((atmosH_m > 0 || _gradOnly || _isParallaxGrad) && atmoTex && atmoTex !== 'None'){
+      if(gradH_m > 0 && atmoTex && atmoTex !== 'None'){
         const srcImg = textureCache[atmoTex];
         if(srcImg && srcImg.complete && srcImg.naturalWidth > 0){
           const R_eff_px_atmo = Math.max(1e-6, bodyRadius_m * radiusMult);
@@ -2977,9 +2989,7 @@ function _drawViewportNow(){
         const isStationary = (b.data.ORBIT_DATA?.direction ?? 1) === 0;
         const isBarycentre = b.preset === 'barycentre' ||
           (atmoH === 0 && atmoD === 0 && gradH === 0 && !hasCollider && isStationary);
-        const mr = isBarycentre ? 102 : (mc ? Math.min(255, Math.round(mc.r * 255)) : 170);
-        const mg = isBarycentre ? 102 : (mc ? Math.min(255, Math.round(mc.g * 255)) : 170);
-        const mb = isBarycentre ? 136 : (mc ? Math.min(255, Math.round(mc.b * 255)) : 204);
+        const [mr, mg, mb] = isBarycentre ? [102, 102, 136] : _safeMapRGB(mc, 170, 170, 204);
         if(!drawViewport._iconColCache) drawViewport._iconColCache = {};
         const icKey = `${mr},${mg},${mb}`;
         if(!drawViewport._iconColCache[icKey]){
@@ -3786,21 +3796,28 @@ function _drawViewportNow(){
           if(dist >= last.distance) return last.color;
           for(let i = 0; i < sorted.length - 1; i++){
             if(dist <= sorted[i+1].distance){
-              const t = (dist - sorted[i].distance) / (sorted[i+1].distance - sorted[i].distance);
-              const a = sorted[i].color, b = sorted[i+1].color;
-              return { r: a.r+(b.r-a.r)*t, g: a.g+(b.g-a.g)*t,
-                       b: a.b+(b.b-a.b)*t, a: a.a+(b.a-a.a)*t };
+              const span = sorted[i+1].distance - sorted[i].distance;
+              const t = span > 0 ? (dist - sorted[i].distance) / span : 0;
+              const ca = sorted[i].color || {}, cb = sorted[i+1].color || {};
+              const ar = ca.r ?? 0, ag = ca.g ?? 0, ab = ca.b ?? 0, aa = ca.a ?? 0;
+              const br = cb.r ?? 0, bg = cb.g ?? 0, bb = cb.b ?? 0, ba = cb.a ?? 0;
+              return { r: ar+(br-ar)*t, g: ag+(bg-ag)*t, b: ab+(bb-ab)*t, a: aa+(ba-aa)*t };
             }
           }
-          return last.color;
+          return last.color || { r: 0, g: 0, b: 0, a: 0 };
         };
-        const fogColor = evalFog(fogKeys, bodyRadius_m);
-        const {r:fr, g:fg, b:fb, a:fa} = fogColor;
-        const fogAlpha = Math.min(1, fa * dbgFogOpacity);
+        const fogColor = evalFog(fogKeys, bodyRadius_m) || {};
+        const fr = Number.isFinite(fogColor.r) ? fogColor.r : 0;
+        const fg = Number.isFinite(fogColor.g) ? fogColor.g : 0;
+        const fb = Number.isFinite(fogColor.b) ? fogColor.b : 0;
+        const fa = Number.isFinite(fogColor.a) ? fogColor.a : 0;
+        const fogAlpha = Math.max(0, Math.min(1, fa * dbgFogOpacity));
         const fogR_px = physR_px;
         if(fogAlpha > 0.005 && Number.isFinite(fogR_px) && fogR_px > 0.5 &&
            sp.x + fogR_px > 0 && sp.x - fogR_px < W && sp.y + fogR_px > 0 && sp.y - fogR_px < H){
-          const frI = Math.round(fr*255), fgI = Math.round(fg*255), fbI = Math.round(fb*255);
+          const frI = Math.max(0, Math.min(255, Math.round(fr*255)));
+          const fgI = Math.max(0, Math.min(255, Math.round(fg*255)));
+          const fbI = Math.max(0, Math.min(255, Math.round(fb*255)));
           const fogCacheKey = 'fog:' + frI + ',' + fgI + ',' + fbI + ',' + fogAlpha.toFixed(4);
           if(!drawViewport._fogCache) drawViewport._fogCache = {};
           let fogCanvas = _objCacheGet(drawViewport._fogCache, fogCacheKey);
@@ -5802,10 +5819,7 @@ function drawTerrainBody(ctx, b, bodyName, sp, physR_px, radius_m, mapColor, N, 
     // and _terrPath is already cached above for downstream reuse.
   } else {
     // Fallback: flat mapColor disc (no texture loaded)
-    const mc = mapColor;
-    const mr = mc ? Math.min(255, Math.round(mc.r * 255)) : 100;
-    const mg = mc ? Math.min(255, Math.round(mc.g * 255)) : 100;
-    const mb = mc ? Math.min(255, Math.round(mc.b * 255)) : 120;
+    const [mr, mg, mb] = _safeMapRGB(mapColor, 100, 100, 120);
 
     ctx.save();
     ctx.translate(sp.x, sp.y);

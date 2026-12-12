@@ -124,9 +124,13 @@ function _bsearchRebuildNow(){
               : r + ' km';
 
     // Map-color sphere icon
-    const _mc  = b.data.BASE_DATA?.mapColor || {r:0.6,g:0.6,b:0.8,a:1};
-    const _hdr = Math.max(1,_mc.r,_mc.g,_mc.b);
-    const _r   = Math.min(1,_mc.r/_hdr), _g = Math.min(1,_mc.g/_hdr), _bb = Math.min(1,_mc.b/_hdr), _a = Math.min(1,_mc.a??1);
+    const _mc  = b.data.BASE_DATA?.mapColor || {};
+    const _mr  = Number.isFinite(_mc.r) ? _mc.r : 0.6;
+    const _mg  = Number.isFinite(_mc.g) ? _mc.g : 0.6;
+    const _mb  = Number.isFinite(_mc.b) ? _mc.b : 0.8;
+    const _ma  = Number.isFinite(_mc.a) ? _mc.a : 1;
+    const _hdr = Math.max(1,_mr,_mg,_mb);
+    const _r   = Math.max(0,Math.min(1,_mr/_hdr)), _g = Math.max(0,Math.min(1,_mg/_hdr)), _bb = Math.max(0,Math.min(1,_mb/_hdr)), _a = Math.max(0,Math.min(1,_ma));
     const _hex = v => Math.round(v*255).toString(16).padStart(2,'0');
     const _base = `#${_hex(_r)}${_hex(_g)}${_hex(_bb)}`;
     const _hi   = `#${_hex(Math.min(1,_r+.42))}${_hex(Math.min(1,_g+.42))}${_hex(Math.min(1,_bb+.42))}`;

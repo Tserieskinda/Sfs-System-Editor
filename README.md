@@ -56,7 +56,7 @@ Click any body in the viewport to open the editing sidebar:
 
 - **LAND Mode & Resolution:** Toggle **LAND** in the topbar to render live heightmaps, water-land interaction, flat zones (with smooth SFS-accurate transition ramps), and close-up **surface rocks** that stay crisp all the way down to ground level.
 - **Environment Menu (Globe Icon):** Toggle individual layers on or off: SOI Circles, Atmosphere, Water, Fog, Post-Processing, Clouds, Front Clouds, Surface Texture, **Surface Rocks**, and **Edge Shading** (SFS-accurate limb darkening & star-lit rim).
-- **Accurate Depth Mode (Parallax Planets):** Open the browser developer console and run `accurateDepth(true)` (or `sfsDepth(true)`) to enable accurate Z-depth sorting for SFS `positionZ` parallax planet effects.
+- **Accurate Depth Mode (Parallax Planets):** Enabled by default for accurate Z-depth sorting and SFS `positionZ` parallax planet effects (toggle via `accurateDepth(false)` in the browser developer console).
 
 ---
 

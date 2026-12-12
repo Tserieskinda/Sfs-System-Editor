@@ -42,7 +42,7 @@ const HELP_CONTENT = `
   <ul class="help-ul">
     <li>Toggle <strong>LAND</strong> in the topbar to preview live heightmaps, oceans, SFS-accurate flat-zone transition ramps, and close-up <strong>surface rocks</strong>.</li>
     <li>Open the <strong>Environment (Globe)</strong> dropdown to toggle SOI circles, Atmosphere, Water, Fog, Post-Processing, Clouds, Front Clouds, Surface Texture, <strong>Surface Rocks</strong>, and <strong>Edge Shading</strong> (SFS limb darkening).</li>
-    <li><strong>Accurate Depth Mode (Parallax Planets)</strong> — Run <code>accurateDepth(true)</code> in the browser console to visualize high-<code>positionZ</code> SFS parallax planets.</li>
+    <li><strong>Accurate Depth Mode (Parallax Planets)</strong> — Enabled by default to visualize high-<code>positionZ</code> SFS parallax planets; toggle via <code>accurateDepth(false)</code> in the browser console.</li>
   </ul>
 
   ${_helpHeading('compass', 'ASTRO LAB &amp; PRACTICAL TOOLS')}
