@@ -1,6 +1,6 @@
 /**
  * themes.js — 5 UI Themes (with Open-Source SVG Icon Pack Styles) +
- *             PC/Tablet Resizable Bottom-Dock Sidebar Controller (v6.0)
+ *             PC/Tablet Resizable Bottom-Dock Sidebar Controller (v6.1)
  *
  * Themes:
  *   1. legacy     — Classic SFS System Editor UI (Lucide Icons)

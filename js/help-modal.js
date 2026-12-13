@@ -1,5 +1,5 @@
-// Help Modal Handler — v6.0
-// Displays the complete v6.0 tutorial (synced with README.md) using crisp SVG icons.
+// Help Modal Handler — v6.1
+// Displays the complete v6.1 tutorial (synced with README.md) using crisp SVG icons.
 
 function _helpHeading(iconId, title){
   return `<div class="help-sec-h"><svg class="icon" style="width:14px;height:14px;vertical-align:-2px;margin-right:6px;color:var(--sky2)"><use href="#icon-${iconId}"></use></svg><strong>${title}</strong></div>`;
@@ -9,7 +9,7 @@ const HELP_CONTENT = `
 <div class="help-doc">
   <div class="help-hero-line">
     <svg class="icon" style="width:18px;height:18px;vertical-align:-3px;margin-right:6px;color:var(--sky2)"><use href="#icon-globe"></use></svg>
-    <strong>SFS SYSTEM EDITOR — v6.0 GUIDE</strong>
+    <strong>SFS SYSTEM EDITOR — v6.1 GUIDE</strong>
   </div>
   <p class="help-p">A browser-based planetary system editor for Spaceflight Simulator with live orbital &amp; terrain rendering, heightmap tools, procedural generation, texture creators, real-time WebRTC multiplayer, and featured community packs.</p>
 

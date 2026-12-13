@@ -1,5 +1,5 @@
 /**
- * explorer-tools.js — Practical Astrodynamics & Surface Survey Suite (v6.0)
+ * explorer-tools.js — Practical Astrodynamics & Surface Survey Suite (v6.1)
  * Three real, physics-driven tools operating on the live system:
  *   1. Landing & Base Location Finder (evaluates actual terrain heightmaps + water)
  *   2. Orbital Delta-v Calculator (real μ = g·R², Hohmann transfers across parent trees, atmo drag)
