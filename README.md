@@ -1,4 +1,4 @@
-# SFS System Editor — v6.0 Tutorial & Guide
+# SFS System Editor — v6.1 Tutorial & Guide
 
 A browser-based planetary system editor for **Spaceflight Simulator (SFS)** with live orbital & terrain preview, heightmap tools, procedural generation, texture creators, real-time WebRTC multiplayer, and featured community systems.
 
