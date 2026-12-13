@@ -2028,13 +2028,16 @@ function pgPresetsAdd() {
 
   let parsed = null;
   try {
-    let fixed = jsonTxt
-      .replace(/,(\s*[}\]])/g, '$1')
-      .replace(/(\d)\.(?=[,\s}\]])/g, '$10')
-      .replace(/:\s*Infinity\b/g,  ': 1e38')
-      .replace(/:\s*-Infinity\b/g, ': -1e38')
-      .replace(/:\s*NaN\b/g,       ': 0');
-    parsed = JSON.parse(fixed);
+    const fixed = typeof _sfsLenientJsonFix === 'function'
+      ? _sfsLenientJsonFix(jsonTxt)
+      : jsonTxt
+          .replace(/,(\s*[}\]])/g, '$1')
+          .replace(/(?<![0-9.])([+-]?)\.(\d+(?:[eE][+-]?\d+)?)/g, (_, sg, fr) => (sg === '-' ? '-0.' : '0.') + fr)
+          .replace(/(\d+)\.(?=[,\s}\]])/g, '$1.0')
+          .replace(/:\s*Infinity\b/g,  ': 1e38')
+          .replace(/:\s*-Infinity\b/g, ': -1e38')
+          .replace(/:\s*(?:"[Nn][Aa][Nn]"|[Nn][Aa][Nn]\b)/g, ': 0');
+    parsed = typeof sfsSnapshotParse === 'function' ? sfsSnapshotParse(fixed) : JSON.parse(fixed);
   } catch(e) {
     showErr('Invalid JSON: ' + e.message);
     return;

@@ -354,6 +354,25 @@ addEventListener('mousemove', e => {
   dragSX=e.clientX; dragSY=e.clientY;
   drawViewport();
 });
+vp.addEventListener('mousemove', e => {
+  if(dragging || dragOrbitMode || typeof window._hitTestLandmark !== 'function') return;
+  const rect = vp.getBoundingClientRect();
+  const hit = window._hitTestLandmark(e.clientX - rect.left, e.clientY - rect.top);
+  const prev = window._hoveredLandmark;
+  const changed = (hit?.body || null) !== (prev?.body || null) || (hit?.idx ?? -1) !== (prev?.idx ?? -1);
+  if(changed){
+    window._hoveredLandmark = hit;
+    vp.style.cursor = hit ? 'pointer' : '';
+    drawViewport();
+  }
+});
+vp.addEventListener('mouseleave', () => {
+  if(window._hoveredLandmark && !window._hoveredLandmark.fromSidebar){
+    window._hoveredLandmark = null;
+    if(!dragOrbitMode) vp.style.cursor = '';
+    drawViewport();
+  }
+});
 addEventListener('mouseup', e => {
   if(typeof imgMouseUp === 'function') imgMouseUp();
   _imgConsumedDown = false;

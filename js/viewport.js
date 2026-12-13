@@ -461,7 +461,9 @@ if(typeof window !== 'undefined') window.toggleFcDebug = toggleFcDebug;
 let _accurateDepthMode = true;
 function toggleAccurateDepth(force){
   _accurateDepthMode = (typeof force === 'boolean') ? force : !_accurateDepthMode;
+  if(typeof envFlags !== 'undefined') envFlags.accurateDepth = _accurateDepthMode;
   console.log('[ACCURATE_DEPTH]', _accurateDepthMode ? 'ON (3D perspective Z-parallax + SFS SortingLayer depth enabled, FOV 38°)' : 'OFF');
+  if(typeof _syncEnvButtons === 'function') _syncEnvButtons();
   if(typeof drawViewport === 'function') drawViewport();
   return _accurateDepthMode;
 }
@@ -482,30 +484,32 @@ if(typeof window !== 'undefined'){
 
 // ── Environment render flags ──
 const envFlags = {
-  soi:         true,
-  atmo:        true,
-  clouds:      true,
-  fclouds:     true,
-  fog:         true,
-  water:       true,
-  surface:     true,
-  rocks:       true,
-  edgeShading: true,
-  physAtmo:    false,
-  postProc:    true,
-  heightmaps:  false,
+  soi:           true,
+  atmo:          true,
+  clouds:        true,
+  fclouds:       true,
+  fog:           true,
+  water:         true,
+  surface:       true,
+  rocks:         true,
+  edgeShading:   true,
+  physAtmo:      false,
+  postProc:      true,
+  accurateDepth: true,
+  heightmaps:    true,
 };
 
 function toggleEnvFlag(key){
   envFlags[key] = !envFlags[key];
   if(typeof SFX !== 'undefined') SFX.click();
+  if(key === 'accurateDepth'){
+    toggleAccurateDepth(envFlags.accurateDepth);
+    return;
+  }
   // Keep legacy alias in sync
   if(key === 'fclouds') showFrontClouds = envFlags.fclouds;
   // Remove GPU tint filter from canvas when post-proc is turned off
   if(key === 'postProc' && !envFlags.postProc) _clearPostProcessingFilter();
-  // Invalidate clip path cache when heightmaps toggled so the smooth/terrain
-  // disc is redrawn correctly on the next frame
-  if(key === 'heightmaps') invalidateTerrainCache('*');
   _syncEnvButtons();
   drawViewport();
 }
@@ -547,7 +551,7 @@ function toggleSOI(){ toggleEnvFlag('soi'); }
 //   2. gravity     *= gravityDifficultyScale[diff]  (default 1.0 — rarely overridden)
 //   3. mass         = gravity × radius²             (Kepler.GetMass)
 //   4. sma         *= smaDifficultyScale[diff]      (default Normal=1, Hard=2, Realistic=20)
-//   5. multiplierSOI *= soiDifficultyScale[diff]    (default 1.0 — rarely overridden)
+//   5. multiplierSOI *= soiDifficultyScale[diff]    (default multiplierSOI = 0, scale default 1.0)
 //   6. SOI          = sma × (mass_body/mass_parent)^0.4 × multiplierSOI
 //
 // Bodies with no ORBIT_DATA parent get SOI = Infinity (system center).
@@ -591,7 +595,9 @@ function computeSOI_m(name){
   // (mirrors Difficulty.ScalePlanetData: planet.orbit.multiplierSOI *= SoiScale(planet))
   const sds      = od.soiDifficultyScale || {};
   const soiDiff  = (sds[viewDiffKey] != null) ? sds[viewDiffKey] : 1.0;
-  const soiMult  = (od.multiplierSOI ?? 1.0) * soiDiff;
+  const _rawSoi  = od.multiplierSOI;
+  const _baseSoi = (_rawSoi === '' || _rawSoi == null) ? 0 : Number(_rawSoi);
+  const soiMult  = (Number.isFinite(_baseSoi) ? _baseSoi : 0) * soiDiff;
 
   // Core formula: SOI = sma × (mass_body / mass_parent)^0.4 × multiplierSOI
   const soi = sma_eff * Math.pow(mass_b / mass_p, 0.4) * soiMult;
@@ -614,9 +620,12 @@ function updateSOIDisplay(){
   const od = bodies[selectedBody]?.data?.ORBIT_DATA;
   if(!od || !od.parent){el.textContent=''; return;}
   // Temporarily patch the live multiplier value into the data so computeSOI_m sees it
-  const inputVal = parseFloat(document.getElementById('or-soi')?.value);
+  const _rawSoiStr = document.getElementById('or-soi')?.value;
+  const inputVal = (_rawSoiStr != null && _rawSoiStr.trim() === '')
+    ? 0
+    : (typeof _parseDec === 'function' ? _parseDec(_rawSoiStr) : parseFloat(_rawSoiStr));
   const prev = od.multiplierSOI;
-  if(!isNaN(inputVal)) od.multiplierSOI = inputVal;
+  if(Number.isFinite(inputVal)) od.multiplierSOI = inputVal;
   const soi_m = computeSOI_m(selectedBody);
   od.multiplierSOI = prev; // restore
   const fmt = _fmtSOI_m(soi_m);
@@ -1056,8 +1065,9 @@ function _resolveSfsPostProcessing(names, centerName, scl){
     const b = bodies[n];
     if(!b || b.isCenter || b.preset === 'barycentre' || isDayNightCarrier(n)) continue;
     // Skip bodies without real gravity or SOI (VFX carriers have no real SOI)
-    if((b.data?.BASE_DATA?.gravity ?? 0) <= 0) continue;
-    if(b.data?.ORBIT_DATA && (b.data.ORBIT_DATA.multiplierSOI ?? 1) <= 0) continue;
+    const _gRaw = b.data?.BASE_DATA?.gravity;
+    if(!Number.isFinite(_gRaw) || _gRaw <= 0) continue;
+    if(b.data?.ORBIT_DATA && (b.data.ORBIT_DATA.multiplierSOI ?? 0) <= 0) continue;
     const wp = bodyWorldPos[n];
     if(!wp) continue;
     const rad_m = (b.data?.BASE_DATA?.radius || 0) * getRadiusDifficultyMult(b.data?.BASE_DATA);
@@ -1429,6 +1439,17 @@ function isDayNightCarrier(n){
   return DN_CARRIER_NAME_RE.test(n);
 }
 
+// Power-of-2 zoom-dependent texture sizing (128px, 256px, 512px, 1024px, etc.)
+// capped at native texture max dimension, preserving full culling.
+function _zoomPowerOf2Size(screenPx, nativeMax = 2048) {
+  const target = Math.max(64, Math.round(screenPx));
+  let sz = 128;
+  while (sz < target && sz < 2048 && sz < nativeMax) {
+    sz *= 2;
+  }
+  return Math.min(sz, nativeMax || 2048);
+}
+
 // Per-body effective detail fraction (0-1), combining three independent
 // inputs into the one number every terrain/texture-resolution read below
 // actually uses:
@@ -1541,7 +1562,57 @@ function _promoteReferencedTextures(){
   }
 }
 
+window._hoveredLandmark = window._hoveredLandmark || null;
+let _lmHitTargets = [];
+
+function _lmNormAngleDegGlobal(a){ while(a>180) a-=360; while(a<=-180) a+=360; return a; }
+
+window._hitTestLandmark = function(mx, my){
+  let best = null;
+  let bestScore = Infinity;
+  for(let i = _lmHitTargets.length - 1; i >= 0; i--){
+    const t = _lmHitTargets[i];
+    const dDot = Math.hypot(mx - t.lx, my - t.ly);
+    const inLabel = mx >= t.lx - t.labelHalfW && mx <= t.lx + t.labelHalfW &&
+                    my >= t.ly - 24 && my <= t.ly + 4;
+    if(dDot <= 13 || inLabel){
+      const score = dDot; // prioritize dot/label hits
+      if(score < bestScore){
+        bestScore = score;
+        best = { body: t.body, idx: t.idx };
+      }
+      continue;
+    }
+    if(Math.abs(t.angSpan) > 0.01){
+      const angRad = Math.atan2(-(my - t.spY), mx - t.spX);
+      const angDeg = angRad * 180 / Math.PI;
+      const dAng = Math.abs(_lmNormAngleDegGlobal(angDeg - t.midDeg));
+      if(dAng <= Math.abs(t.angSpan) * 0.5 + 0.5){
+        let surfR = t.physR_px;
+        if(t.terrRes && t.radius_m > 0){
+          const TWO_PI = Math.PI * 2;
+          const normAng = ((angRad % TWO_PI) + TWO_PI) % TWO_PI;
+          const idx = Math.round(normAng / TWO_PI * t.terrRes.N) % t.terrRes.N;
+          const h = t.terrRes.heights[idx] || 0;
+          surfR = t.physR_px * (1 + h / t.radius_m);
+        }
+        const distC = Math.hypot(mx - t.spX, my - t.spY);
+        if(distC >= surfR - 14 && distC <= surfR + 22){
+          const score = 1000 + dAng * 10 + Math.abs(distC - surfR);
+          if(score < bestScore){
+            bestScore = score;
+            best = { body: t.body, idx: t.idx };
+          }
+        }
+      }
+    }
+  }
+  return best;
+};
+
 function _drawViewportNow(){
+  _lmHitTargets = [];
+  if(window._hoveredLandmark && !bodies[window._hoveredLandmark.body]) window._hoveredLandmark = null;
   _promoteReferencedTextures();
   // Track global camera motion — splitting zoom from pan so panning doesn't
   // force zoom-dependent offscreen canvases (polar atmosphere, clouds, front
@@ -2258,10 +2329,10 @@ function _drawViewportNow(){
     const _atmoProj = _projectZ(sp, _atmoGradZ, true);
     const _atmoSp = { x: _atmoProj.x, y: _atmoProj.y };
 
-    // Screen-space cull: check orthographic z=0 bounds (including tall terrain heightmaps
-    // like Pan/asteroids in LAND mode!) AND any Z-projected layer bounds.
+    // Screen-space cull: check orthographic z=0 bounds (including tall terrain heightmaps)
+    // AND any Z-projected layer bounds.
     let _cullR = r;
-    if(envFlags.heightmaps && _effectiveHasTerrain && bodyRadius_m > 0){
+    if(_effectiveHasTerrain && envFlags.heightmaps && bodyRadius_m > 0){
       const _cullRm = Math.max(1, bodyRadius_m * radiusMult);
       const _cullTB = _getTerrainHeightBounds(name, b, _cullRm);
       if(_cullTB && _cullTB.maxH > 0){
@@ -2426,6 +2497,8 @@ function _drawViewportNow(){
     let _useParallaxOverlay = false;
     let _ovSp = sp;
     let _surfaceRpx = () => r;
+    let _terrRadius_m = bodyRadius_m * radiusMult;
+    let _terrProfData = null;
 
     ctx2.save();
     try {
@@ -2655,7 +2728,6 @@ function _drawViewportNow(){
     const atmoTex0 = b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT?.texture;
     const _atmoSrcReady0 = !!(
       envFlags.atmo &&
-      (!envFlags.heightmaps || _isParallaxGrad) &&
       _hasVisualGrad &&
       atmoTex0 && atmoTex0 !== 'None' &&
       textureCache[atmoTex0]?.complete &&
@@ -2687,7 +2759,7 @@ function _drawViewportNow(){
       }
     }
 
-    if(envFlags.atmo && (!envFlags.heightmaps || _isParallaxGrad) && _atmoProj.visible && atmoFade > 0 && b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT){
+    if(envFlags.atmo && _atmoProj.visible && atmoFade > 0 && b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT){
       const GRD = b.data.ATMOSPHERE_VISUALS_DATA.GRADIENT;
       const gradH_m  = _gradH_m;
       const atmoTex  = GRD.texture;
@@ -2703,9 +2775,9 @@ function _drawViewportNow(){
           const outer_r_px = raw_outer_r_px * _atmoProj.persp;
           if(Number.isFinite(outer_r_px) && outer_r_px > 0.5 &&
              _atmoSp.x + outer_r_px > 0 && _atmoSp.x - outer_r_px < W && _atmoSp.y + outer_r_px > 0 && _atmoSp.y - outer_r_px < H){
-            const hasTerrain = _effectiveHasTerrain && !_isParallaxGrad;
+            const hasTerrain = _effectiveHasTerrain;
             const drawR = outer_r_px;
-            const innerFrac = (_isVfxZero || _isParallaxGrad) ? 0 : (_projPhysR_px / drawR);
+            const innerFrac = _isVfxZero ? 0 : (_projPhysR_px / drawR);
             if(hasTerrain && innerFrac >= 1.0){
               // Planet disc fills atmosphere — nothing to draw
             } else {
@@ -2754,7 +2826,7 @@ function _drawViewportNow(){
                 }
               } else {
                 const innerFracClamped = Math.min(0.999, innerFrac);
-                const innerFracQ = (Math.round(innerFracClamped / 0.025) * 0.025).toFixed(3);
+                const innerFracQ = (Math.round(innerFracClamped * 200) / 200).toFixed(3);
                 const atmoBandFrac = 1 - innerFracClamped;
                 const targetSZ = (atmoBandFrac < 0.15 || _projPhysR_px > 120 || outer_r_px > 120) ? 1024 : 512;
                 const SZ = _zoomSettled ? targetSZ : Math.min(512, targetSZ);
@@ -2776,13 +2848,14 @@ function _drawViewportNow(){
                     const radFrac = _lutRad[li];
                     if(radFrac > 1.0) continue;
                     const oi = li * 4;
+                    const sx = Math.min(SW-1, Math.max(0, Math.round(_lutU[li] * (SW-1))));
                     if(radFrac <= innerFracClamped){
-                      od[oi]=inner_r; od[oi+1]=inner_g; od[oi+2]=inner_b; od[oi+3]=inner_a;
+                      const si = ((SH - 1) * SW + sx) * 4;
+                      od[oi]=srcD[si]; od[oi+1]=srcD[si+1]; od[oi+2]=srcD[si+2]; od[oi+3]=srcD[si+3];
                       continue;
                     }
                     const t = (radFrac - innerFracClamped) * _invBand;
                     const texRowF = (1 - t) * (SH - 1);
-                    const sx = Math.min(SW-1, Math.max(0, Math.round(_lutU[li] * (SW-1))));
                     const sy0 = Math.min(SH-1, Math.max(0, Math.floor(texRowF)));
                     const sy1 = Math.min(SH-1, sy0 + 1);
                     const fy  = texRowF - sy0;
@@ -2853,133 +2926,57 @@ function _drawViewportNow(){
               : physR_px < 40  ? 1
               : physR_px < 120 ? 2
               :                  3;
-    // terrN: number of terrain polygon vertices around the full circumference.
-    //
-    // The game's LOD system scales with both screen size AND planet radius — a large
-    // planet zoomed in has many more terrain vertices visible per screen pixel than
-    // a small asteroid at the same screen size.
-    //
-    // Correct formula: we need ~2 vertices per screen pixel around the circumference.
-    // Screen circumference in pixels = 2π × physR_px, so terrN = 2π × physR_px.
-    // This replaces the old π × physR_px / 45 * 45 which under-sampled by ~2× and
-    // was capped at 4096 — causing flat terrain on large planets when zoomed in.
-    //
-    // Hard physics cap: game never places vertices closer than verticeSize metres apart.
-    //   maxN = floor(2π × radius_m / verticeSize)
-    // This prevents over-sampling small bodies beyond the game's own resolution.
-    const _vsRaw = b.data.TERRAIN_DATA?.verticeSize;
-    const _vs = (_vsRaw > 0) ? _vsRaw : 2.0; // default 2m matches game default
-
-    // ── Arc culling ──────────────────────────────────────────────────────────
-    // Only evaluate/build terrain for the visible slice of the planet, rather
-    // than the full 360°. Always on (previously an opt-in "Optimized" mode
-    // while a close-zoom silhouette bug was tracked down — see the
-    // arcVertexCount fix history in _getTerrainSamples). A rare remaining
-    // edge case (extreme radius + shallow local terrain + deep zoom hitting
-    // float32 precision limits in the canvas transform) is accepted for now.
-    const _canArcCull = envFlags.heightmaps && physR_px > 200 && (bodyRadius_m * radiusMult) >= 15000;
-    const _arcInfo = _canArcCull
-      ? (() => {
-          const _dispR_px = Math.max(r, physR_px);
-          const _r_m = Math.max(1, bodyRadius_m * radiusMult);
-          const _hBounds = _getTerrainHeightBounds(name, b, _r_m);
-          const _paddedR_px = _dispR_px * (_r_m + _hBounds.maxH) / _r_m;
-          const _minR_px = Math.max(1, _dispR_px * Math.max(0.1, (_r_m + _hBounds.minH) / _r_m));
-          return _computeVisibleArc(sp, _paddedR_px, W, H, _minR_px);
-        })()
-      : null;
-
-    const _vsMaxN = (_arcInfo && !_arcInfo.fullCircle)
-      ? Math.max(90, Math.floor((_arcInfo.arcEnd - _arcInfo.arcStart) * (bodyRadius_m * radiusMult) / _vs))
-      : Math.max(90, Math.floor(2 * Math.PI * (bodyRadius_m * radiusMult) / _vs));
-    // Screen-based N: 2 vertices per pixel around the circumference.
-    // Quantise to multiples of 360 at high zoom (stable cache keys, divisible by common angles),
-    // multiples of 90 at low zoom (small bodies where cache thrash matters more than precision).
-    //
-    // ── Zoom-gesture stabilisation ──────────────────────────────────────────
-    // physR_px changes on nearly every frame while the user is actively
-    // zooming, which used to make terrN cross a quantisation boundary most
-    // frames too — each crossing is a full cache miss on both
-    // _terrainSampleCache (re-runs the formula: heightmaps, curves, flat
-    // zones, water depression) AND _terrainClipCache (rebuilds the Path2D).
-    // That's the dominant cost of "lag while zooming", independent of how
-    // low the terrain-detail/LOD setting is set, since a fresh N still means
-    // a fresh cache miss even at reduced vertex counts.
-    //
-    // Approach: use a settle TIMER, not a per-frame delta check. A sustained
-    // zoom/pinch moves physR_px on nearly every frame for its whole duration
-    // — comparing consecutive frames alone means "still moving" is true for
-    // the entire gesture, so N would stay frozen at whatever it was when the
-    // gesture STARTED and never reach full LOD even once you stop, if any
-    // residual per-frame jitter kept re-triggering the freeze.
-    //
-    // Instead: track when physR_px last changed meaningfully. While that was
-    // very recently (<120ms ago), draw at a fast, capped "interactive" N so
-    // frames stay cheap and responsive during the gesture. Once physR_px has
-    // been stable for >120ms, resolve to the FULL precise N — this fires
-    // once, reliably, shortly after the gesture ends, rather than depending
-    // on hitting an exact single quiet frame.
-    const _arcSpanEff = (_arcInfo && !_arcInfo.fullCircle && !_arcInfo.offscreen)
-      ? Math.min(Math.PI * 2, Math.max(0.01, _arcInfo.arcEnd - _arcInfo.arcStart) * 2)
-      : Math.PI * 2;
-    const _rawScreenN = Math.ceil(_arcSpanEff * physR_px);
-    const _qStep = physR_px > 500 ? 720 : 180; // widened from 360/90 — fewer boundaries crossed per zoom
-    const _detailMult = Math.max(0.01, _effectiveDetailFrac(name));
-
-    if (!drawViewport._lastPhysR) drawViewport._lastPhysR = {};
-    if (!drawViewport._lastMoveT) drawViewport._lastMoveT = {};
-    const _now = _camNow;
-    const _prevPhysR = drawViewport._lastPhysR[name];
-    const _movedNow = _prevPhysR != null && Math.abs(physR_px - _prevPhysR) > _prevPhysR * 0.015;
-    if (_movedNow || _prevPhysR == null) drawViewport._lastMoveT[name] = _now;
-    drawViewport._lastPhysR[name] = physR_px;
-
-    const SETTLE_MS = 120;
-    const _settled = _zoomSettled && ((_now - (drawViewport._lastMoveT[name] || 0)) > SETTLE_MS);
-    if (!_settled && _zoomSettled) {
-      clearTimeout(drawViewport._settleTimer);
-      drawViewport._settleTimer = setTimeout(() => {
-        if (typeof drawViewport === 'function') drawViewport();
-      }, SETTLE_MS + 20);
-    }
-
-    const INTERACTIVE_N_CAP = 2400;
-
-    let terrN;
-    if (LOD === 0) {
-      terrN = 0;
-    } else if (!_settled) {
-      const _fastScreenN = Math.max(90, Math.ceil((_rawScreenN * _detailMult) / _qStep) * _qStep);
-      terrN = Math.min(_vsMaxN, _fastScreenN, INTERACTIVE_N_CAP);
-    } else {
-      const _screenN = Math.max(90, Math.ceil((_rawScreenN * _detailMult) / _qStep) * _qStep);
-      terrN = Math.min(_vsMaxN, _screenN);
-    }
-
     const hasWater = !!(b.data.WATER_DATA?.lowerTerrain && b.data.WATER_DATA?.oceanMaskTexture
                         && b.data.WATER_DATA.oceanMaskTexture !== 'None');
     const terrainDrawThreshold = hasWater ? 80 : 6;
+    const _terrR_m = Math.max(1, bodyRadius_m * radiusMult);
+    const _dispR_px = Math.max(r, physR_px);
+    const _detailMult = Math.max(0.05, _effectiveDetailFrac(name));
+
+    // Prepare zoom-adaptive, visible-only CLOD terrain geometry for this frame
+    if(!envFlags.heightmaps) delete bodyTerrainPeakPx[name];
+    const _frameTerr = (envFlags.heightmaps && _effectiveHasTerrain && physR_px > terrainDrawThreshold && LOD > 0)
+      ? _prepareFrameTerrain(name, b, sp, _dispR_px, _terrR_m, _detailMult, W, H)
+      : null;
+    const _arcInfo = _frameTerr ? _frameTerr.arcVis : null;
+    const terrN = _frameTerr?.sampleData?.N || (LOD === 0 ? 0 : _calcTerrainSampleCount(_dispR_px, _detailMult));
+
+    if (!drawViewport._lastPhysR) drawViewport._lastPhysR = {};
+    if (!drawViewport._lastMoveT) drawViewport._lastMoveT = {};
+    const _prevPhysR = drawViewport._lastPhysR[name];
+    const _movedNow = _prevPhysR != null && Math.abs(physR_px - _prevPhysR) > _prevPhysR * 0.015;
+    if (_movedNow || _prevPhysR == null) drawViewport._lastMoveT[name] = _camNow;
+    drawViewport._lastPhysR[name] = physR_px;
+    const _settled = _zoomSettled && ((_camNow - (drawViewport._lastMoveT[name] || 0)) > 120);
 
     if(!(_accurateDepthMode && (_gradOnly || _isVfxZero || _isPureVfxCarrier) && !_effectiveHasTerrain)){
     _runDepth(1, 10, 0, 0, () => {
     // ── Step 1: Base fill — terrain polygon or icon gradient ─────────────────
     {
       const mc_disc = b.data.BASE_DATA?.mapColor;
-      const _terrainDrawn = envFlags.heightmaps && _effectiveHasTerrain && physR_px > terrainDrawThreshold && LOD > 0 &&
-        drawTerrainBody(ctx2, b, name, sp, Math.max(r, physR_px), bodyRadius_m * radiusMult, mc_disc, terrN, _arcInfo, texImg);
+      const _terrainDrawn = !!(_frameTerr && !_frameTerr.offscreen &&
+        drawTerrainBody(ctx2, b, name, sp, _dispR_px, _terrR_m, mc_disc, _frameTerr, texImg));
 
-      // Surface rocks — SFS DynamicTerrain.GenerateRocks, active only when LAND (heightmaps) + rocks toggle are ON
-      if(_terrainDrawn && envFlags.rocks && b.data.TERRAIN_DATA?.rocks && typeof drawSurfaceRocks === 'function'){
-        const _rockR_m = bodyRadius_m * radiusMult;
-        const _rockSamples = _getTerrainSamples(name, b, _rockR_m, terrN, _arcInfo);
+      // Surface rocks — SFS DynamicTerrain.GenerateRocks
+      if(_terrainDrawn && !_frameTerr.interiorSolid && envFlags.rocks && b.data.TERRAIN_DATA?.rocks && typeof drawSurfaceRocks === 'function'){
+        const _rockSamples = _frameTerr.sampleData;
         if(_rockSamples && _rockSamples.heights){
-          drawSurfaceRocks(ctx2, b, name, sp, Math.max(r, physR_px), _rockR_m, W, H, _rockSamples, _settled);
+          drawSurfaceRocks(ctx2, b, name, sp, _dispR_px, _terrR_m, W, H, _rockSamples, _settled);
         }
       }
 
       if(!_terrainDrawn){
-        if(envFlags.heightmaps && _effectiveHasTerrain && physR_px > terrainDrawThreshold){
-          // intentionally empty — no fallback disc for terrain bodies while loading
+        if(_effectiveHasTerrain && physR_px > terrainDrawThreshold){
+          if(!envFlags.heightmaps){
+            bodyTerrainPeakPx[name] = _dispR_px;
+            const [mr, mg, mb] = _safeMapRGB(mc_disc, 100, 100, 120);
+            ctx2.save();
+            _clipCircleFast(ctx2, sp, _dispR_px, W, H, diagPx);
+            ctx2.fillStyle = `rgb(${mr},${mg},${mb})`;
+            ctx2.fillRect(0, 0, W, H);
+            ctx2.restore();
+          }
+          // otherwise intentionally empty — no fallback disc for terrain bodies while loading or offscreen
         } else {
         const mc = mc_disc;
         const atmoH  = b.data.ATMOSPHERE_PHYSICS_DATA?.height  ?? 1;
@@ -3032,19 +3029,6 @@ function _drawViewportNow(){
         if(ndEl) ptDontDistort = !ndEl.classList.contains('on');
       }
 
-      // ── UV formula from Chunk.cs / Planet.cs ─────────────────────────────
-      // (!DontDistortTextureCutout) ? vector2.normalized : (vector2 / radius)
-      //
-      // DontDistort = false  →  vector2.normalized  →  direction-only UV
-      //   The texture is pegged to the sphere surface and does NOT stretch
-      //   with terrain height. This is "no distortion" visually: mountains
-      //   don't warp the texture. drawHalf = physR_px / cutoutAbs (fixed).
-      //
-      // DontDistort = true   →  vector2 / radius    →  linear UV
-      //   Terrain height pushes UV coords outward — the texture stretches
-      //   over bumps ("distortion" in the visual sense).
-      //   drawHalf must cover the tallest peak.
-      //   hasWater always forces this path (Planet.DontDistortTextureCutout).
       const hasWater    = !!(b.data.WATER_DATA);
       const dontDistort = hasWater || ptDontDistort;
 
@@ -3054,30 +3038,39 @@ function _drawViewportNow(){
 
       let drawHalf;
       if(dontDistort){
-        // Normalized UV (vector2.normalized): direction-only, height irrelevant.
         drawHalf = _baseR / cutoutAbs;
       } else {
-        // Linear UV (vector2 / radius): terrain height shifts UVs outward.
-        // Scale drawHalf to cover the tallest terrain point.
-        const _tSamp = envFlags.heightmaps && _getTerrainSamples(name, b, bodyRadius_m * radiusMult, terrN, _arcInfo);
-        let _maxFrac = 0;
-        if(_tSamp){
-          const R_m = bodyRadius_m * radiusMult;
-          for(let _mi = 0; _mi < _tSamp.heights.length; _mi++){
-            const f = _tSamp.heights[_mi] / R_m;
-            if(f > _maxFrac) _maxFrac = f;
-          }
-        }
+        const _maxFrac = (_frameTerr?.profile?.maxH_raw > 0)
+          ? (_frameTerr.profile.maxH_raw / _terrR_m)
+          : 0;
         drawHalf = _baseR * (1 + _maxFrac) / cutoutAbs;
       }
 
+      const nativeMaxTex = Math.max(texImg.naturalWidth, texImg.naturalHeight);
+      const planetTexSZ = _zoomPowerOf2Size(drawHalf * 2, nativeMaxTex);
+      const planetTexKey = 'ptx|' + ptex + '|' + planetTexSZ + '|' + ptCutout.toFixed(3) + '|' + ptRotDeg.toFixed(1) + '|' + (dontDistort ? 1 : 0);
+      if(!drawViewport._planetTexCache) drawViewport._planetTexCache = {};
+      let planetTexCanvas = _objCacheGet(drawViewport._planetTexCache, planetTexKey);
+      if(!planetTexCanvas){
+        planetTexCanvas = document.createElement('canvas');
+        planetTexCanvas.width = planetTexCanvas.height = planetTexSZ;
+        const pCtx = planetTexCanvas.getContext('2d');
+        pCtx.save();
+        pCtx.translate(planetTexSZ / 2, planetTexSZ / 2);
+        pCtx.rotate(rotRad);
+        const halfSZ = planetTexSZ / 2;
+        pCtx.drawImage(texImg, -halfSZ, -halfSZ, planetTexSZ, planetTexSZ);
+        pCtx.restore();
+        _objCacheSet(drawViewport._planetTexCache, planetTexKey, planetTexCanvas, 40);
+      }
+
       const _displayR = Math.max(r, physR_px);
-      const _tcp = envFlags.heightmaps && physR_px > terrainDrawThreshold && _terrainClipPath(b, name, sp, _displayR, bodyRadius_m * radiusMult, terrN, _arcInfo);
+      const _tcp = envFlags.heightmaps && (_frameTerr?.path || (_effectiveHasTerrain && physR_px > terrainDrawThreshold && !_frameTerr?.interiorSolid && _terrainClipPath(b, name, sp, _displayR, _terrR_m, terrN, _arcInfo)));
 
       ctx2.save();
       if (_tcp) {
         _applyTerrainClip(ctx2, _tcp, sp, _displayR);
-      } else {
+      } else if (!_frameTerr?.interiorSolid) {
         _clipCircleFast(ctx2, sp, _displayR, W, H, diagPx);
       }
       ctx2.translate(sp.x, sp.y);
@@ -3175,7 +3168,11 @@ function _drawViewportNow(){
           // textureFormula blend per angle
           const blendArr = _evalTextureFormula(name, b, radius_m, N);
           // terrain heights for surface-following strip
-          const terrRes  = envFlags.heightmaps ? _getTerrainSamples(name, b, radius_m, N, _arcInfo) : null;
+          const terrRes  = !envFlags.heightmaps
+            ? null
+            : ((_frameTerr?.sampleData && !_frameTerr.interiorSolid)
+              ? _frameTerr.sampleData
+              : _getTerrainSamples(name, b, radius_m, N, _arcInfo));
 
           const discR_px = Math.max(r, physR_px);
           const layerPx  = (layerM / radius_m) * discR_px;
@@ -3494,9 +3491,9 @@ function _drawViewportNow(){
         if(tileW_px >= 0.5 && tileH_px >= 0.5){
           const tcAlpha = Math.min(1, (physR_px - _lodC) / 120) * 0.55;
           ctx2.save();
-          const _tccp = envFlags.heightmaps && physR_px > terrainDrawThreshold && _terrainClipPath(b, name, sp, Math.max(r, physR_px), bodyRadius_m * radiusMult, terrN, _arcInfo);
+          const _tccp = envFlags.heightmaps && (_frameTerr?.path || (_effectiveHasTerrain && physR_px > terrainDrawThreshold && !_frameTerr?.interiorSolid && _terrainClipPath(b, name, sp, Math.max(r, physR_px), bodyRadius_m * radiusMult, terrN, _arcInfo)));
           if(_tccp){ _applyTerrainClip(ctx2, _tccp, sp, Math.max(r, physR_px)); }
-          else { _clipCircleFast(ctx2, sp, Math.max(r, physR_px), W, H, diagPx); }
+          else if(!_frameTerr?.interiorSolid) { _clipCircleFast(ctx2, sp, Math.max(r, physR_px), W, H, diagPx); }
           ctx2.globalAlpha *= tcAlpha;
           ctx2.globalCompositeOperation = 'multiply';
           const _detailFracC = Math.max(0.05, _effectiveDetailFrac(name));
@@ -3524,16 +3521,7 @@ function _drawViewportNow(){
             mx.f = sp.y % tileH_px;
             pat.setTransform(mx);
             ctx2.fillStyle = pat;
-            const _tcSamp = envFlags.heightmaps && _getTerrainSamples(name, b, bodyRadius_m * radiusMult, terrN, _arcInfo);
-            let _tcMaxR = Math.max(r, physR_px);
-            if(_tcSamp){
-              const R_m = bodyRadius_m * radiusMult;
-              for(let _tci = 0; _tci < _tcSamp.heights.length; _tci++){
-                const _tcFrac = _tcSamp.heights[_tci] / R_m;
-                const _tcR = physR_px * (1 + _tcFrac);
-                if(_tcR > _tcMaxR) _tcMaxR = _tcR;
-              }
-            }
+            const _tcMaxR = _frameTerr ? Math.max(r, _frameTerr.maxRpx || physR_px) : Math.max(r, physR_px);
             const _fx0 = Math.max(0, sp.x - _tcMaxR - tileW_px);
             const _fy0 = Math.max(0, sp.y - _tcMaxR - tileH_px);
             const _fx1 = Math.min(W, sp.x + _tcMaxR + tileW_px);
@@ -3547,19 +3535,20 @@ function _drawViewportNow(){
       }
     }
     // ── SFS-accurate body edge / limb shading ────────────────────────────────
-    // Replicates SFS planet/terrain edge darkening along the body limb, modulated by
-    // POST_PROCESSING shadowIntensity and directional lighting from the system center star.
     if(envFlags.edgeShading !== false && _effectiveHasTerrain && !_isVfxZero && !b.isCenter &&
        b.preset !== 'star' && b.preset !== 'blackhole' && b.preset !== 'barycentre' &&
-       physR_px >= 6){
+       physR_px >= 6 && !_frameTerr?.interiorSolid){
       const _dispEdgeR = Math.max(r, physR_px);
       const _edgeR_m = Math.max(1, bodyRadius_m * radiusMult);
-      const _edgeBounds = envFlags.heightmaps ? _getTerrainHeightBounds(name, b, _edgeR_m) : null;
+      const _edgeBounds = !envFlags.heightmaps
+        ? { minH: 0, maxH: 0 }
+        : (_frameTerr?.profile
+          ? { minH: _frameTerr.profile.minH_raw, maxH: _frameTerr.profile.maxH_raw }
+          : _getTerrainHeightBounds(name, b, _edgeR_m));
       const _edgeOuterR = _edgeBounds && _edgeBounds.maxH > 0
         ? _dispEdgeR * (1 + _edgeBounds.maxH / _edgeR_m)
         : _dispEdgeR;
 
-      // Determine SFS shadowIntensity from POST_PROCESSING keys (defaults gently to 1.0)
       let _shadInt = 1.0;
       const _ppKeys = b.data.POST_PROCESSING?.keys;
       if(_ppKeys && _ppKeys.length){
@@ -3569,14 +3558,12 @@ function _drawViewportNow(){
         }
       }
 
-      // Direction toward system center (star) in screen space
       let _sunDx = -wp.x, _sunDy = -wp.y;
       const _sunDist = Math.hypot(_sunDx, _sunDy);
       if(_sunDist > 1e-6){ _sunDx /= _sunDist; _sunDy /= _sunDist; }
       else { _sunDx = -0.6; _sunDy = -0.8; }
 
-      const _edgeTcp = envFlags.heightmaps && physR_px > terrainDrawThreshold
-        && _terrainClipPath(b, name, sp, _dispEdgeR, _edgeR_m, terrN, _arcInfo);
+      const _edgeTcp = envFlags.heightmaps && (_frameTerr?.path || (physR_px > terrainDrawThreshold && _terrainClipPath(b, name, sp, _dispEdgeR, _edgeR_m, terrN, _arcInfo)));
 
       ctx2.save();
       if(_edgeTcp){
@@ -3585,7 +3572,6 @@ function _drawViewportNow(){
         _clipCircleFast(ctx2, sp, _dispEdgeR, W, H, diagPx);
       }
 
-      // 1) Spherical limb / body-edge shading (shifts focal point slightly toward star like SFS lighting)
       if(_edgeOuterR < diagPx * 18){
         const _focusShift = _edgeOuterR * 0.16;
         const _fx = sp.x + _sunDx * _focusShift;
@@ -3603,15 +3589,20 @@ function _drawViewportNow(){
         const _bx1 = Math.min(W, sp.x + _edgeOuterR + 2);
         const _by1 = Math.min(H, sp.y + _edgeOuterR + 2);
         if(_bx1 > _bx0 && _by1 > _by0) ctx2.fillRect(_bx0, _by0, _bx1 - _bx0, _by1 - _by0);
-      } else if(envFlags.heightmaps && _edgeTcp){
-        // Ultra-close surface zoom: SFS-style soft subsurface depth shading just beneath the terrain silhouette
+      } else if(_edgeTcp){
         const _subAlpha = Math.min(0.32, 0.12 + _shadInt * 0.08);
         ctx2.save();
-        ctx2.translate(sp.x, sp.y);
-        ctx2.scale(_dispEdgeR, _dispEdgeR);
-        ctx2.strokeStyle = `rgba(0,0,0,${_subAlpha.toFixed(3)})`;
-        ctx2.lineWidth = Math.max(2.5, Math.min(10, _dispEdgeR * 0.0005)) / _dispEdgeR;
-        ctx2.stroke(_edgeTcp);
+        if(_edgeTcp._isScreenSpace){
+          ctx2.strokeStyle = `rgba(0,0,0,${_subAlpha.toFixed(3)})`;
+          ctx2.lineWidth = Math.max(2.5, Math.min(10, _dispEdgeR * 0.0005));
+          ctx2.stroke(_edgeTcp);
+        } else {
+          ctx2.translate(sp.x, sp.y);
+          ctx2.scale(_dispEdgeR, _dispEdgeR);
+          ctx2.strokeStyle = `rgba(0,0,0,${_subAlpha.toFixed(3)})`;
+          ctx2.lineWidth = Math.max(2.5, Math.min(10, _dispEdgeR * 0.0005)) / _dispEdgeR;
+          ctx2.stroke(_edgeTcp);
+        }
         ctx2.restore();
       }
       ctx2.restore();
@@ -3620,7 +3611,7 @@ function _drawViewportNow(){
     }
 
     // ── Cloud texture band — SFS Atmosphere.cs renders CLOUDS + GRADIENT on SortingLayer "Back" at GRADIENT.positionZ ──
-    if(envFlags.clouds && !envFlags.heightmaps && _atmoProj.visible){
+    if(envFlags.clouds && _atmoProj.visible){
       const CLD = b.data.ATMOSPHERE_VISUALS_DATA?.CLOUDS;
       if(CLD && CLD.texture && CLD.texture !== 'None'){
         const srcImg = textureCache[CLD.texture];
@@ -3786,7 +3777,7 @@ function _drawViewportNow(){
     }
 
     // ── FOG overlay (terrain/water material property on "Default" order 10) ──
-    if(envFlags.fog && !envFlags.heightmaps && atmoFade > 0 && b.data.TERRAIN_DATA && b.data.ATMOSPHERE_VISUALS_DATA?.FOG?.keys){
+    if(envFlags.fog && !_arcInfo?.offscreen && atmoFade > 0 && b.data.TERRAIN_DATA && b.data.ATMOSPHERE_VISUALS_DATA?.FOG?.keys){
       const fogKeys = b.data.ATMOSPHERE_VISUALS_DATA.FOG.keys;
       if(fogKeys.length >= 1){
         const evalFog = (keys, dist) => {
@@ -3812,7 +3803,7 @@ function _drawViewportNow(){
         const fb = Number.isFinite(fogColor.b) ? fogColor.b : 0;
         const fa = Number.isFinite(fogColor.a) ? fogColor.a : 0;
         const fogAlpha = Math.max(0, Math.min(1, fa * dbgFogOpacity));
-        const fogR_px = physR_px;
+        const fogR_px = _frameTerr?.maxRpx ? Math.max(physR_px, _frameTerr.maxRpx) : physR_px;
         if(fogAlpha > 0.005 && Number.isFinite(fogR_px) && fogR_px > 0.5 &&
            sp.x + fogR_px > 0 && sp.x - fogR_px < W && sp.y + fogR_px > 0 && sp.y - fogR_px < H){
           const frI = Math.max(0, Math.min(255, Math.round(fr*255)));
@@ -3846,7 +3837,11 @@ function _drawViewportNow(){
               ctx2.save();
               ctx2.globalAlpha = 1;
               ctx2.globalCompositeOperation = 'source-over';
-              _clipCircleFast(ctx2, sp, fogR_px, W, H, diagPx);
+              if (_frameTerr?.path) {
+                _applyTerrainClip(ctx2, _frameTerr.path, sp, fogR_px);
+              } else if (!_frameTerr?.interiorSolid) {
+                _clipCircleFast(ctx2, sp, fogR_px, W, H, diagPx);
+              }
               const scaleF = fogCanvas.width / fullD;
               ctx2.drawImage(fogCanvas,
                 (dstX - discL) * scaleF, (dstY - discT) * scaleF, dstW * scaleF, dstH * scaleF,
@@ -3859,7 +3854,7 @@ function _drawViewportNow(){
     }
 
     // ── Front Clouds overlay (FRONT_CLOUDS_DATA) ──
-    if(envFlags.fclouds && !envFlags.heightmaps && b.data.FRONT_CLOUDS_DATA){
+    if(envFlags.fclouds && b.data.FRONT_CLOUDS_DATA){
       const FCD = b.data.FRONT_CLOUDS_DATA;
       const fcTex = FCD.cloudsTexture;
       const fcImg = fcTex && fcTex !== 'None' && textureCache[fcTex];
@@ -3926,16 +3921,15 @@ function _drawViewportNow(){
           }
 
           const scx = fcTexSZ / 2, scy = fcTexSZ / 2, scr = fcTexSZ / 2;
+          const scaleScrToScreen = fcR_px > 0 ? (scr / fcR_px) : 1;
           const MIN_FADE_SCREEN_PX = 2.5;
-          const minFadeZone_sc = fcR_px > 0 ? MIN_FADE_SCREEN_PX * (scr / fcR_px) : 0;
-          let fadeZone_sc = Math.max(scr * fadeZoneFrac, minFadeZone_sc);
-          fadeZone_sc = Math.min(fadeZone_sc, scr);
-          const fadeZoneQ = fadeZone_sc <= 0.01 ? 0 : (fadeZone_sc < 12 ? Math.round(fadeZone_sc * 2) / 2 : Math.round(fadeZone_sc));
-          const AA_MARGIN = 1;
-          const fadeOuterR = Math.max(0, scr - AA_MARGIN);
+          const fadeZone_screen_px = Math.max(MIN_FADE_SCREEN_PX, fcR_px * fadeZoneFrac);
+          const fadeZone_sc = Math.min(scr, fadeZone_screen_px * scaleScrToScreen);
+          const aaMargin_sc = Math.max(0.5, 1.0 * scaleScrToScreen);
+          const fadeOuterR = Math.max(0, scr - aaMargin_sc);
 
           if(!drawViewport._fcCompCache) drawViewport._fcCompCache = {};
-          const fcCompKey = fcTexCacheKey + '|' + fadeZoneQ;
+          const fcCompKey = fcTexCacheKey + '|' + fadeZone_sc.toFixed(2);
           let fcCompCanvas = _objCacheGet(drawViewport._fcCompCache, fcCompKey);
           if(!fcCompCanvas){
             fcCompCanvas = document.createElement('canvas');
@@ -3946,10 +3940,10 @@ function _drawViewportNow(){
             sCtx.beginPath(); sCtx.arc(scx, scy, scr, 0, Math.PI*2); sCtx.clip();
             sCtx.drawImage(fcTexCanvas, 0, 0, fcTexSZ, fcTexSZ);
             sCtx.restore();
-            if(fadeZoneQ > 0.01 && Number.isFinite(fadeOuterR) && fadeOuterR > 0){
+            if(fadeZone_sc > 0.01 && Number.isFinite(fadeOuterR) && fadeOuterR > 0){
               sCtx.save();
               sCtx.globalCompositeOperation = 'destination-out';
-              const innerEraseR = Math.max(0, fadeOuterR - fadeZoneQ);
+              const innerEraseR = Math.max(0, fadeOuterR - fadeZone_sc);
               const fadeGrad = sCtx.createRadialGradient(scx, scy, innerEraseR, scx, scy, fadeOuterR);
               fadeGrad.addColorStop(0, 'rgba(0,0,0,0)');
               fadeGrad.addColorStop(1, 'rgba(0,0,0,1)');
@@ -3969,7 +3963,7 @@ function _drawViewportNow(){
 
           if(FC_DEBUG){
             if(!drawViewport._fcDbgLogged) drawViewport._fcDbgLogged = {};
-            const _dbgKey = name + '|' + fcTexCacheKey + '|' + fadeZoneQ + '|' + fcR_px.toFixed(2);
+            const _dbgKey = name + '|' + fcTexCacheKey + '|' + fadeZone_sc.toFixed(2) + '|' + fcR_px.toFixed(2);
             if(drawViewport._fcDbgLogged[_dbgKey] !== true){
               drawViewport._fcDbgLogged[_dbgKey] = true;
               const scaleFactor = scr > 0 ? (fcR_px / scr) : 0;
@@ -3979,11 +3973,11 @@ function _drawViewportNow(){
                 `  fcTexSZ (scratch canvas resolution)   = ${fcTexSZ}\n` +
                 `  scr (scratch clip radius)             = ${scr.toFixed(2)}\n` +
                 `  scale factor (screen px / scratch px) = ${scaleFactor.toFixed(4)}\n` +
-                `  AA_MARGIN (scratch px)                = ${AA_MARGIN}  →  ${(AA_MARGIN*scaleFactor).toFixed(3)} screen px\n` +
+                `  aaMargin_sc (scratch px)                = ${aaMargin_sc.toFixed(2)}  →  ${(aaMargin_sc*scaleFactor).toFixed(3)} screen px\n` +
                 `  fadeOuterR (scratch px, full-erase pt) = ${fadeOuterR.toFixed(2)}  →  screen radius ${(fadeOuterR*scaleFactor).toFixed(2)}\n` +
-                `  fadeZone_sc (scratch px, fade width)   = ${fadeZoneQ.toFixed(2)}  →  ${(fadeZoneQ*scaleFactor).toFixed(2)} screen px\n` +
+                `  fadeZone_sc (scratch px, fade width)   = ${fadeZone_sc.toFixed(2)}  →  ${(fadeZone_sc*scaleFactor).toFixed(2)} screen px\n` +
                 `  fadeZoneFrac (config)                  = ${fadeZoneFrac.toFixed(4)}\n` +
-                `  fade start screen radius               = ${((fadeOuterR-fadeZoneQ)*scaleFactor).toFixed(2)}\n` +
+                `  fade start screen radius               = ${((fadeOuterR-fadeZone_sc)*scaleFactor).toFixed(2)}\n` +
                 `  entry blit size (screen px)            = ${(fcR_px*2).toFixed(2)}  (source ${fcTexSZ}px → ${fcTexSZ===Math.round(fcR_px*2)?'1:1':'SCALED'})`
               );
             }
@@ -3999,8 +3993,8 @@ function _drawViewportNow(){
             _dbgName: name,
             _dbgSpX: _fcSp.x, _dbgSpY: _fcSp.y,
             _dbgFcR_px: fcR_px, _dbgScr: scr,
-            _dbgFadeOuterR: fadeOuterR, _dbgFadeZoneSc: fadeZoneQ,
-            _dbgAaMargin: AA_MARGIN, _dbgFcTexSZ: fcTexSZ
+            _dbgFadeOuterR: fadeOuterR, _dbgFadeZoneSc: fadeZone_sc,
+            _dbgAaMargin: aaMargin_sc, _dbgFcTexSZ: fcTexSZ
           };
           if(FC_DEBUG) _fcDebugItems.push(_fcEntry);
           if(_depthQueue){
@@ -4031,29 +4025,37 @@ function _drawViewportNow(){
     }
 
     // ── Terrain surface helper (mirrors _lmSurfaceXY from landmarks) ──
-    // Lazily resolved so bodies without selection rings/labels skip unnecessary 360-pt lookups.
     let _terrRes360 = undefined;
-    const _terrRadius_m = bodyRadius_m * radiusMult;
-    const _ringTerrArc = (envFlags.heightmaps && _effectiveHasTerrain && physR_px > terrainDrawThreshold && _arcInfo && !_arcInfo.fullCircle)
-      ? _getTerrainSamples(name, b, _terrRadius_m, terrN, _arcInfo)
-      : null;
+    _terrRadius_m = bodyRadius_m * radiusMult;
+    const _terrArcData = _frameTerr?.arcCache || null;
+    _terrProfData = _frameTerr?.profile || null;
     _surfaceRpx = function(rad) {
-      if(_ringTerrArc && _ringTerrArc.heights){
+      if(_terrArcData && _terrArcData.heights && _terrArcData.heights.length > 1){
         const TWO_PI = Math.PI * 2;
-        let a = rad;
-        while(a < _ringTerrArc.arcStart) a += TWO_PI;
-        while(a > _ringTerrArc.arcEnd)   a -= TWO_PI;
-        if(a >= _ringTerrArc.arcStart && a <= _ringTerrArc.arcEnd){
-          const span = _ringTerrArc.arcEnd - _ringTerrArc.arcStart;
-          const t = span > 0 ? (a - _ringTerrArc.arcStart) / span : 0;
-          const hN = _ringTerrArc.heights.length;
+        const midArc = _terrArcData.thetaStart + _terrArcData.thetaSpan * 0.5;
+        const shift = Math.round((midArc - rad) / TWO_PI) * TWO_PI;
+        const a = rad + shift;
+        if(a >= _terrArcData.thetaStart && a <= _terrArcData.thetaEnd){
+          const t = (a - _terrArcData.thetaStart) / _terrArcData.thetaSpan;
+          const hN = _terrArcData.heights.length;
           const hIdx = t * (hN - 1);
           const hLo = Math.max(0, Math.min(hN - 1, Math.floor(hIdx)));
           const hHi = Math.min(hN - 1, hLo + 1);
           const hFrac = hIdx - hLo;
-          const h = _ringTerrArc.heights[hLo] * (1 - hFrac) + _ringTerrArc.heights[hHi] * hFrac;
+          const h = _terrArcData.heights[hLo] * (1 - hFrac) + _terrArcData.heights[hHi] * hFrac;
           return Math.max(r, physR_px * (1 + h / _terrRadius_m));
         }
+      }
+      if(_terrProfData && _terrProfData.heights && _terrProfData.heights.length > 1){
+        const TWO_PI = Math.PI * 2;
+        const normAng = ((rad % TWO_PI) + TWO_PI) % TWO_PI;
+        const hN = _terrProfData.heights.length;
+        const hIdx = (normAng / TWO_PI) * hN;
+        const hLo = Math.floor(hIdx) % hN;
+        const hHi = (hLo + 1) % hN;
+        const hFrac = hIdx - Math.floor(hIdx);
+        const h = _terrProfData.heights[hLo] * (1 - hFrac) + _terrProfData.heights[hHi] * hFrac;
+        return Math.max(r, physR_px * (1 + h / _terrRadius_m));
       }
       if(_terrRes360 === undefined){
         _terrRes360 = (envFlags.heightmaps && _effectiveHasTerrain && physR_px > terrainDrawThreshold)
@@ -4079,8 +4081,10 @@ function _drawViewportNow(){
     const _hasGrpRing = typeof groupSelectMode !== 'undefined' && groupSelectMode &&
                         typeof groupSelected !== 'undefined' && groupSelected.has(name);
     if(_hasSelRing || _hasGrpRing){
-      const _ringHBounds = (!_useParallaxOverlay && envFlags.heightmaps && _effectiveHasTerrain && physR_px > terrainDrawThreshold)
-        ? _getTerrainHeightBounds(name, b, _terrRadius_m)
+      const _ringHBounds = (envFlags.heightmaps && !_useParallaxOverlay && _effectiveHasTerrain && physR_px > terrainDrawThreshold)
+        ? (_terrProfData
+            ? { minH: _terrProfData.minH_raw, maxH: _terrProfData.maxH_raw }
+            : _getTerrainHeightBounds(name, b, _terrRadius_m))
         : null;
       const _ringRefR = _useParallaxOverlay
         ? Math.min(_projAtmoOuterPx, diagPx * 0.45)
@@ -4182,10 +4186,10 @@ function _drawViewportNow(){
       const showLmArcs = document.getElementById('lm-show')?.checked && selectedBody === name;
 
       _emitOverlay(() => {
-        const _lmTerrRes = envFlags.heightmaps && _effectiveHasTerrain
-          ? _getTerrainSamples(name, b, bodyRadius_m * radiusMult, 360, null)
+        const _lmTerrRes = (envFlags.heightmaps && _effectiveHasTerrain)
+          ? (_terrProfData ? { heights: _terrProfData.heights, N: _terrProfData.muestras } : _getTerrainSamples(name, b, _terrRadius_m, 360, null))
           : null;
-        const _lmRadius_m = bodyRadius_m * radiusMult;
+        const _lmRadius_m = _terrRadius_m;
 
         function _lmSurfaceXY(deg) {
           const rad = deg * Math.PI / 180;
@@ -4208,25 +4212,47 @@ function _drawViewportNow(){
           const lmWidth  = _lmNormAngleDeg(lm.endAngle - lm.startAngle) || 0;
           const midDeg   = _lmNormPosAngleDeg(lm.startAngle + lmWidth / 2);
           const { x: lx, y: ly } = _lmSurfaceXY(midDeg);
+          const isHovered = !!(window._hoveredLandmark &&
+            window._hoveredLandmark.body === name &&
+            window._hoveredLandmark.idx === lmIdx);
 
-          if(showLmArcs){
+          ctx2.font = 'bold 12px "JetBrains Mono",monospace';
+          const _lblW = ctx2.measureText(lm.name).width;
+          _lmHitTargets.push({
+            body: name,
+            idx: lmIdx,
+            lx,
+            ly,
+            labelHalfW: Math.max(20, _lblW * 0.5 + 8),
+            spX: sp.x,
+            spY: sp.y,
+            physR_px,
+            terrRes: _lmTerrRes,
+            radius_m: _lmRadius_m,
+            angSpan: lmWidth,
+            midDeg
+          });
+
+          if(showLmArcs || isHovered){
             const angStart = lm.startAngle;
             const angSpan  = lmWidth;
-            const arcSteps = Math.max(2, Math.ceil(Math.abs(angSpan)));
+            const arcLenPx = Math.abs(angSpan) * Math.PI / 180 * physR_px;
+            const arcSteps = Math.max(8, Math.min(360, Math.ceil(Math.max(Math.abs(angSpan), arcLenPx / 6))));
+
+            function _lmSurfR(rad) {
+              if(!_lmTerrRes) return physR_px;
+              const normAng = ((rad % (Math.PI*2)) + Math.PI*2) % (Math.PI*2);
+              const idx = Math.round(normAng / (Math.PI*2) * _lmTerrRes.N) % _lmTerrRes.N;
+              const h = _lmTerrRes.heights[idx] || 0;
+              return physR_px * (1 + h / _lmRadius_m);
+            }
 
             function _buildLmArcPath(offset_px) {
               const p = new Path2D();
               for(let si = 0; si <= arcSteps; si++){
                 const deg = angStart + (si / arcSteps) * angSpan;
                 const rad = deg * Math.PI / 180;
-                let rPx = physR_px;
-                if(_lmTerrRes){
-                  const normAng = ((rad % (Math.PI*2)) + Math.PI*2) % (Math.PI*2);
-                  const idx = Math.round(normAng / (Math.PI*2) * _lmTerrRes.N) % _lmTerrRes.N;
-                  const h = _lmTerrRes.heights[idx] || 0;
-                  rPx = physR_px * (1 + h / _lmRadius_m);
-                }
-                rPx += offset_px;
+                const rPx = _lmSurfR(rad) + offset_px;
                 const px = sp.x + rPx * Math.cos(rad);
                 const py = sp.y - rPx * Math.sin(rad);
                 si === 0 ? p.moveTo(px, py) : p.lineTo(px, py);
@@ -4234,42 +4260,84 @@ function _drawViewportNow(){
               return p;
             }
 
+            if(isHovered){
+              // Highlight occupied surface band along the terrain contour (0px -> +14px)
+              const bandPath = new Path2D();
+              for(let si = 0; si <= arcSteps; si++){
+                const deg = angStart + (si / arcSteps) * angSpan;
+                const rad = deg * Math.PI / 180;
+                const rPx = _lmSurfR(rad) + 14;
+                const px = sp.x + rPx * Math.cos(rad);
+                const py = sp.y - rPx * Math.sin(rad);
+                si === 0 ? bandPath.moveTo(px, py) : bandPath.lineTo(px, py);
+              }
+              for(let si = arcSteps; si >= 0; si--){
+                const deg = angStart + (si / arcSteps) * angSpan;
+                const rad = deg * Math.PI / 180;
+                const rPx = _lmSurfR(rad);
+                bandPath.lineTo(sp.x + rPx * Math.cos(rad), sp.y - rPx * Math.sin(rad));
+              }
+              bandPath.closePath();
+
+              ctx2.save();
+              ctx2.globalAlpha = lmAlpha * 0.24;
+              ctx2.fillStyle = neon;
+              ctx2.fill(bandPath);
+
+              // Crisp radial boundary ticks at startAngle and endAngle
+              ctx2.globalAlpha = lmAlpha * 0.95;
+              ctx2.strokeStyle = neon;
+              ctx2.lineWidth = 2;
+              ctx2.shadowColor = neon;
+              ctx2.shadowBlur = 8;
+              [angStart, angStart + angSpan].forEach(deg => {
+                const rad = deg * Math.PI / 180;
+                const baseR = _lmSurfR(rad);
+                ctx2.beginPath();
+                ctx2.moveTo(sp.x + (baseR - 2) * Math.cos(rad), sp.y - (baseR - 2) * Math.sin(rad));
+                ctx2.lineTo(sp.x + (baseR + 15) * Math.cos(rad), sp.y - (baseR + 15) * Math.sin(rad));
+                ctx2.stroke();
+              });
+              ctx2.restore();
+            }
+
             ctx2.save();
-            ctx2.globalAlpha = lmAlpha * 0.45;
+            ctx2.globalAlpha = lmAlpha * (isHovered ? 0.55 : 0.45);
             ctx2.strokeStyle = neon;
-            ctx2.lineWidth = 10;
+            ctx2.lineWidth = isHovered ? 11 : 10;
             ctx2.lineCap = 'round';
             ctx2.shadowColor = neon;
-            ctx2.shadowBlur = 14;
-            ctx2.stroke(_buildLmArcPath(5));
+            ctx2.shadowBlur = isHovered ? 16 : 14;
+            ctx2.stroke(_buildLmArcPath(isHovered ? 7 : 5));
             ctx2.restore();
 
             ctx2.save();
-            ctx2.globalAlpha = lmAlpha * 0.9;
+            ctx2.globalAlpha = lmAlpha * (isHovered ? 0.98 : 0.9);
             ctx2.strokeStyle = neon;
-            ctx2.lineWidth = 3;
+            ctx2.lineWidth = isHovered ? 3.5 : 3;
             ctx2.lineCap = 'round';
             ctx2.shadowColor = neon;
             ctx2.shadowBlur = 8;
-            ctx2.stroke(_buildLmArcPath(5));
+            ctx2.stroke(_buildLmArcPath(isHovered ? 7 : 5));
             ctx2.restore();
           }
 
+          const _hlNeon = showLmArcs || isHovered;
           ctx2.save();
           ctx2.globalAlpha = lmAlpha;
-          ctx2.beginPath(); ctx2.arc(lx, ly, 3.5, 0, Math.PI*2);
-          ctx2.fillStyle = showLmArcs ? neon : 'rgba(255,255,255,0.95)';
-          if(showLmArcs){
+          ctx2.beginPath(); ctx2.arc(lx, ly, isHovered ? 4.8 : 3.5, 0, Math.PI*2);
+          ctx2.fillStyle = _hlNeon ? neon : 'rgba(255,255,255,0.95)';
+          if(_hlNeon){
             ctx2.shadowColor = neon;
-            ctx2.shadowBlur = 8;
+            ctx2.shadowBlur = isHovered ? 10 : 8;
           }
           ctx2.fill();
 
           ctx2.font = 'bold 12px "JetBrains Mono",monospace';
-          ctx2.fillStyle = showLmArcs ? neon : 'rgba(255,255,255,0.95)';
+          ctx2.fillStyle = _hlNeon ? neon : 'rgba(255,255,255,0.95)';
           ctx2.textAlign = 'center';
-          ctx2.shadowColor = showLmArcs ? neon : 'rgba(0,0,0,0.85)';
-          ctx2.shadowBlur = showLmArcs ? 8 : 4;
+          ctx2.shadowColor = _hlNeon ? neon : 'rgba(0,0,0,0.85)';
+          ctx2.shadowBlur = _hlNeon ? (isHovered ? 10 : 8) : 4;
           ctx2.fillText(lm.name, lx, ly - 10);
           ctx2.restore();
         });
@@ -4681,6 +4749,22 @@ function _parseHmText(content, filename) {
   }
 
   console.error(`[SFS|HM] ${label}: FAILED to parse — content starts with: ${JSON.stringify(content.slice(0,80))}`);
+  if (typeof TxtErrorLog !== 'undefined') {
+    const looksJson = /^\s*[\[{]/.test(content);
+    let errObj = null;
+    if (looksJson) {
+      try { JSON.parse(content); } catch(je) { errObj = je; }
+    }
+    TxtErrorLog.add({
+      fileName: filename || 'heightmap.txt',
+      source: 'Heightmap',
+      raw: content,
+      error: errObj,
+      reason: errObj
+        ? `Invalid Heightmap JSON: ${errObj.message}`
+        : 'Could not parse heightmap .txt — expected JSON {"points": [...]} or numeric height values.'
+    });
+  }
   return new Float64Array([0, 1]);
 }
 
@@ -5123,215 +5207,711 @@ function _applyFlatZones(heights, angles_rad, flatZones, radius_m, depressions) 
   }
 }
 
-// ── Visible arc computation ───────────────────────────────────────────────────
-// Returns the angular range [arcStart, arcEnd] of the planet circumference that
-// is actually visible within the viewport rectangle [0,W]×[0,H].
-// When the entire circumference is visible (planet fits on screen) returns
-// { fullCircle: true }.  The arc is expressed in the canvas coordinate system
-// (angles increase clockwise, angle 0 = right) and arcEnd >= arcStart always.
-// If arc spans > 355° we also set fullCircle=true to avoid rounding edge cases.
-// Uses the original edge-intersection method. (A binary-search alternative,
-// _computeVisibleArcBinarySearch below, was built and A/B tested against a
-// close-zoom silhouette bug that has since been fixed elsewhere — edge-
-// intersection remains the one actually used.)
-function _computeVisibleArc(sp, physR_px, vpW, vpH, minR_px) {
-  return _computeVisibleArcEdgeIntersect(sp, physR_px, vpW, vpH, minR_px);
+// ── Zoom-adaptive visible-only CLOD terrain pipeline ─────────────────────────
+const _TERRAIN_PROFILE_MAX_SAMPLES = 32768;
+const _terrainSampleCache = {};
+const _terrainProfileCache = {};
+const _terrainArcCache = {};
+const _maxTerrainHeightCache = {};
+const _terrainClipCache = {};
+
+function _calcTerrainSampleCount(physR_px, detailMult = 1) {
+  const samplesPerScreen = Math.max(16, Math.ceil(physR_px * Math.PI * 2 * Math.max(0.05, detailMult)));
+  return 2 ** Math.ceil(Math.log2(samplesPerScreen));
 }
 
-// ── Exact analytical visible-arc computation over terrain annulus [minR, maxR] ──
-// Partitions [0, 2π) at every viewport-edge intersection of both rMin and rMax
-// (plus the 4 corner rays), tests each elementary interval's midpoint via exact
-// radial-segment-vs-AABB intersection (Liang-Barsky), merges adjacent runs, and
-// omits ONLY the single largest verified-hidden interval. This never confuses a
-// wide on-screen limb for a hidden gap (which happened on landscape PC screens
-// when corner projections were mixed with maxGap), handles simultaneous left+right
-// visible edges cleanly, and protects low/ocean terrain down to minR_px.
-function _computeVisibleArcEdgeIntersect(sp, physR_px, vpW, vpH, minR_px) {
+function _normalizeAngleDelta(ang) {
   const TWO_PI = Math.PI * 2;
-  const rMax = physR_px;
-  const rMin = (minR_px != null && minR_px > 0 && minR_px <= rMax) ? minR_px : rMax;
+  return ((ang + Math.PI) % TWO_PI + TWO_PI) % TWO_PI - Math.PI;
+}
 
-  // 1. Planet fits completely inside the viewport → full circle
-  if (sp.x - rMax >= 0 && sp.x + rMax <= vpW &&
-      sp.y - rMax >= 0 && sp.y + rMax <= vpH) {
-    return { fullCircle: true, arcStart: 0, arcEnd: TWO_PI };
-  }
-
-  const MARGIN = 4;
-  const xMin = -MARGIN, xMax = vpW + MARGIN;
-  const yMin = -MARGIN, yMax = vpH + MARGIN;
-  const corners = [[xMin, yMin], [xMax, yMin], [xMin, yMax], [xMax, yMax]];
-
-  // 2. Entire viewport lies strictly inside rMin (deep underground zoom) →
-  //    4-corner smallest containing sector (back arc encloses whole viewport)
-  const rMin2 = rMin * rMin;
-  if (corners.every(([cx, cy]) => (cx - sp.x) ** 2 + (cy - sp.y) ** 2 <= rMin2)) {
-    const cornerAngles = corners.map(([cx, cy]) =>
-      ((Math.atan2(-(cy - sp.y), cx - sp.x) % TWO_PI) + TWO_PI) % TWO_PI
-    );
-    const sorted = [...cornerAngles].sort((a, b) => a - b);
-    let maxGap = 0, gapAfter = 0;
-    for (let i = 0; i < sorted.length; i++) {
-      const next = sorted[(i + 1) % sorted.length];
-      const gap = i + 1 < sorted.length ? next - sorted[i] : sorted[0] + TWO_PI - sorted[i];
-      if (gap > maxGap) { maxGap = gap; gapAfter = i; }
-    }
-    const arcStart = sorted[(gapAfter + 1) % sorted.length];
-    const arcEndRaw = sorted[gapAfter];
-    const arcEnd = arcEndRaw < arcStart ? arcEndRaw + TWO_PI : arcEndRaw;
-    const arcSpan = arcEnd - arcStart;
-    if (arcSpan >= TWO_PI * (355 / 360)) {
-      return { fullCircle: true, arcStart: 0, arcEnd: TWO_PI };
-    }
-    const ANGLE_MARGIN = Math.min(0.05, Math.max(0.004, arcSpan * 0.08));
-    if (arcSpan + 2 * ANGLE_MARGIN >= TWO_PI * (355 / 360)) {
-      return { fullCircle: true, arcStart: 0, arcEnd: TWO_PI };
-    }
+function _calcVisiblePlanetArc(cx, cy, rMinPx, rMaxPx, width, height) {
+  const TWO_PI = Math.PI * 2;
+  if (!(rMaxPx > 0) || !Number.isFinite(cx) || !Number.isFinite(cy)) {
     return {
+      visible: false,
+      offscreen: true,
       fullCircle: false,
-      arcStart: arcStart - ANGLE_MARGIN,
-      arcEnd:   arcEnd   + ANGLE_MARGIN,
+      interiorSolid: false,
+      thetaStart: 0,
+      thetaEnd: TWO_PI,
+      thetaSpan: TWO_PI,
     };
   }
 
-  // Exact ray-segment [rMin, rMax] vs padded viewport [xMin,xMax]×[yMin,yMax]
-  const segIntersectsRect = (theta) => {
-    const ux = Math.cos(theta);
-    const uy = -Math.sin(theta);
-    let t0 = rMin, t1 = rMax;
-    if (Math.abs(ux) < 1e-12) {
-      if (sp.x < xMin || sp.x > xMax) return false;
-    } else {
-      const tx0 = (xMin - sp.x) / ux;
-      const tx1 = (xMax - sp.x) / ux;
-      t0 = Math.max(t0, Math.min(tx0, tx1));
-      t1 = Math.min(t1, Math.max(tx0, tx1));
-      if (t0 > t1) return false;
-    }
-    if (Math.abs(uy) < 1e-12) {
-      if (sp.y < yMin || sp.y > yMax) return false;
-    } else {
-      const ty0 = (yMin - sp.y) / uy;
-      const ty1 = (yMax - sp.y) / uy;
-      t0 = Math.max(t0, Math.min(ty0, ty1));
-      t1 = Math.min(t1, Math.max(ty0, ty1));
-      if (t0 > t1) return false;
-    }
-    return t0 <= t1;
-  };
-
-  // Collect exact critical angles where segment visibility can change
-  const rawEvents = [];
-  for (const [cx, cy] of corners) {
-    rawEvents.push(Math.atan2(-(cy - sp.y), cx - sp.x));
-  }
-  const radii = (rMax - rMin > 0.5) ? [rMin, rMax] : [rMax];
-  for (const rad of radii) {
-    for (const ey of [yMin, yMax]) {
-      const dy = -(ey - sp.y);
-      const ady = Math.abs(dy);
-      if (ady <= rad) {
-        // Difference-of-squares factored to avoid float cancellation at huge rad
-        const dx = Math.sqrt((rad - ady) * (rad + ady));
-        rawEvents.push(Math.atan2(dy, dx), Math.atan2(dy, -dx));
-      }
-    }
-    for (const ex of [xMin, xMax]) {
-      const dx = ex - sp.x;
-      const adx = Math.abs(dx);
-      if (adx <= rad) {
-        const dy = Math.sqrt((rad - adx) * (rad + adx));
-        rawEvents.push(Math.atan2(dy, dx), Math.atan2(-dy, dx));
-      }
-    }
+  const nearX = cx < 0 ? 0 : (cx > width ? width : cx);
+  const nearY = cy < 0 ? 0 : (cy > height ? height : cy);
+  if (Math.hypot(nearX - cx, nearY - cy) > rMaxPx + 2) {
+    return {
+      visible: false,
+      offscreen: true,
+      fullCircle: false,
+      interiorSolid: false,
+      thetaStart: 0,
+      thetaEnd: TWO_PI,
+      thetaSpan: TWO_PI,
+    };
   }
 
-  const sorted = rawEvents.map(a => ((a % TWO_PI) + TWO_PI) % TWO_PI).sort((a, b) => a - b);
-  const events = [];
-  for (let i = 0; i < sorted.length; i++) {
-    if (events.length === 0 || sorted[i] - events[events.length - 1] > 1e-9) {
-      events.push(sorted[i]);
-    }
-  }
-  if (events.length > 1 && (events[0] + TWO_PI - events[events.length - 1]) <= 1e-9) {
-    events.pop();
-  }
-  if (events.length < 2) {
-    return { fullCircle: true, arcStart: 0, arcEnd: TWO_PI };
-  }
-
-  // Classify each elementary interval by its midpoint, then merge consecutive equal-state intervals
-  const runs = [];
-  for (let i = 0; i < events.length; i++) {
-    const a0 = events[i];
-    const a1 = (i + 1 < events.length) ? events[i + 1] : (events[0] + TWO_PI);
-    const vis = segIntersectsRect((a0 + a1) * 0.5);
-    if (runs.length && runs[runs.length - 1].vis === vis) {
-      runs[runs.length - 1].end = a1;
-    } else {
-      runs.push({ start: a0, end: a1, vis });
-    }
-  }
-  if (runs.length > 1 && runs[0].vis === runs[runs.length - 1].vis) {
-    const last = runs.pop();
-    runs[0].start = last.start - TWO_PI;
+  const d00 = Math.hypot(-cx, -cy);
+  const d10 = Math.hypot(width - cx, -cy);
+  const d11 = Math.hypot(width - cx, height - cy);
+  const d01 = Math.hypot(-cx, height - cy);
+  const maxCornerDist = Math.max(d00, d10, d11, d01);
+  if (rMinPx > 0 && maxCornerDist < rMinPx - 2) {
+    return {
+      visible: true,
+      offscreen: false,
+      fullCircle: false,
+      interiorSolid: true,
+      thetaStart: 0,
+      thetaEnd: TWO_PI,
+      thetaSpan: TWO_PI,
+    };
   }
 
-  // Single merged run around full circle
-  if (runs.length === 1) {
-    if (runs[0].vis) return { fullCircle: true, arcStart: 0, arcEnd: TWO_PI };
-    return { fullCircle: false, offscreen: true, arcStart: 0, arcEnd: 0 };
+  if (cx >= -2 && cx <= width + 2 && cy >= -2 && cy <= height + 2) {
+    return {
+      visible: true,
+      offscreen: false,
+      fullCircle: true,
+      interiorSolid: false,
+      thetaStart: 0,
+      thetaEnd: TWO_PI,
+      thetaSpan: TWO_PI,
+    };
   }
 
-  // Pick the largest verified-hidden run; its complement covers 100% of visible terrain
-  let bestHidden = null;
-  let bestHiddenSpan = -1;
-  for (let i = 0; i < runs.length; i++) {
-    if (!runs[i].vis) {
-      const span = runs[i].end - runs[i].start;
-      if (span > bestHiddenSpan) {
-        bestHiddenSpan = span;
-        bestHidden = runs[i];
-      }
-    }
-  }
-  if (!bestHidden || bestHiddenSpan <= 0) {
-    return { fullCircle: true, arcStart: 0, arcEnd: TWO_PI };
+  const thetaRef = Math.atan2(-(height * 0.5 - cy), width * 0.5 - cx);
+  const dA = _normalizeAngleDelta(Math.atan2(cy, -cx) - thetaRef);
+  const dB = _normalizeAngleDelta(Math.atan2(cy, width - cx) - thetaRef);
+  const dC = _normalizeAngleDelta(Math.atan2(-(height - cy), width - cx) - thetaRef);
+  const dD = _normalizeAngleDelta(Math.atan2(-(height - cy), -cx) - thetaRef);
+  const minDelta = Math.min(dA, dB, dC, dD);
+  const maxDelta = Math.max(dA, dB, dC, dD);
+  const pad = Math.min(0.05, Math.max(1e-5, (maxDelta - minDelta) * 0.04));
+  const thetaStart = thetaRef + minDelta - pad;
+  const thetaEnd = thetaRef + maxDelta + pad;
+  const thetaSpan = thetaEnd - thetaStart;
+
+  if (!(thetaSpan > 0) || thetaSpan >= Math.PI * 1.85) {
+    return {
+      visible: true,
+      offscreen: false,
+      fullCircle: true,
+      interiorSolid: false,
+      thetaStart: 0,
+      thetaEnd: TWO_PI,
+      thetaSpan: TWO_PI,
+    };
   }
 
-  let arcStart = bestHidden.end;
-  let arcEnd   = bestHidden.start + TWO_PI;
-  while (arcStart < 0) { arcStart += TWO_PI; arcEnd += TWO_PI; }
-  while (arcStart >= TWO_PI) { arcStart -= TWO_PI; arcEnd -= TWO_PI; }
-  const arcSpan = arcEnd - arcStart;
-
-  if (arcSpan >= TWO_PI * (355 / 360)) {
-    return { fullCircle: true, arcStart: 0, arcEnd: TWO_PI };
-  }
-
-  const ANGLE_MARGIN = Math.min(0.05, Math.max(0.004, arcSpan * 0.08));
-  if (arcSpan + 2 * ANGLE_MARGIN >= TWO_PI * (355 / 360)) {
-    return { fullCircle: true, arcStart: 0, arcEnd: TWO_PI };
-  }
   return {
+    visible: true,
+    offscreen: false,
     fullCircle: false,
-    arcStart: arcStart - ANGLE_MARGIN,
-    arcEnd:   arcEnd   + ANGLE_MARGIN,
+    interiorSolid: false,
+    thetaStart,
+    thetaEnd,
+    thetaSpan,
   };
 }
 
-// ── Terrain sample cache ──────────────────────────────────────────────────────
-const _terrainSampleCache = {};
+function _distanciaPuntoSegmentoSq(x, y, inicioX, inicioY, finX, finY) {
+  const dx = finX - inicioX;
+  const dy = finY - inicioY;
+  const lenSq = dx * dx + dy * dy;
+  const pos = lenSq
+    ? Math.max(0, Math.min(1, ((x - inicioX) * dx + (y - inicioY) * dy) / lenSq))
+    : 0;
+  const ex = x - (inicioX + pos * dx);
+  const ey = y - (inicioY + pos * dy);
+  return ex * ex + ey * ey;
+}
 
-// ── Max terrain height (mirrors Planet.cs: maxTerrainHeight = TerrainModule.
-//    GetMaxTerrainHeight(planet) + 200) ─────────────────────────────────────
-const _maxTerrainHeightCache = {};
+function _calcTerrainCLODIndices(heights, depressions, hasWater, radius_m, thetaStart, thetaSpan, isFullCircle, clodPxPerM) {
+  const N = heights.length;
+  if (N <= 2) {
+    const trivial = new Uint32Array(N);
+    for (let i = 0; i < N; i++) trivial[i] = i;
+    return trivial;
+  }
+
+  const escala = Math.max(Math.abs(clodPxPerM), 1e-12);
+  const coordX = new Float64Array(N);
+  const coordY = new Float64Array(N);
+  const kept = new Uint8Array(N);
+  const divisor = isFullCircle ? N : (N - 1);
+
+  for (let i = 0; i < N; i++) {
+    const ang = thetaStart + (i / divisor) * thetaSpan;
+    const rad = Math.max(0, radius_m + heights[i]) * escala;
+    coordX[i] = Math.cos(ang) * rad;
+    coordY[i] = -Math.sin(ang) * rad;
+  }
+
+  const anchorsSet = isFullCircle
+    ? new Set([0, Math.floor(N / 2), N])
+    : new Set([0, N - 1]);
+
+  if (hasWater && depressions && depressions.length === N) {
+    const limit = isFullCircle ? N : N - 1;
+    for (let i = 0; i < limit; i++) {
+      const next = isFullCircle ? (i + 1) % N : i + 1;
+      if ((depressions[i] > 0) !== (depressions[next] > 0)) {
+        anchorsSet.add(i);
+        anchorsSet.add(next);
+      }
+    }
+  }
+
+  const anchors = Array.from(anchorsSet).sort((a, b) => a - b);
+  const maxExamined = N * 16;
+  let examined = 0;
+  let exceeded = false;
+  const umbralSq = 0.75 * 0.75;
+
+  clodSegments:
+  for (let a = 0; a < anchors.length - 1; a++) {
+    const start = anchors[a];
+    const end = anchors[a + 1];
+    kept[start % N] = 1;
+    kept[end % N] = 1;
+    const stack = [start, end];
+    while (stack.length) {
+      const segEnd = stack.pop();
+      const segStart = stack.pop();
+      if (segEnd - segStart < 2) continue;
+
+      const sIdx = segStart % N;
+      const eIdx = segEnd % N;
+      let maxDist = umbralSq;
+      let maxIdx = -1;
+      for (let p = segStart + 1; p < segEnd; p++) {
+        examined++;
+        if (examined > maxExamined) {
+          exceeded = true;
+          break;
+        }
+        const pIdx = p % N;
+        const d = _distanciaPuntoSegmentoSq(
+          coordX[pIdx], coordY[pIdx],
+          coordX[sIdx], coordY[sIdx],
+          coordX[eIdx], coordY[eIdx]
+        );
+        if (d > maxDist) {
+          maxDist = d;
+          maxIdx = p;
+        }
+      }
+
+      if (exceeded) {
+        kept.fill(1);
+        break clodSegments;
+      }
+      if (maxIdx !== -1) {
+        kept[maxIdx % N] = 1;
+        stack.push(segStart, maxIdx, maxIdx, segEnd);
+      }
+    }
+  }
+
+  let total = 0;
+  for (let i = 0; i < N; i++) {
+    if (kept[i]) total++;
+  }
+  const indices = new Uint32Array(total);
+  let cursor = 0;
+  for (let i = 0; i < N; i++) {
+    if (kept[i]) {
+      indices[cursor++] = i;
+    }
+  }
+  return indices;
+}
+
+function _getBodyTerrainFormula(b) {
+  const TD = b?.data?.TERRAIN_DATA;
+  if (!TD) return null;
+  const tfd = TD.terrainFormulaDifficulties;
+  const formula = (tfd && (tfd[viewDiffKey] || tfd[viewDifficulty] || tfd['Normal'] || tfd['normal'])) || TD.terrainFormula;
+  return (formula && formula.length) ? formula : null;
+}
+
+function _getBodyTerrainFlatZones(b) {
+  const TD = b?.data?.TERRAIN_DATA;
+  if (!TD) return [];
+  const fzd = TD.flatZonesDifficulties;
+  return (fzd && (fzd[viewDiffKey] || fzd['Normal'])) || TD.flatZones || [];
+}
+
+function _getBodyTerrainSignature(b, radius_m, formula, flatZones) {
+  const TD = b.data.TERRAIN_DATA;
+  const WD = b.data.WATER_DATA;
+  const maskTex = WD?.oceanMaskTexture || '';
+  const maskReady = (WD?.lowerTerrain && maskTex && maskTex !== 'None' &&
+    typeof textureCache !== 'undefined' && textureCache[maskTex]?.complete &&
+    textureCache[maskTex]?.naturalWidth > 0) ? 1 : 0;
+  const fzKey = (flatZones && flatZones.length)
+    ? flatZones.map(fz => `${fz.angle ?? 0}:${fz.width ?? 0}:${fz.transition ?? 0}:${fz.height ?? 0}`).join(',')
+    : '';
+  const wKey = WD
+    ? `${WD.lowerTerrain ? 1 : 0}|${maskTex}|${maskReady}|${WD.oceanDepth ?? 3000}|${TD.TERRAIN_TEXTURE_DATA?.planetTextureRotation ?? 0}|${TD.TERRAIN_TEXTURE_DATA?.planetTextureCutout ?? 1}`
+    : 'nw';
+  return `${radius_m.toFixed(2)}|${viewDiffKey}|${formula.join('§')}|${fzKey}|${wKey}`;
+}
+
+function _evalTerrainSlice(b, TD, formula, flatZones, radius_m, sampleCount, thetaStart, thetaSpan, isFullCircle) {
+  const TWO_PI = Math.PI * 2;
+  const divisor = isFullCircle ? sampleCount : Math.max(1, sampleCount - 1);
+  const angles = new Float64Array(sampleCount);
+  const anglesNorm = new Float64Array(sampleCount);
+  for (let i = 0; i < sampleCount; i++) {
+    const th = thetaStart + (i / divisor) * thetaSpan;
+    angles[i] = th;
+    anglesNorm[i] = ((th % TWO_PI) + TWO_PI) % TWO_PI;
+  }
+
+  const heights = _evalTerrainFormula(formula, anglesNorm, radius_m);
+  if (!heights) return null;
+
+  const depressions = new Float64Array(sampleCount);
+  _applyWaterDepressionIfNeeded(b, TD, heights, angles, depressions);
+  _applyFlatZones(heights, angles, flatZones, radius_m, depressions);
+  return { heights, depressions };
+}
+
+function _ensureTerrainProfile(bodyName, b, sig, formula, flatZones, radius_m, baseTarget, clodPxPerM, hasWater) {
+  const TWO_PI = Math.PI * 2;
+  const existing = _terrainProfileCache[bodyName];
+  if (existing && existing.sig === sig && existing.muestras >= baseTarget) {
+    if (!existing.clodCache || Math.abs(clodPxPerM / existing.clodCache.pxPerM - 1) > 0.12) {
+      existing.clodCache = {
+        pxPerM: clodPxPerM,
+        indices: _calcTerrainCLODIndices(
+          existing.heights,
+          existing.depressions,
+          hasWater,
+          radius_m,
+          0,
+          TWO_PI,
+          true,
+          clodPxPerM
+        ),
+      };
+    }
+    return existing;
+  }
+
+  const evalTarget = Math.max(baseTarget, (existing && existing.sig === sig) ? existing.muestras : 16);
+  const slice = _evalTerrainSlice(b, b.data.TERRAIN_DATA, formula, flatZones, radius_m, evalTarget, 0, TWO_PI, true);
+  if (!slice) {
+    // Async heightmap still loading — reuse existing same-signature profile if available
+    return (existing && existing.sig === sig) ? existing : null;
+  }
+
+  let minH_raw = Infinity, maxH_raw = -Infinity;
+  const heights = slice.heights;
+  for (let i = 0; i < heights.length; i++) {
+    const h = heights[i];
+    if (h < minH_raw) minH_raw = h;
+    if (h > maxH_raw) maxH_raw = h;
+  }
+  if (!Number.isFinite(minH_raw)) minH_raw = 0;
+  if (!Number.isFinite(maxH_raw)) maxH_raw = 0;
+  if (hasWater) {
+    minH_raw = Math.min(0, minH_raw);
+    maxH_raw = Math.max(0, maxH_raw);
+  }
+
+  const clodIndices = _calcTerrainCLODIndices(
+    heights,
+    slice.depressions,
+    hasWater,
+    radius_m,
+    0,
+    TWO_PI,
+    true,
+    clodPxPerM
+  );
+
+  const prof = {
+    sig,
+    muestras: evalTarget,
+    heights,
+    depressions: slice.depressions,
+    minH_raw,
+    maxH_raw,
+    clodCache: { pxPerM: clodPxPerM, indices: clodIndices },
+  };
+  _terrainProfileCache[bodyName] = prof;
+  return prof;
+}
+
+function _arcCacheCoversVisible(arcCache, visStart, visEnd, sig, arcTarget, targetRes) {
+  if (!arcCache || arcCache.sig !== sig) return false;
+  const TWO_PI = Math.PI * 2;
+  const midCache = arcCache.thetaStart + arcCache.thetaSpan * 0.5;
+  const midVis = (visStart + visEnd) * 0.5;
+  const shift = Math.round((midCache - midVis) / TWO_PI) * TWO_PI;
+  const vStart = visStart + shift;
+  const vEnd = visEnd + shift;
+  if (vStart < arcCache.thetaStart || vEnd > arcCache.thetaEnd) return false;
+  const cacheRes = arcCache.thetaSpan / Math.max(1, arcCache.muestras - 1);
+  if (cacheRes > targetRes * 1.55) return false;
+  if (arcCache.muestras < arcTarget * 0.65 && arcCache.muestras < _TERRAIN_PROFILE_MAX_SAMPLES) return false;
+  return true;
+}
+
+function _extractVisibleArcFromProfile(profile, indices, visStart, visSpan) {
+  const TWO_PI = Math.PI * 2;
+  const total = profile.heights.length;
+  const m = indices.length;
+  const s = ((visStart % TWO_PI) + TWO_PI) % TWO_PI;
+  const e = s + visSpan;
+  const paso = TWO_PI / total;
+  const res = [];
+
+  function findFirstGE(targetAng) {
+    let lo = 0, hi = m;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (indices[mid] * paso < targetAng) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+
+  if (e <= TWO_PI) {
+    const iStart = findFirstGE(s);
+    let iEnd = findFirstGE(e);
+    if (iEnd >= m) iEnd = m - 1;
+    const prevPos = (iStart - 1 + m) % m;
+    const prevAng = indices[prevPos] * paso - (iStart === 0 ? TWO_PI : 0);
+    res.push({ angulo: prevAng, idx: indices[prevPos] });
+    for (let k = iStart; k <= iEnd; k++) {
+      res.push({ angulo: indices[k] * paso, idx: indices[k] });
+    }
+    const nextPos = iEnd + 1;
+    if (nextPos < m) {
+      res.push({ angulo: indices[nextPos] * paso, idx: indices[nextPos] });
+    } else {
+      res.push({ angulo: indices[0] * paso + TWO_PI, idx: indices[0] });
+    }
+  } else {
+    const eWrap = e - TWO_PI;
+    const iStart = findFirstGE(s);
+    let iEnd = findFirstGE(eWrap);
+    if (iEnd >= m) iEnd = m - 1;
+    const prevPos = (iStart - 1 + m) % m;
+    const prevAng = indices[prevPos] * paso - (iStart === 0 ? TWO_PI : 0);
+    res.push({ angulo: prevAng, idx: indices[prevPos] });
+    for (let k = iStart; k < m; k++) {
+      res.push({ angulo: indices[k] * paso, idx: indices[k] });
+    }
+    for (let k = 0; k <= iEnd; k++) {
+      res.push({ angulo: indices[k] * paso + TWO_PI, idx: indices[k] });
+    }
+    const nextPos = (iEnd + 1) % m;
+    const nextAng = indices[nextPos] * paso + (iEnd + 1 < m ? TWO_PI : TWO_PI * 2);
+    res.push({ angulo: nextAng, idx: indices[nextPos] });
+  }
+  return res;
+}
+
+function _extractVerticesFromArcCache(arcCache, visStart, visEnd) {
+  const TWO_PI = Math.PI * 2;
+  const midArc = arcCache.thetaStart + arcCache.thetaSpan * 0.5;
+  const midVis = (visStart + visEnd) * 0.5;
+  const shift = Math.round((midArc - midVis) / TWO_PI) * TWO_PI;
+  const vStart = visStart + shift;
+  const vEnd = visEnd + shift;
+  if (vStart < arcCache.thetaStart || vEnd > arcCache.thetaEnd) return null;
+
+  const indices = arcCache.clodIndices;
+  const n = arcCache.heights.length;
+  const m = indices.length;
+  const denom = Math.max(1, n - 1);
+  const stepAng = arcCache.thetaSpan / denom;
+
+  let lo = 0, hi = m;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (arcCache.thetaStart + indices[mid] * stepAng < vStart) lo = mid + 1;
+    else hi = mid;
+  }
+  const iStart = Math.max(0, lo - 1);
+
+  lo = iStart;
+  hi = m;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (arcCache.thetaStart + indices[mid] * stepAng <= vEnd) lo = mid + 1;
+    else hi = mid;
+  }
+  const iEnd = Math.min(m - 1, lo);
+
+  return { iStart, iEnd, stepAng, indices };
+}
+
+function _closeTerrainArcPolygon(path, sp, physR_px, angStart, rStart, angEnd, rEnd, vpW, vpH) {
+  if (physR_px <= 100000) {
+    path.lineTo(sp.x, sp.y);
+    path.closePath();
+    return;
+  }
+  const inwardDist = Math.min(physR_px * 0.9, Math.hypot(vpW, vpH) * 2 + 400);
+  const rFinIn = Math.max(0, rEnd - inwardDist);
+  const rIniIn = Math.max(0, rStart - inwardDist);
+  path.lineTo(sp.x + Math.cos(angEnd) * rFinIn, sp.y - Math.sin(angEnd) * rFinIn);
+  path.lineTo(sp.x + Math.cos(angStart) * rIniIn, sp.y - Math.sin(angStart) * rIniIn);
+  path.closePath();
+}
+
+function _prepareFrameTerrain(bodyName, b, sp, dispR_px, radius_m, detailMult, vpW, vpH) {
+  const TD = b?.data?.TERRAIN_DATA;
+  const formula = _getBodyTerrainFormula(b);
+  if (!TD || !formula) return null;
+
+  const TWO_PI = Math.PI * 2;
+  const flatZones = _getBodyTerrainFlatZones(b);
+  const hasWater = !!(b.data.WATER_DATA);
+  const pxPerM = Math.max(1e-12, dispR_px / Math.max(1, radius_m));
+  const muestrasFull = _calcTerrainSampleCount(dispR_px, detailMult);
+  const baseTarget = Math.min(_TERRAIN_PROFILE_MAX_SAMPLES, Math.max(16, muestrasFull));
+  const sig = _getBodyTerrainSignature(b, radius_m, formula, flatZones);
+
+  const profile = _ensureTerrainProfile(bodyName, b, sig, formula, flatZones, radius_m, baseTarget, pxPerM, hasWater);
+  let rMinPx, rMaxPx;
+  if (profile) {
+    rMinPx = Math.max(0, radius_m + profile.minH_raw) * pxPerM;
+    rMaxPx = Math.max(dispR_px, (radius_m + profile.maxH_raw) * pxPerM);
+  } else {
+    const bnd = _getTerrainHeightBounds(bodyName, b, radius_m);
+    rMinPx = Math.max(0, radius_m + bnd.minH) * pxPerM;
+    rMaxPx = Math.max(dispR_px, (radius_m + bnd.maxH) * pxPerM);
+  }
+
+  const arcVis = _calcVisiblePlanetArc(sp.x, sp.y, rMinPx, rMaxPx, vpW, vpH);
+  if (!arcVis.visible) {
+    return {
+      offscreen: true,
+      interiorSolid: false,
+      arcVis,
+      path: null,
+      maxRpx: rMaxPx,
+      profile,
+      arcCache: null,
+      sampleData: null,
+    };
+  }
+  if (arcVis.interiorSolid) {
+    return {
+      offscreen: false,
+      interiorSolid: true,
+      arcVis,
+      path: null,
+      maxRpx: rMaxPx,
+      profile,
+      arcCache: null,
+      sampleData: null,
+    };
+  }
+
+  let arcCache = _terrainArcCache[bodyName] || null;
+  if (muestrasFull > _TERRAIN_PROFILE_MAX_SAMPLES && !arcVis.fullCircle) {
+    const visSpan = arcVis.thetaSpan;
+    const margin = Math.min(Math.PI * 0.25, Math.max(visSpan * 0.5, 1e-5));
+    const bufStart = arcVis.thetaStart - margin;
+    const bufEnd = arcVis.thetaEnd + margin;
+    const bufSpan = bufEnd - bufStart;
+    if (bufSpan < Math.PI * 1.85) {
+      const arcByScreen = Math.ceil(bufSpan * dispR_px * 1.5 * Math.max(0.05, detailMult));
+      const arcTarget = Math.max(64, Math.min(_TERRAIN_PROFILE_MAX_SAMPLES, arcByScreen));
+      const targetRes = bufSpan / Math.max(1, arcTarget - 1);
+      if (!_arcCacheCoversVisible(arcCache, arcVis.thetaStart, arcVis.thetaEnd, sig, arcTarget, targetRes)) {
+        const sliceRes = _evalTerrainSlice(b, TD, formula, flatZones, radius_m, arcTarget, bufStart, bufSpan, false);
+        if (sliceRes) {
+          const clodIndices = _calcTerrainCLODIndices(
+            sliceRes.heights,
+            sliceRes.depressions,
+            hasWater,
+            radius_m,
+            bufStart,
+            bufSpan,
+            false,
+            pxPerM
+          );
+          arcCache = {
+            sig,
+            thetaStart: bufStart,
+            thetaEnd: bufEnd,
+            thetaSpan: bufSpan,
+            muestras: arcTarget,
+            heights: sliceRes.heights,
+            depressions: sliceRes.depressions,
+            clodIndices,
+            clodPxPerM: pxPerM,
+          };
+          _terrainArcCache[bodyName] = arcCache;
+        }
+      }
+    }
+  } else {
+    arcCache = null;
+  }
+
+  if (!arcVis.fullCircle && arcCache && arcCache.sig === sig && arcCache.heights.length > 1) {
+    if (!arcCache.clodIndices?.length || Math.abs(pxPerM / arcCache.clodPxPerM - 1) > 0.12) {
+      arcCache.clodIndices = _calcTerrainCLODIndices(
+        arcCache.heights,
+        arcCache.depressions,
+        hasWater,
+        radius_m,
+        arcCache.thetaStart,
+        arcCache.thetaSpan,
+        false,
+        pxPerM
+      );
+      arcCache.clodPxPerM = pxPerM;
+    }
+
+    const rango = _extractVerticesFromArcCache(arcCache, arcVis.thetaStart, arcVis.thetaEnd);
+    if (rango && rango.iEnd > rango.iStart) {
+      const { iStart, iEnd, stepAng, indices } = rango;
+      const heights = arcCache.heights;
+      const path = new Path2D();
+      path._isScreenSpace = true;
+      let ang0 = 0, r0 = 0, angLast = 0, rLast = 0, maxVertexRpx = dispR_px;
+      for (let k = iStart; k <= iEnd; k++) {
+        const idx = indices[k];
+        const ang = arcCache.thetaStart + idx * stepAng;
+        const rad = Math.max(0, radius_m + heights[idx]) * pxPerM;
+        if (rad > maxVertexRpx) maxVertexRpx = rad;
+        const x = sp.x + Math.cos(ang) * rad;
+        const y = sp.y - Math.sin(ang) * rad;
+        if (k === iStart) {
+          ang0 = ang;
+          r0 = rad;
+          path.moveTo(x, y);
+        } else {
+          path.lineTo(x, y);
+        }
+        if (k === iEnd) {
+          angLast = ang;
+          rLast = rad;
+        }
+      }
+      _closeTerrainArcPolygon(path, sp, dispR_px, ang0, r0, angLast, rLast, vpW, vpH);
+      return {
+        offscreen: false,
+        interiorSolid: false,
+        arcVis,
+        path,
+        maxRpx: maxVertexRpx,
+        profile,
+        arcCache,
+        sampleData: {
+          heights: arcCache.heights,
+          depressions: arcCache.depressions,
+          N: arcCache.heights.length,
+          arcCulled: true,
+          arcStart: arcCache.thetaStart,
+          arcEnd: arcCache.thetaEnd,
+        },
+      };
+    }
+  }
+
+  if (profile && profile.heights.length > 1) {
+    const clodIndices = profile.clodCache.indices;
+    const heights = profile.heights;
+    const sampleData = {
+      heights,
+      depressions: profile.depressions,
+      N: profile.muestras,
+      arcCulled: false,
+    };
+
+    if (!arcVis.fullCircle && clodIndices.length > 2) {
+      const slice = _extractVisibleArcFromProfile(profile, clodIndices, arcVis.thetaStart, arcVis.thetaSpan);
+      if (slice.length >= 2) {
+        const path = new Path2D();
+        path._isScreenSpace = true;
+        let r0 = 0, rLast = 0, maxVertexRpx = dispR_px;
+        for (let k = 0; k < slice.length; k++) {
+          const item = slice[k];
+          const rad = Math.max(0, radius_m + heights[item.idx]) * pxPerM;
+          if (rad > maxVertexRpx) maxVertexRpx = rad;
+          const x = sp.x + Math.cos(item.angulo) * rad;
+          const y = sp.y - Math.sin(item.angulo) * rad;
+          if (k === 0) {
+            r0 = rad;
+            path.moveTo(x, y);
+          } else {
+            path.lineTo(x, y);
+          }
+          if (k === slice.length - 1) rLast = rad;
+        }
+        _closeTerrainArcPolygon(
+          path,
+          sp,
+          dispR_px,
+          slice[0].angulo,
+          r0,
+          slice[slice.length - 1].angulo,
+          rLast,
+          vpW,
+          vpH
+        );
+        return {
+          offscreen: false,
+          interiorSolid: false,
+          arcVis,
+          path,
+          maxRpx: maxVertexRpx,
+          profile,
+          arcCache: null,
+          sampleData,
+        };
+      }
+    }
+
+    const paso = TWO_PI / heights.length;
+    const path = new Path2D();
+    path._isScreenSpace = true;
+    let maxVertexRpx = dispR_px;
+    for (let i = 0; i < clodIndices.length; i++) {
+      const idx = clodIndices[i];
+      const ang = idx * paso;
+      const rad = Math.max(0, radius_m + heights[idx]) * pxPerM;
+      if (rad > maxVertexRpx) maxVertexRpx = rad;
+      const x = sp.x + Math.cos(ang) * rad;
+      const y = sp.y - Math.sin(ang) * rad;
+      if (i === 0) path.moveTo(x, y);
+      else path.lineTo(x, y);
+    }
+    path.closePath();
+    return {
+      offscreen: false,
+      interiorSolid: false,
+      arcVis,
+      path,
+      maxRpx: maxVertexRpx,
+      profile,
+      arcCache: null,
+      sampleData,
+    };
+  }
+
+  return null;
+}
+
 function _getTerrainHeightBounds(bodyName, b, radius_m) {
   const TD = b.data.TERRAIN_DATA;
   if (!TD) return { minH: 0, maxH: 0 };
-  const tfd = TD.terrainFormulaDifficulties;
-  const formula = (tfd && (tfd[viewDiffKey] || tfd[viewDifficulty] || tfd['Normal'] || tfd['normal'])) || TD.terrainFormula;
-  if (!formula || !formula.length) return { minH: 0, maxH: 0 };
+  const formula = _getBodyTerrainFormula(b);
+  if (!formula) return { minH: 0, maxH: 0 };
 
   const fHash = formula.join('§');
   const key = `${bodyName}|${radius_m.toFixed(0)}|${viewDiffKey}|${fHash}`;
@@ -5345,9 +5925,7 @@ function _getTerrainHeightBounds(bodyName, b, radius_m) {
 
   const depressions = new Float64Array(N);
   _applyWaterDepressionIfNeeded(b, TD, heights, angles, depressions);
-  const fzd = TD.flatZonesDifficulties;
-  const flatZones = (fzd && (fzd[viewDiffKey] || fzd['Normal'])) || TD.flatZones || [];
-  _applyFlatZones(heights, angles, flatZones, radius_m, depressions);
+  _applyFlatZones(heights, angles, _getBodyTerrainFlatZones(b), radius_m, depressions);
 
   let maxH = 0, minH = 0;
   for (let i = 0; i < N; i++) {
@@ -5361,30 +5939,12 @@ function _getTerrainHeightBounds(bodyName, b, radius_m) {
   _maxTerrainHeightCache[key] = result;
   return result;
 }
+
 function _getMaxTerrainHeight(bodyName, b, radius_m) {
   return _getTerrainHeightBounds(bodyName, b, radius_m).maxH;
 }
 
-// Terrain silhouette path cache — paths are built in UNIT-RADIUS local space
-// (radius 1 = sea level, centred at origin), so the cached Path2D is valid at
-// ANY zoom level or pan position: only bodyName/N/radius_m/visible-arc affect
-// the shape. Draw time applies translate(sp)+scale(physR_px) to place it
-// (see _applyTerrainClip / _getUnitTerrainPath). This is what makes smooth
-// zoom/pan cheap — geometry work only happens when the LOD-driven vertex
-// count N actually changes, not on every pixel of camera movement.
-const _terrainClipCache = {};
-
 function _getUnitTerrainPath(bodyName, result, N, radius_m) {
-  // arcKey quantization was 0.1 rad (~5.7°) — coarse enough that, before the
-  // proportional-margin fix, arcs were inflated wide enough to usually still
-  // round into overlapping buckets between nearby frames. Now that arcs can
-  // correctly be well under 1° at close zoom, that same 5.7° bucket size can
-  // silently merge two genuinely DIFFERENT, non-overlapping small arcs into
-  // the same cache key — serving a stale wedge from a different angular
-  // position than what's actually visible, which reads as terrain vanishing
-  // or showing wrong/edge-artifact geometry as you pan/zoom slightly.
-  // Quantize far finer (0.002 rad ≈ 0.11°) so distinct small arcs reliably
-  // get distinct keys, while still coalescing true sub-pixel jitter.
   const arcKey = result.arcCulled ? `a${Math.round(result.arcStart / 0.002)}_${Math.round(result.arcEnd / 0.002)}` : 'full';
   const key = `${bodyName}|${N}|${radius_m.toFixed(0)}|${arcKey}`;
   let path = _terrainClipCache[key];
@@ -5407,8 +5967,16 @@ function invalidateTerrainCache(bodyName) {
   for (const k of Object.keys(_terrainClipCache)) {
     if (all || k.startsWith(prefix)) delete _terrainClipCache[k];
   }
-  // Also clear _lastSample so stale geometry (e.g. after radius edit) doesn't
-  // persist as the clip source for the next frame.
+  for (const k of Object.keys(_maxTerrainHeightCache)) {
+    if (all || k.startsWith(prefix)) delete _maxTerrainHeightCache[k];
+  }
+  if (all) {
+    for (const k of Object.keys(_terrainProfileCache)) delete _terrainProfileCache[k];
+    for (const k of Object.keys(_terrainArcCache)) delete _terrainArcCache[k];
+  } else {
+    delete _terrainProfileCache[bodyName];
+    delete _terrainArcCache[bodyName];
+  }
   if (drawTerrainBody._lastSample) {
     if (all) {
       for (const k of Object.keys(drawTerrainBody._lastSample)) delete drawTerrainBody._lastSample[k];
@@ -5418,64 +5986,40 @@ function invalidateTerrainCache(bodyName) {
   }
 }
 
-// ── Main sample resolver — cached, arc-culled ─────────────────────────────────
-// arcInfo: optional { fullCircle, arcStart, arcEnd } from _computeVisibleArc.
-// When arcInfo is provided and NOT fullCircle, we use a two-tier strategy:
-//   • Coarse baseline (360 vertices, full circle) — always evaluated, cheap.
-//   • Fine detail (N vertices) — evaluated ONLY for the visible arc slice.
-// The returned result always has N entries covering the full 0…2π range, but
-// only the arc region has high-res formula heights; the rest use the coarse
-// baseline.  This reduces formula evaluation work from O(N) to
-// O(360 + N × arcFraction), typically 10–50× faster when zoomed in.
-// ── Main sample resolver — cached, arc-culled when zoomed in ─────────────────
-// arcInfo: optional { fullCircle, arcStart, arcEnd } from _computeVisibleArc.
-//
-// STRATEGY: when physR_px is large and only a partial arc is visible, we evaluate
-// the terrain formula only for the ~arcFraction × N angles that fall inside the
-// visible arc.  The result carries those arc angles+heights directly.  The draw
-// functions close the polygon on the hidden side with a single ctx.arc() call at
-// the bare disc radius — no need to evaluate hidden terrain at all.
-//
-// Cache keys snap arcStart/arcEnd to the nearest 2° bucket so that small pans
-// don't bust the cache on every pixel.
 function _getTerrainSamples(bodyName, b, radius_m, N, arcInfo) {
   const TD = b.data.TERRAIN_DATA;
   if (!TD) return null;
 
-  const tfd = TD.terrainFormulaDifficulties;
-  const formula = (tfd && (tfd[viewDiffKey] || tfd[viewDifficulty] || tfd['Normal'] || tfd['normal'])) || TD.terrainFormula;
-  if (!formula || !formula.length) return null;
+  const formula = _getBodyTerrainFormula(b);
+  if (!formula) return null;
 
   const fHash = formula.join('§');
   const TWO_PI = Math.PI * 2;
-
-  // Arc culling is only worthwhile at high N with a partial arc visible
-  const useArcCull = arcInfo && !arcInfo.fullCircle && !arcInfo.offscreen && N > 180;
+  const rawArcStart = arcInfo ? (arcInfo.arcStart ?? arcInfo.thetaStart) : null;
+  const rawArcEnd = arcInfo ? (arcInfo.arcEnd ?? arcInfo.thetaEnd) : null;
+  const useArcCull = arcInfo && !arcInfo.fullCircle && !arcInfo.offscreen &&
+    Number.isFinite(rawArcStart) && Number.isFinite(rawArcEnd) && N > 180;
 
   if (!useArcCull) {
-    // ── Full-circle path ──────────────────────────────────────────────────
     const key = `${bodyName}|${radius_m.toFixed(0)}|${viewDiffKey}|${N}|${fHash}`;
     if (_terrainSampleCache[key]) return _terrainSampleCache[key];
 
-    // Return nearest cached N as fallback while computing (avoids blank frames)
     let fallback = null;
     for (const k of Object.keys(_terrainSampleCache)) {
-      if (k.startsWith(`${bodyName}|${radius_m.toFixed(0)}|${viewDiffKey}|`) &&
-          !k.includes('|arc|')) {
-        fallback = _terrainSampleCache[k]; break;
+      if (k.startsWith(`${bodyName}|${radius_m.toFixed(0)}|${viewDiffKey}|`) && !k.includes('|arc|')) {
+        fallback = _terrainSampleCache[k];
+        break;
       }
     }
 
     const angles = new Float64Array(N);
     for (let i = 0; i < N; i++) angles[i] = (i / N) * TWO_PI;
     const heights = _evalTerrainFormula(formula, angles, radius_m);
-    if (!heights) return fallback; // async heightmap — return stale data if available
+    if (!heights) return fallback;
 
     const depressions = new Float64Array(N);
     _applyWaterDepressionIfNeeded(b, TD, heights, angles, depressions);
-    const fzd = TD.flatZonesDifficulties;
-    const flatZones = (fzd && (fzd[viewDiffKey] || fzd['Normal'])) || TD.flatZones || [];
-    _applyFlatZones(heights, angles, flatZones, radius_m, depressions);
+    _applyFlatZones(heights, angles, _getBodyTerrainFlatZones(b), radius_m, depressions);
 
     const result = { heights, depressions, angles, N, arcCulled: false };
     const keys = Object.keys(_terrainSampleCache);
@@ -5484,75 +6028,32 @@ function _getTerrainSamples(bodyName, b, radius_m, N, arcInfo) {
     return result;
   }
 
-  // ── Arc-culled path ───────────────────────────────────────────────────────
-  // Snap arc bounds to a stable bucket size so panning doesn't thrash the
-  // cache on every frame. This was a FIXED 2° bucket — fine when arcs were
-  // always wide (orbital-scale views, where 2° is a small fraction of the
-  // whole visible arc), but far too coarse now that arc culling correctly
-  // produces sub-1° arcs at rover-scale close zoom: snapping a 0.5° arc to
-  // the nearest 2° can collapse two genuinely different close-up views onto
-  // the same bucket, serving stale height samples for the wrong angle —
-  // showing as terrain vanishing or wrong shape near screen edges. Scale the
-  // bucket size down proportionally to the arc's own span instead (with a
-  // sane floor so we don't over-fragment the cache on tiny sub-pixel jitter).
-  const arcSpanForSnap = arcInfo.arcEnd - arcInfo.arcStart;
+  const arcSpanForSnap = Math.max(1e-5, rawArcEnd - rawArcStart);
   const DEG2 = Math.min(TWO_PI / 180, Math.max(TWO_PI / 3600, arcSpanForSnap * 0.02));
-  // Always snap OUTWARD (floor start, ceil end) so snapping never shrinks a visible boundary
-  const snapS = Math.floor(arcInfo.arcStart / DEG2) * DEG2;
-  const snapE = Math.ceil(arcInfo.arcEnd   / DEG2) * DEG2;
+  const snapS = Math.floor(rawArcStart / DEG2) * DEG2;
+  const snapE = Math.ceil(rawArcEnd / DEG2) * DEG2;
 
   const arcKey = `${bodyName}|${radius_m.toFixed(0)}|${viewDiffKey}|arc|${N}|${snapS.toFixed(4)}|${snapE.toFixed(4)}|${fHash}`;
   if (_terrainSampleCache[arcKey]) return _terrainSampleCache[arcKey];
 
-  const arcSpan = snapE - snapS; // > 0, < 2π
-  // BUG (fixed): this used to be Math.max(2, Math.ceil(N * arcSpan / TWO_PI) + 1)
-  // — treating N as a FULL-CIRCLE vertex density and scaling it down by the
-  // arc's fraction of the full circle, e.g. N=445 at arcSpan=0.6° became
-  // ceil(445 * 0.6/360) + 1 = 2 vertices. That formula is only correct for
-  // the (different) full-circle code path above, where angles are generated
-  // as (i/N)*TWO_PI and N genuinely IS a full-circle density.
-  //
-  // N here is _drawTerrainBody's terrN, which is already computed upstream
-  // as "target vertex count for the visible arc" (~2 vertices per screen
-  // pixel around the ACTUAL visible circumference, already arc-scoped — see
-  // the terrN derivation comment: "terrN = 2π × physR_px" using physR_px,
-  // not the body's full circumference). Re-multiplying that already-scoped
-  // count by arcSpan/TWO_PI was applying the same culling twice, collapsing
-  // e.g. 445 requested vertices down to 2 — one straight line segment —
-  // which is exactly the "craters flatten into straight edges at close zoom"
-  // bug reported after switching between the edge-intersection and
-  // binary-search arc methods made no difference (because the actual bug
-  // was here, downstream of both, not in either arc computation).
+  const arcSpan = snapE - snapS;
   const arcVertexCount = Math.max(2, Math.round(N) + 1);
-  const arcAngles = new Array(arcVertexCount);
-  // Sample INCLUSIVE of both snapS and snapE (arcVertexCount-1 steps across
-  // arcVertexCount points), not just up to snapS + (N-1)/N * arcSpan. Used to
-  // stop one step short of snapE — meaning the boundary-following fix in
-  // _buildTerrainPathUnit (which plots the closing point exactly at arcEnd)
-  // still had a small synthetic gap between the last REAL sample and arcEnd
-  // itself. Sampling through the true endpoint removes that residual gap
-  // entirely instead of just shrinking it.
+  const angArr = new Float64Array(arcVertexCount);
+  const angNorm = new Float64Array(arcVertexCount);
   for (let i = 0; i < arcVertexCount; i++) {
-    arcAngles[i] = snapS + (i / (arcVertexCount - 1)) * arcSpan;
+    const a = snapS + (i / (arcVertexCount - 1)) * arcSpan;
+    angArr[i] = a;
+    angNorm[i] = ((a % TWO_PI) + TWO_PI) % TWO_PI;
   }
 
-  if (arcAngles.length === 0) {
-    // Visible arc maps to zero vertices at this N — return full-circle baseline
-    return _getTerrainSamples(bodyName, b, radius_m, 360, null);
-  }
-
-  const angArr = new Float64Array(arcAngles);
-  const heights = _evalTerrainFormula(formula, angArr, radius_m);
+  const heights = _evalTerrainFormula(formula, angNorm, radius_m);
   if (!heights) {
-    // Still loading — return baseline if available
     return _getTerrainSamples(bodyName, b, radius_m, 360, null);
   }
 
   const depressions = new Float64Array(angArr.length);
   _applyWaterDepressionIfNeeded(b, TD, heights, angArr, depressions);
-  const fzd = TD.flatZonesDifficulties;
-  const flatZones = (fzd && (fzd[viewDiffKey] || fzd['Normal'])) || TD.flatZones || [];
-  _applyFlatZones(heights, angArr, flatZones, radius_m, depressions);
+  _applyFlatZones(heights, angArr, _getBodyTerrainFlatZones(b), radius_m, depressions);
 
   const result = {
     heights,
@@ -5561,17 +6062,15 @@ function _getTerrainSamples(bodyName, b, radius_m, N, arcInfo) {
     N: angArr.length,
     arcCulled: true,
     arcStart: snapS,
-    arcEnd:   snapE,
-    discR_px: null, // filled in by draw functions from physR_px
+    arcEnd: snapE,
+    discR_px: null,
   };
   const keys = Object.keys(_terrainSampleCache);
   if (keys.length >= 60) delete _terrainSampleCache[keys[0]];
   _terrainSampleCache[arcKey] = result;
-
   return result;
 }
 
-// ── Water depression helper ───────────────────────────────────────────────────
 function _applyWaterDepressionIfNeeded(b, TD, heights, angles, depressionOut) {
   if (!b.data.WATER_DATA?.lowerTerrain) return;
   const WD = b.data.WATER_DATA;
@@ -5601,37 +6100,6 @@ function _applyWaterDepressionIfNeeded(b, TD, heights, angles, depressionOut) {
   }
 }
 
-// ── Shared polygon builder ────────────────────────────────────────────────────
-// Draws (or builds into a Path2D) the terrain silhouette.
-// When result.arcCulled is true the hidden back is closed with a single arc()
-// call at the base disc radius — this correctly fills the interior.
-//
-// Canvas arc() convention:  angles increase CLOCKWISE (Y-down).
-// Our terrain angles are trig-space (Y-up): canvas_angle = -trig_angle.
-// arc(cx, cy, r, startAngle, endAngle, anticlockwise):
-//   anticlockwise=true  → goes counter-clockwise in canvas space = CLOCKWISE in trig = hidden interior
-//   anticlockwise=false → goes clockwise in canvas space = the visible circumference side
-//
-// To close the hidden back from arcEnd → arcStart going THROUGH the interior
-// (the short way, not around the visible front), we use anticlockwise=true.
-// Local-space variant of _buildTerrainPath — builds the path centered at
-// (0,0) instead of baking in sp.x/sp.y, so the resulting Path2D can be
-// cached independent of the body's screen position and reused via
-// ctx.translate(sp.x, sp.y) at draw/clip time. This is what makes
-// _terrainClipCache safe to key WITHOUT sp — previously the cache key
-// included sp.x|sp.y specifically because the path itself was baked in
-// screen space, so any viewport resize (e.g. opening the sidebar, which
-// shifts vp.width/2 and therefore every body's worldToScreen() output)
-// invalidated every cached terrain clip path simultaneously, forcing a
-// full silhouette + Path2D rebuild for every visible body in one frame —
-// this was the actual source of the sidebar-open terrain lag.
-// Builds the terrain silhouette in UNIT-RADIUS space: radius 1.0 = sea level,
-// centred at the origin. physR_px is deliberately NOT baked into the
-// coordinates — callers apply it as a canvas scale() at draw time instead, so
-// the exact same Path2D can be reused across every zoom level (see
-// _getUnitTerrainPath). This is the single biggest lever for smooth zoom: it
-// turns "rebuild + re-rasterize an N-vertex path every frame" into "reuse a
-// cached path + cheap affine transform".
 function _buildTerrainPathUnit(ctx_or_p, result, radius_m) {
   const { heights, angles, arcCulled, arcStart, arcEnd } = result;
   const N = angles.length;
@@ -5648,75 +6116,24 @@ function _buildTerrainPathUnit(ctx_or_p, result, radius_m) {
       ctx_or_p.arc(0, 0, 1, 0, Math.PI * 2);
       return;
     }
-    // angles[0] === arcStart and angles[N-1] === arcEnd exactly now (see
-    // _getTerrainSamples — sampling is inclusive of both arc boundaries),
-    // so the loop itself already starts/ends precisely at the arc edges
-    // with real terrain heights. (Previously the boundary points were
-    // plotted separately at a flat radius=1 with no height offset, before
-    // jumping to the first/last real sample — at wide arcs that was a
-    // negligible sliver, but at the narrow sub-1° arcs close-zoom arc
-    // culling now correctly produces, it was a large fraction of the
-    // visible silhouette, causing a sharp visible kink where the fake flat
-    // edge met real terrain. Sampling through the true endpoints removes
-    // the synthetic segments entirely instead of just special-casing them.)
     const r0 = 1 + heights[0] / radius_m;
     ctx_or_p.moveTo(Math.cos(angles[0]) * r0, -Math.sin(angles[0]) * r0);
     for (let i = 1; i < N; i++) {
       const rr = 1 + heights[i] / radius_m;
       ctx_or_p.lineTo(Math.cos(angles[i]) * rr, -Math.sin(angles[i]) * rr);
     }
-    // Close through the interior (hidden back of planet) via anticlockwise arc.
-    // canvas arc angle = -trig angle.
     ctx_or_p.arc(0, 0, 1, -arcEnd, -arcStart, true);
   }
 }
 
-// ── drawTerrainBody — polygon fill ────────────────────────────────────────────
-// Also caches the built Path2D (in screen space) into drawTerrainBody._lastPath[bodyName]
-// so _terrainClipPath can reuse it directly — guaranteeing clip == polygon, same frame.
-function drawTerrainBody(ctx, b, bodyName, sp, physR_px, radius_m, mapColor, N, arcInfo, texImg) {
-  if (!b.data.TERRAIN_DATA) return false;
-  if (arcInfo && arcInfo.offscreen) return true;
-  if (!N) N = physR_px < 10 ? 90 : physR_px < 40 ? 180 : 360;
+function drawTerrainBody(ctx, b, bodyName, sp, dispR_px, radius_m, mapColor, frameTerr, texImg) {
+  if (!b.data.TERRAIN_DATA || !frameTerr) return false;
+  if (frameTerr.offscreen) return true;
 
-  // Kick off a full-circle N=360 request so it's cached for _terrainClipPath's
-  // fallback path — but only when we don't already have one. Previously this
-  // called _getTerrainSamples(...,360,...) unconditionally every frame, which
-  // meant a full O(360) formula evaluation (heightmaps, curves, flat zones,
-  // water depression) was paid for on top of the real N every single frame
-  // during a zoom, regardless of the terrain-detail/LOD setting.
-  const _baselineKey = `${bodyName}|${radius_m.toFixed(0)}|${viewDiffKey}|360|`;
-  let _haveBaseline = false;
-  for (const k in _terrainSampleCache) {
-    if (k.startsWith(_baselineKey)) { _haveBaseline = true; break; }
-  }
-  if (!_haveBaseline) _getTerrainSamples(bodyName, b, radius_m, 360, null);
+  bodyTerrainPeakPx[bodyName] = frameTerr.maxRpx || dispR_px;
 
-  const result = _getTerrainSamples(bodyName, b, radius_m, N, arcInfo);
-  if (!result) return false;
-
-  // Track the max terrain radius in screen pixels for hit-testing.
-  // Peak formula mirrors _buildTerrainPathUnit: physR_px * (1 + h / radius_m).
-  {
-    let _peakH = 0;
-    for (let _i = 0; _i < result.heights.length; _i++) {
-      if (result.heights[_i] > _peakH) _peakH = result.heights[_i];
-    }
-    bodyTerrainPeakPx[bodyName] = physR_px * (1 + _peakH / radius_m);
-  }
-
-  // Unit-space silhouette path — shared by the edge-disk clip below and the
-  // flat-colour fallback fill, and reused verbatim by _terrainClipPath.
-  const _terrPath = _getUnitTerrainPath(bodyName, result, result.N, radius_m);
-
-  // ── Edge-disk fill ───────────────────────────────────────────────────────
-  // Sample the outermost few rows of the planet texture once and cache the
-  // result on the img object.  Build a radial gradient from the mean centre
-  // colour to the per-column edge colours around the rim so the terrain
-  // silhouette looks like the planet surface extends into the heightmap bumps
-  // rather than showing a flat mapColor blob.
-  let fillStyle;
-  if (texImg && texImg.complete && texImg.naturalWidth > 0 && radius_m >= 15000) {
+  const hasTex = !!(texImg && texImg.complete && texImg.naturalWidth > 0 && radius_m >= 15000);
+  if (hasTex) {
     if (!texImg._edgeDisk) {
       const tw = texImg.naturalWidth, th = texImg.naturalHeight;
       const ec = document.createElement('canvas');
@@ -5724,9 +6141,6 @@ function drawTerrainBody(ctx, b, bodyName, sp, physR_px, radius_m, mapColor, N, 
       ec.getContext('2d').drawImage(texImg, 0, 0);
       const px = ec.getContext('2d').getImageData(0, 0, tw, th).data;
 
-      // Sample the equator band (middle 10% of rows).
-      // Bottom/top rows are often black (transparent poles in SFS) — equator
-      // is what's visible at the terrain silhouette edge.
       const bandH    = Math.max(2, Math.round(th * 0.10));
       const startRow = Math.floor((th - bandH) / 2);
       const endRow   = startRow + bandH;
@@ -5751,11 +6165,7 @@ function drawTerrainBody(ctx, b, bodyName, sp, physR_px, radius_m, mapColor, N, 
       texImg._edgeDisk = { colR, colG, colB, meanR, meanG, meanB, tw };
     }
 
-    // Build gradient: centre = mean colour, outer rim uses per-angle edge colours.
-    // The 64×64 canvas is zoom-independent — it's always stretched via drawImage
-    // destination rect, so no per-zoom regeneration.
     const { colR, colG, colB, meanR, meanG, meanB, tw } = texImg._edgeDisk;
-
     const SZ = 128;
     if (!texImg._edgePat) {
       const pc = document.createElement('canvas');
@@ -5770,8 +6180,7 @@ function drawTerrainBody(ctx, b, bodyName, sp, physR_px, radius_m, mapColor, N, 
           const dist = Math.sqrt(dx*dx + dy*dy);
           const maxR = cx;
           if (dist > maxR) {
-            // Outside circle — fill with mean colour so clip boundary has no seam
-            const i4=(py*SZ+px2)*4;
+            const i4 = (py*SZ+px2)*4;
             d[i4]=Math.round(meanR); d[i4+1]=Math.round(meanG); d[i4+2]=Math.round(meanB); d[i4+3]=255;
             continue;
           }
@@ -5789,17 +6198,28 @@ function drawTerrainBody(ctx, b, bodyName, sp, physR_px, radius_m, mapColor, N, 
       pctx.putImageData(imgData, 0, 0);
       texImg._edgePat = pc;
     }
+  }
 
-    // Draw the edge-disk clipped to terrain shape.
-    // Skip entirely when the planet is so large on screen that the surface
-    // texture (drawn next) will fully cover the viewport — the edge-disk is
-    // only needed to colour the heightmap bumps beyond the texture boundary,
-    // which are sub-pixel when the body exceeds ~4× the viewport diagonal.
-    const _vw2 = ctx.canvas.width, _vh2 = ctx.canvas.height;
+  const _vw2 = ctx.canvas.width, _vh2 = ctx.canvas.height;
+  if (frameTerr.interiorSolid) {
+    if (hasTex && texImg._edgeDisk) {
+      const { meanR, meanG, meanB } = texImg._edgeDisk;
+      ctx.fillStyle = `rgb(${Math.round(meanR)},${Math.round(meanG)},${Math.round(meanB)})`;
+    } else {
+      const [mr, mg, mb] = _safeMapRGB(mapColor, 100, 100, 120);
+      ctx.fillStyle = `rgb(${mr},${mg},${mb})`;
+    }
+    ctx.fillRect(0, 0, _vw2, _vh2);
+    return true;
+  }
+
+  const _terrPath = frameTerr.path;
+  if (!_terrPath) return false;
+
+  if (hasTex) {
     const _diagPx2 = Math.sqrt(_vw2 * _vw2 + _vh2 * _vh2);
-    if (physR_px <= _diagPx2 * 4 || !_circleCoversVP(sp, physR_px, _vw2, _vh2, _diagPx2)) {
-      // Clamp destination rect to viewport so the GPU only blits visible pixels.
-      const fullL = sp.x - physR_px, fullT = sp.y - physR_px, fullS = physR_px * 2;
+    if (dispR_px <= _diagPx2 * 4 || !_circleCoversVP(sp, dispR_px, _vw2, _vh2, _diagPx2)) {
+      const fullL = sp.x - dispR_px, fullT = sp.y - dispR_px, fullS = dispR_px * 2;
       const dstX = Math.max(0, fullL), dstY = Math.max(0, fullT);
       const dstR = Math.min(_vw2, fullL + fullS);
       const dstB = Math.min(_vh2, fullT + fullS);
@@ -5810,66 +6230,28 @@ function drawTerrainBody(ctx, b, bodyName, sp, physR_px, radius_m, mapColor, N, 
         const srcX = (dstX - fullL) * scale, srcY = (dstY - fullT) * scale;
         const srcW = dstW * scale,            srcH = dstH * scale;
         ctx.save();
-        _applyTerrainClip(ctx, _terrPath, sp, physR_px);
+        _applyTerrainClip(ctx, _terrPath, sp, dispR_px);
         ctx.drawImage(texImg._edgePat, srcX, srcY, srcW, srcH, dstX, dstY, dstW, dstH);
         ctx.restore();
       }
     }
-    // else: planet fills the whole screen — edge-disk isn't visible anyway,
-    // and _terrPath is already cached above for downstream reuse.
   } else {
-    // Fallback: flat mapColor disc (no texture loaded)
     const [mr, mg, mb] = _safeMapRGB(mapColor, 100, 100, 120);
-
     ctx.save();
-    ctx.translate(sp.x, sp.y);
-    ctx.scale(physR_px, physR_px);
     ctx.fillStyle = `rgb(${mr},${mg},${mb})`;
     ctx.fill(_terrPath);
     ctx.restore();
   }
 
-  // Store the sample result so _terrainClipPath can build an exact-match clip this frame.
-  // Store full-circle result for clip — NEVER store arc-culled result.
-  // Arc-culled path only covers the visible wedge; used as a clip it leaves
-  // the rest of the disc unclipped → texture bleeds when body is near screen edge.
-  // Try progressively smaller N until we find a cached full-circle result.
-  if (!drawTerrainBody._lastSample) drawTerrainBody._lastSample = {};
-  let fullResult = null;
-  if (!result.arcCulled) {
-    fullResult = result; // already full-circle
-  } else {
-    // N=360 is the cheapest full-circle; always computed within 1-2 frames.
-    for (const tryN of [360, 180, 90, N]) {
-      const r2 = _getTerrainSamples(bodyName, b, radius_m, tryN, null);
-      if (r2 && !r2.arcCulled) { fullResult = r2; break; }
-    }
-  }
-  // Only store if we have a genuine full-circle result — stale is fine, missing is not.
-  if (fullResult) {
-    drawTerrainBody._lastSample[bodyName] = { result: fullResult, physR_px, radius_m };
-  }
-
   return true;
 }
 
-// Terrain clip path — always builds fresh from cached sample data so it exactly
-// matches the terrain polygon drawn this frame at the current sp and scale.
-//
-// Priority:
-//  1. Use the sample stored by drawTerrainBody this frame (same scale, guaranteed).
-//  2. Find any cached full-circle samples for this body at any N.
-//  3. Return null (caller falls back to plain disc clip).
 function _terrainClipPath(b, bodyName, sp, physR_px, radius_m, N, arcInfo) {
   if (!b.data.TERRAIN_DATA) return null;
   if (!N) N = physR_px < 10 ? 90 : physR_px < 40 ? 180 : 360;
 
-  // Resolve the sample first so we can build an arc-aware cache key.
-  // Use the same arcInfo that drawTerrainBody used — this guarantees the
-  // clip path has the exact same shape as the filled polygon.
   let result = _getTerrainSamples(bodyName, b, radius_m, N, arcInfo);
   if (!result) {
-    // Fallback: full-circle at any available N
     result = _getTerrainSamples(bodyName, b, radius_m, 360, null);
     if (!result) {
       for (const fallN of [720, 180, 90]) {
@@ -5879,24 +6261,14 @@ function _terrainClipPath(b, bodyName, sp, physR_px, radius_m, N, arcInfo) {
     }
   }
   if (!result) return null;
-
-  // Cache key intentionally excludes sp.x/sp.y AND physR_px — the path is
-  // built in UNIT-RADIUS space (see _buildTerrainPathUnit) and placed with a
-  // translate+scale at clip time (_applyTerrainClip), so the same cached
-  // Path2D is valid at ANY screen position and ANY zoom level. Screen
-  // position/zoom change on essentially every frame during panning or
-  // zooming; excluding both from the key is what keeps zoom smooth on large
-  // planets — geometry is only rebuilt when N (LOD-driven vertex count) or
-  // the visible arc actually changes, not on every camera movement.
   return _getUnitTerrainPath(bodyName, result, result.N, radius_m);
 }
 
-// Apply a UNIT-RADIUS terrain clip path by translating to the body's current
-// screen position and scaling by its current on-screen radius. Neither the
-// path traversal cost nor a rebuild happens on pan/zoom — only this cheap
-// transform changes — which is what keeps large, fully-zoomed planets
-// smooth instead of rebuilding a many-thousand-vertex path every frame.
 function _applyTerrainClip(ctx, path, sp, physR_px) {
+  if (path && path._isScreenSpace) {
+    ctx.clip(path);
+    return;
+  }
   ctx.translate(sp.x, sp.y);
   ctx.scale(physR_px, physR_px);
   ctx.clip(path);

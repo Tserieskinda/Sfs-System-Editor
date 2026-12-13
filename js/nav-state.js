@@ -215,6 +215,8 @@ function goStart(){
     : '<svg class="icon"><use href="#icon-sparkle"></use></svg>';
   if(btn)  btn.style.borderColor = hasSession ? 'rgba(48,224,144,.45)' : '';
   if(btn)  btn.style.color       = hasSession ? 'var(--jade)' : '';
+  const importBtn = document.getElementById('btn-import-system');
+  if(importBtn) importBtn.style.display = hasSession ? '' : 'none';
 }
 
 function goNew(){
@@ -253,43 +255,12 @@ function goNew(){
 
 function goOpen(){
   closeEditorDrawer();
-  show('s-open');
-  if(typeof exitGroupSelect === 'function') exitGroupSelect();
-  const hasSession = _hasActiveSession();
-  const warn = document.getElementById('open-session-warn');
-  if(warn) warn.style.display = hasSession ? '' : 'none';
-  const importBtn = document.getElementById('btn-import-system');
-  if(importBtn) importBtn.style.display = hasSession ? '' : 'none';
+  if(typeof triggerFileInput === 'function') triggerFileInput('fi-zip');
+  else document.getElementById('fi-zip')?.click();
 }
 
-// "START WITH EMPTY SYSTEM" from the open screen — uses in-app confirm modal (no window.confirm)
-let _pendingEmptyConfirm = false;
+// Legacy helper retained cleanly in case anything calls it
 function goNewFromOpen(){
-  if(_hasActiveSession() && !_pendingEmptyConfirm){
-    if(typeof confirmClearAll === 'function'){
-      const btn = document.getElementById('btn-start-empty-open');
-      if(btn && btn.dataset.armed !== '1'){
-        btn.dataset.armed = '1';
-        const orig = btn.innerHTML;
-        btn.innerHTML = '<svg class="icon"><use href="#icon-alert-triangle"></use></svg> TAP AGAIN TO CLEAR &amp; START EMPTY';
-        setTimeout(() => { if(btn.dataset.armed === '1'){ btn.dataset.armed = '0'; btn.innerHTML = orig; } }, 3500);
-        if(typeof SFX !== 'undefined') SFX.warning();
-        return;
-      }
-      if(btn) btn.dataset.armed = '0';
-    }
-    bodies = {};
-    clearSavedEditorCamera();
-    assets.textures = []; assets.heightmaps = []; assets.other = [];
-    if(typeof clearUndoRedo === 'function') clearUndoRedo();
-    else { undoStack = []; redoStack = []; }
-    Object.keys(textureCache).forEach(k => delete textureCache[k]);
-    Object.keys(texPixelCache).forEach(k => delete texPixelCache[k]);
-    if(typeof autosaveClear === 'function') autosaveClear();
-    if(typeof updateStatusBar === 'function') updateStatusBar();
-    if(typeof syncAddBodyBtn === 'function') syncAddBodyBtn();
-    document.getElementById('empty-state')?.classList.remove('gone');
-  }
   goNew();
 }
 
