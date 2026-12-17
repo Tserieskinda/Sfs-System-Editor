@@ -537,6 +537,12 @@ function drawBg(ts) {
   _bgForceRedraw = false;
   bgTick++;
 
+  if (inEditor && typeof mapViewMode !== 'undefined' && mapViewMode) {
+    bgx.fillStyle = '#000000';
+    bgx.fillRect(0, 0, bgW, bgH);
+    return;
+  }
+
   // ── 1. GAMELIKE STARFIELD (pre-baked blit + SFS starIntensity + O(planets) atmo masks) ──
   if (bgTheme === 'gamelike') {
     if (!_glBaseCanvas) _bakeGamelikeStars();

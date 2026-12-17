@@ -147,7 +147,7 @@ const SFX = (() => {
 
     // ── TOGGLES / CYCLES / MISC UI ────────────────────────────────
     patch('cycleDifficulty',       select);
-    patch('toggleHighResSurface',  select);
+    patch('setTextureResLimitStep', select);
     patch('toggleLockSidebar',     select);
     patch('enterDragOrbitMode',    select);
     patch('exitDragOrbitMode',     select);

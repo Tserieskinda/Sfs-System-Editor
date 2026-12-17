@@ -173,7 +173,7 @@ function _lcConvertBasic(old){
     gravityDifficultyScale: {},
     timewarpHeight: old.timewarpHeight,
     velocityArrowsHeight: null,
-    mapColor: { r: old.mapColor?.r ?? 0.5, g: old.mapColor?.g ?? 0.5, b: old.mapColor?.b ?? 0.5, a: 1 },
+    mapColor: { r: old.mapColor?.r ?? 0.5, g: old.mapColor?.g ?? 0.5, b: old.mapColor?.b ?? 0.5, a: old.mapColor?.a ?? 1 },
     significant: true,
     rotateCamera: true
   };
@@ -246,7 +246,7 @@ function _lcConvertTerrain(old, radius){
   return {
     TERRAIN_TEXTURE_DATA: {
       planetTexture: t.planetTexture ?? "None",
-      planetTextureCutout: t.planetTextureCutout ?? -1,
+      planetTextureCutout: t.planetTextureCutout ?? 1,
       planetTextureRotation: 0,
       planetTextureDontDistort: false,
       surfaceTexture_A: t.surfaceTextureA ?? "None",

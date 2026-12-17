@@ -10,7 +10,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=JetBrains+Mono:wght@400;500;700&family=Orbitron:wght@600;700;900&family=Outfit:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@300;400;600;700&family=Rajdhani:wght@500;600;700&family=Share+Tech+Mono&family=Syne:wght@600;700;800&display=swap">
-<link rel="stylesheet" href="style.css?v=6.3">
+<link rel="stylesheet" href="style.css?v=6.8">
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" style="display:none">
@@ -530,7 +530,7 @@
       </div>
       <div class="logo-text-block">
         <h1 class="logo-main"><span class="logo-sfs">SFS</span> <span class="logo-sub"><em>SYSTEM</em> EDITOR</span></h1>
-        <p class="logo-eyebrow"><span class="logo-desc">PLANETARY SYSTEM ARCHITECT</span> <span class="logo-sep" aria-hidden="true">·</span> <span class="logo-ver">v6.1</span></p>
+        <p class="logo-eyebrow"><span class="logo-desc">PLANETARY SYSTEM ARCHITECT</span> <span class="logo-sep" aria-hidden="true">·</span> <span class="logo-ver">v6.2</span></p>
       </div>
     </div>
 
@@ -701,7 +701,6 @@
         <button class="tb-btn" id="btn-env" onclick="toggleEnvDropdown()" title="Environment render toggles"
           style="font-size:.88rem;padding:7px 11px"><svg class="icon"><use href="#icon-globe"></use></svg></button>
       </div>
-      <button class="tb-btn" onclick="openBodySearch()" title="Search bodies in system" style="font-size:.85rem;padding:7px 10px"><svg class="icon"><use href="#icon-search"></use></svg></button>
       <button class="tb-btn" id="btn-difficulty" onclick="cycleDifficulty()" title="Switch orbit display difficulty" style="min-width:96px"><svg class="icon"><use href="#icon-scale"></use></svg> NORMAL</button>
       <button class="tb-btn" id="btn-dist-rings" onclick="toggleDistRings()" title="Toggle AU distance rings around selected body" style="font-size:.75rem;letter-spacing:.05em;padding:7px 10px"><svg class="icon"><use href="#icon-circle-dot"></use></svg> AU</button><button class="tb-btn" onclick="openDistRingsMenu()" title="Configure ring distances" style="font-size:.7rem;padding:7px 7px;margin-left:-6px;border-left:none;border-radius:0 5px 5px 0"><svg class="icon"><use href="#icon-settings"></use></svg></button>
       <button class="tb-btn" id="btn-hz-band" onclick="toggleHZBand()" title="Toggle habitable-zone gradient around the selected star" style="font-size:.75rem;letter-spacing:.05em;padding:7px 10px;margin-left:4px"><svg class="icon"><use href="#icon-sun"></use></svg> HZ</button>
@@ -752,6 +751,10 @@
         <span class="ed-ico"><svg class="icon"><use href="#icon-settings"></use></svg></span>
         <span class="ed-lbl"><strong>System Settings</strong><small>Space Center, appearance &amp; info</small></span>
       </button>
+      <button class="ed-item" onclick="closeEditorDrawer();openAppSettings()">
+        <span class="ed-ico"><svg class="icon"><use href="#icon-palette"></use></svg></span>
+        <span class="ed-lbl"><strong>App Settings &amp; Themes</strong><small>UI scale, themes, sound &amp; assets</small></span>
+      </button>
       <button class="ed-item" id="tb-mp-btn" onclick="closeEditorDrawer();MP.openModal()">
         <span class="ed-ico"><svg class="icon"><use href="#icon-globe"></use></svg></span>
         <span class="ed-lbl"><strong>Multiplayer (MP)</strong><small>Real-time co-editing session</small></span>
@@ -765,6 +768,45 @@
   </aside>
 
   <canvas id="viewport"></canvas>
+
+  <div id="vp-top-left-hud">
+    <div id="body-tree-wrap">
+      <button type="button" id="btn-body-tree" onclick="toggleBodyTreeMenu()" aria-expanded="false" aria-controls="body-tree-dropdown" title="Bodies hierarchy &amp; search">
+        <svg class="icon" aria-hidden="true"><use href="#icon-orbit"></use></svg>
+        <span>BODIES</span>
+        <svg class="icon btree-caret" aria-hidden="true"><use href="#icon-chevron-right"></use></svg>
+      </button>
+      <div id="body-tree-dropdown" role="region" aria-label="System bodies hierarchy">
+        <div class="btree-search-wrap">
+          <svg class="icon btree-search-ico" aria-hidden="true"><use href="#icon-search"></use></svg>
+          <input id="bsearch-input" class="btree-search-input" type="text" placeholder="Search bodies…" autocomplete="off" spellcheck="false" oninput="bsearchRebuild()">
+          <button type="button" id="bsearch-clear" class="btree-search-clear" onclick="bsearchClearInput()" aria-label="Clear search" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#icon-x"></use></svg>
+          </button>
+        </div>
+        <div id="bsearch-tag-filters" class="btree-tag-filters"></div>
+        <div id="bsearch-list" class="btree-list" role="tree" aria-label="Bodies"></div>
+      </div>
+    </div>
+    <button type="button" id="btn-map-view-mobile" onclick="toggleMapView()" aria-label="Toggle Map View" aria-pressed="false" title="Map View (Tab)">
+      <svg class="icon" aria-hidden="true"><use href="#icon-map"></use></svg>
+      <span>MAP</span>
+    </button>
+  </div>
+
+  <div id="body-sel-actions" hidden>
+    <div id="sel-body-name"></div>
+    <div id="sel-body-buttons">
+      <button type="button" id="sel-body-edit">EDIT</button>
+      <button type="button" id="sel-body-zoom">ZOOM IN</button>
+    </div>
+  </div>
+
+  <div id="desktop-controls-hint" aria-hidden="true">
+    <div>press TAB to change to map-view</div>
+    <div>drag with Right click</div>
+    <div>edit with Left click</div>
+  </div>
 
   <div id="empty-state">
     <div class="es-orbit"></div>
@@ -1021,22 +1063,6 @@
 
 <!-- ══════════════ PRESET MODAL ══════════════ -->
 
-<!-- ══════════════ BODY SEARCH MODAL ══════════════ -->
-<div id="modal-body-search">
-  <div class="mpanel" id="mpanel-body-search" style="max-width:480px;width:92vw;max-height:80vh;display:flex;flex-direction:column">
-    <h2 style="font-family:'Orbitron',sans-serif;font-size:.85rem;color:var(--sky2);letter-spacing:.15em;margin-bottom:10px"><svg class="icon"><use href="#icon-search"></use></svg> FIND BODY</h2>
-    <div style="position:relative;margin-bottom:8px">
-      <input id="bsearch-input" class="prs-search" placeholder="Search bodies…" autocomplete="off" oninput="bsearchRebuild()" style="width:100%;box-sizing:border-box">
-    </div>
-    <!-- Tag filters -->
-    <div id="bsearch-tag-filters" style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px;min-height:0"></div>
-    <div id="bsearch-list" style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:4px;min-height:0;max-height:52vh"></div>
-    <div class="modal-footer" style="margin-top:12px">
-      <button class="mf-btn" onclick="closeBodySearch()">CLOSE</button>
-    </div>
-  </div>
-</div>
-
 <!-- ══════════════ SPACE CENTRE PICKER (forced, no dismiss) ══════════════ -->
 <div id="modal-sc-picker">
   <div class="mpanel" id="mpanel-sc-picker" style="max-width:480px;width:92vw;max-height:82vh;display:flex;flex-direction:column">
@@ -1266,7 +1292,7 @@
           <div><div class="diff-label">Hard</div><input class="finput" id="b-grav-h" type="text" inputmode="decimal" step="0.01" placeholder="1.0"></div>
           <div><div class="diff-label">Realistic</div><input class="finput" id="b-grav-r" type="text" inputmode="decimal" step="0.01" placeholder="1.0"></div>
         </div>
-        <button type="button" class="default-scale-btn" onclick="setDefaultScale('b-grav-n','b-grav-h','b-grav-r')" style="margin-top:4px;width:100%;font-size:.55rem;padding:3px 0;background:var(--ac08);border:1px solid var(--ac18);color:var(--ink3);border-radius:3px;cursor:pointer;font-family:'JetBrains Mono',monospace;letter-spacing:.06em">Default Scale  1 · 2 · 20</button>
+        <button type="button" class="default-scale-btn" onclick="setDefaultScale('b-grav-n','b-grav-h','b-grav-r',1,1,1)" style="margin-top:4px;width:100%;font-size:.55rem;padding:3px 0;background:var(--ac08);border:1px solid var(--ac18);color:var(--ink3);border-radius:3px;cursor:pointer;font-family:'JetBrains Mono',monospace;letter-spacing:.06em">Default Scale  1 · 1 · 1</button>
         <div class="frow"><span class="flabel">Timewarp Height</span>
           <input class="finput" id="b-twh" type="text" inputmode="decimal" step="100"></div>
         <div class="frow"><span class="flabel">Vel. Arrows Ht.</span>
@@ -1319,8 +1345,6 @@
         <div class="fsec-title">PHYSICS <span class="badge">ATMO_PHYSICS_DATA</span></div>
         <div class="ftoggle-row"><span class="flabel">Has Atmosphere Physics</span>
           <div class="tog on" id="ap-has" onclick="this.classList.toggle('on');toggleAtmos()"></div></div>
-        <div class="ftoggle-row" style="opacity:0.75"><span class="flabel" style="color:var(--sky2)">Show Physical Atmo</span>
-          <div class="tog" id="env-btn-physAtmo" onclick="toggleEnvFlag('physAtmo')" style="cursor:pointer"></div></div>
         <div id="atmos-fields">
           <div class="frow"><span class="flabel">Height (m)</span>
             <input class="finput" style="flex:1;min-width:60px" id="ap-height" type="text" inputmode="decimal" step="1000"><select class="funit-sel" id="ap-height-unit" style="width:52px" onchange="onSimpleKmChange('ap-height')"><option value="m">m</option><option value="km" selected>km</option></select></div>
@@ -1418,8 +1442,8 @@
           <div class="frow"><span class="flabel">Clouds Texture</span>
             <div class="tpick-wrap" id="tpw-fc-tex"><div class="tpick-field"><div class="tpick-preview" id="tpv-fc-tex"><div class="tpick-preview-none">none</div></div><input class="tpick-input" id="fc-tex" placeholder="Search texture…" autocomplete="off"><button class="tpick-clear" id="tpc-fc-tex">✕</button></div><div class="tpick-dropdown" id="tpd-fc-tex"></div></div></div>
           <div class="frow-s">
-            <div class="frow-s-top"><span class="flabel">Cutout</span><span class="fval" id="fc-cut-val">—</span><input class="finput" id="fc-cut" type="text" inputmode="decimal" step="0.01" min="-1" max="1" style="flex:0 0 72px;width:72px" oninput="syncSlider('fc-cut',-1,1)"></div>
-            <input class="fslider" id="fc-cut-sl" type="range" min="-1" max="1" step="0.01" oninput="syncFromSlider('fc-cut',-1,1,2)">
+            <div class="frow-s-top"><span class="flabel">Cutout</span><span class="fval" id="fc-cut-val">—</span><input class="finput" id="fc-cut" type="text" inputmode="decimal" step="0.01" min="-1" max="1" value="1" style="flex:0 0 72px;width:72px" oninput="syncSlider('fc-cut',-1,1)"></div>
+            <input class="fslider" id="fc-cut-sl" type="range" min="-1" max="1" step="0.01" value="1" oninput="syncFromSlider('fc-cut',-1,1,2)">
           </div>
           <div class="frow"><span class="flabel">Fade Zone Ht.</span>
             <input class="finput" style="flex:1;min-width:60px" id="fc-fzh" type="text" inputmode="decimal" step="1000"><select class="funit-sel" id="fc-fzh-unit" style="width:52px" onchange="onSimpleKmChange('fc-fzh')"><option value="m">m</option><option value="km" selected>km</option></select></div>
@@ -1427,7 +1451,7 @@
             <input class="finput" style="flex:1;min-width:60px" id="fc-h" type="text" inputmode="decimal" step="1000"><select class="funit-sel" id="fc-h-unit" style="width:52px" onchange="onSimpleKmChange('fc-h')"><option value="m">m</option><option value="km" selected>km</option></select></div>
           <div class="frow"><span class="flabel">Position Z</span>
             <input class="finput" id="fc-pz" type="text" inputmode="decimal" step="500"></div>
-          <div class="ftoggle-row"><span class="flabel">Sharpen Alpha</span>
+          <div class="ftoggle-row"><span class="flabel flabel-with-info">Sharpen Alpha<button type="button" class="param-info-btn" data-info-tip="Discard areas of the texture with an opacity of 25% or less. Increase the opacity of areas with an opacity of 91% or greater to 100%. Enhance the contrast of the transition" aria-label="Info: Sharpen Alpha"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.5"/><line x1="8" y1="7.2" x2="8" y2="11.2"/><circle cx="8" cy="4.8" r="0.65" fill="currentColor" stroke="none"/></svg></button></span>
             <div class="tog" id="fc-sa" onclick="this.classList.toggle('on')"></div></div>
 
           <div class="fsec-title" style="margin-top:14px;font-size:.65rem;opacity:.75">DAY/NIGHT CYCLE (FAKE)</div>
@@ -1442,18 +1466,18 @@
               <input class="fslider" id="dnc-dark-sl" type="range" min="0" max="1" step="0.01" oninput="syncFromSlider('dnc-dark',0,1,2);_dncOnSliderInput()">
             </div>
             <div class="frow-s">
-              <div class="frow-s-top"><span class="flabel">Terminator Softness</span><span class="fval" id="dnc-soft-val">—</span><input class="finput" id="dnc-soft" type="text" inputmode="decimal" step="10" min="0" max="5000" style="flex:0 0 72px;width:72px" oninput="syncSlider('dnc-soft',0,5000);_dncOnSliderInput()"></div>
-              <input class="fslider" id="dnc-soft-sl" type="range" min="0" max="5000" step="10" oninput="syncFromSlider('dnc-soft',0,5000,0);_dncOnSliderInput()">
-              <span style="font-size:.58rem;color:var(--sky2);opacity:.6">km fade zone height — higher = softer terminator line</span>
+              <div class="frow-s-top"><span class="flabel">Terminator Softness</span><span class="fval" id="dnc-soft-val">—</span><input class="finput" id="dnc-soft" type="text" inputmode="decimal" step="10" min="0" max="5000" style="flex:0 0 72px;width:72px" oninput="_dncSyncNum('dnc-soft');_dncOnSliderInput()"></div>
+              <input class="fslider" id="dnc-soft-sl" type="range" min="0" max="5000" step="10" oninput="_dncSyncRange('dnc-soft',1);_dncOnSliderInput()">
+              <span style="font-size:.58rem;color:var(--sky2);opacity:.6">km fade zone height — defaults to planet radius ÷ 1.6</span>
             </div>
             <div class="frow-s">
               <div class="frow-s-top"><span class="flabel">Invisible Body Size</span><span class="fval" id="dnc-radmult-val">—</span><input class="finput" id="dnc-radmult" type="text" inputmode="decimal" step="0.5" min="1" max="20" style="flex:0 0 72px;width:72px" oninput="syncSlider('dnc-radmult',1,20);_dncOnSliderInput()"></div>
               <input class="fslider" id="dnc-radmult-sl" type="range" min="1" max="20" step="0.5" oninput="syncFromSlider('dnc-radmult',1,20,1);_dncOnSliderInput()">
-              <span style="font-size:.58rem;color:var(--sky2);opacity:.6">× planet radius — larger = straighter terminator</span>
+              <span style="font-size:.58rem;color:var(--sky2);opacity:.6">× planet radius (defaults to 8×; SMA = radius)</span>
             </div>
             <div class="frow">
               <span class="flabel">Cycle Period</span>
-              <input class="finput" id="dnc-period" type="text" readonly placeholder="—" title="Derived from orbit distance — determined by Invisible Body Size and Cloud Height, not editable directly" style="opacity:.85">
+              <input class="finput" id="dnc-period" type="text" readonly placeholder="—" title="Derived from orbit distance (equals Invisible Body Radius)" style="opacity:.85">
               <select class="funit-sel" id="dnc-period-unit" onchange="this.dataset.userPicked='1';_dncSyncPeriodDisplay()">
                 <option value="s">s</option>
                 <option value="min">min</option>
@@ -1463,9 +1487,9 @@
               </select>
             </div>
             <div class="frow-s">
-              <div class="frow-s-top"><span class="flabel">Cloud Height (SMA offset)</span><span class="fval" id="dnc-cloudh-val">—</span><input class="finput" id="dnc-cloudh" type="text" inputmode="decimal" step="5" min="-500" max="500" style="flex:0 0 72px;width:72px" oninput="syncSlider('dnc-cloudh',-500,500);_dncOnSliderInput()"></div>
-              <input class="fslider" id="dnc-cloudh-sl" type="range" min="-500" max="500" step="5" oninput="syncFromSlider('dnc-cloudh',-500,500,0);_dncOnSliderInput()">
-              <span style="font-size:.58rem;color:var(--sky2);opacity:.6">km — orbit distance = invisible body radius + 1/4 of this value; negative pulls the disc closer, positive pushes it out</span>
+              <div class="frow-s-top"><span class="flabel">Cloud Height</span><span class="fval" id="dnc-cloudh-val">—</span><input class="finput" id="dnc-cloudh" type="text" inputmode="decimal" step="10" min="0" max="5000" style="flex:0 0 72px;width:72px" oninput="_dncSyncNum('dnc-cloudh');_dncOnSliderInput()"></div>
+              <input class="fslider" id="dnc-cloudh-sl" type="range" min="0" max="5000" step="10" oninput="_dncSyncRange('dnc-cloudh',1);_dncOnSliderInput()">
+              <span style="font-size:.58rem;color:var(--sky2);opacity:.6">km front clouds height — defaults to planet radius ÷ 1.6</span>
             </div>
           </div>
         </div>
@@ -1492,12 +1516,12 @@
         <div class="frow"><span class="flabel">Planet Texture</span>
           <div class="tpick-wrap" id="tpw-tt-pt"><div class="tpick-field"><div class="tpick-preview" id="tpv-tt-pt"><div class="tpick-preview-none">none</div></div><input class="tpick-input" id="tt-pt" placeholder="Search texture…" autocomplete="off"><button class="tpick-clear" id="tpc-tt-pt">✕</button></div><div class="tpick-dropdown" id="tpd-tt-pt"></div></div></div>
         <div class="frow-s">
-          <div class="frow-s-top"><span class="flabel">Tex Cutout</span><span class="fval" id="tt-cut-val">—</span><input class="finput" id="tt-cut" type="text" inputmode="decimal" step="0.001" min="-1" max="1" style="flex:0 0 72px;width:72px" oninput="syncSlider('tt-cut',-1,1)"></div>
-          <input class="fslider" id="tt-cut-sl" type="range" min="-1" max="1" step="0.001" oninput="syncFromSlider('tt-cut',-1,1,3)">
+          <div class="frow-s-top"><span class="flabel">Tex Cutout</span><span class="fval" id="tt-cut-val">—</span><input class="finput" id="tt-cut" type="text" inputmode="decimal" step="0.001" min="-1" max="1" value="1" style="flex:0 0 72px;width:72px" oninput="syncSlider('tt-cut',-1,1)"></div>
+          <input class="fslider" id="tt-cut-sl" type="range" min="-1" max="1" step="0.001" value="1" oninput="syncFromSlider('tt-cut',-1,1,3)">
         </div>
         <div class="frow-s">
-          <div class="frow-s-top"><span class="flabel">Tex Rotation</span><span style="font-size:.6rem;color:var(--ink4);margin-left:2px">°</span><span class="fval" id="tt-rot-val">—</span><input class="finput" id="tt-rot" type="text" inputmode="decimal" step="0.1" min="-360" max="360" style="flex:0 0 72px;width:72px" oninput="syncSlider('tt-rot',-360,360)"></div>
-          <input class="fslider" id="tt-rot-sl" type="range" min="-360" max="360" step="0.1" oninput="syncFromSlider('tt-rot',-360,360,1)">
+          <div class="frow-s-top"><span class="flabel">Tex Rotation</span><span style="font-size:.6rem;color:var(--ink4);margin-left:2px">°</span><span class="fval" id="tt-rot-val">—</span><input class="finput" id="tt-rot" type="text" inputmode="decimal" step="0.1" min="-360" max="360" value="0" style="flex:0 0 72px;width:72px" oninput="syncSlider('tt-rot',-360,360)"></div>
+          <input class="fslider" id="tt-rot-sl" type="range" min="-360" max="360" step="0.1" value="0" oninput="syncFromSlider('tt-rot',-360,360,1)">
         </div>
         <div class="ftoggle-row"><span class="flabel">Lock Texture to Surface <span style="color:var(--ink4);font-size:.52rem">(DontDistort)</span></span>
           <div class="tog" id="tt-nd" onclick="this.classList.toggle('on')"></div></div>
@@ -1542,6 +1566,36 @@
           <input class="finput" id="tt-si" type="text" inputmode="decimal" step="0.5"></div>
         <div class="frow"><span class="flabel">Shadow Height</span>
           <input class="finput" id="tt-sh" type="text" inputmode="decimal" step="1"></div>
+
+        <!-- ── TERRAIN SETTINGS ── -->
+        <div class="fsec-title" style="margin-top:14px">TERRAIN SETTINGS</div>
+        <div class="frow"><span class="flabel">Vertice Size</span>
+          <input class="finput" id="ter-vs" type="text" inputmode="decimal" step="0.5"></div>
+        <div class="ftoggle-row"><span class="flabel">Collider</span>
+          <div class="tog on" id="ter-col" onclick="this.classList.toggle('on')"></div></div>
+
+        <!-- ── ROCKS ── -->
+        <div class="fsec-title" style="margin-top:14px">ROCKS</div>
+        <div class="frow"><span class="flabel">Rock Type</span>
+          <select class="fselect" id="rk-type">
+            <option>None</option><option selected>Rock Square</option><option>Rock Round</option>
+          </select></div>
+        <div class="frow"><span class="flabel">Density</span>
+          <input class="finput" id="rk-den" type="text" inputmode="decimal" step="0.05" min="0" max="1"></div>
+        <div class="frow-s">
+          <div class="frow-s-top"><span class="flabel">Min Size</span><span class="fval" id="rk-min-val">—</span><input class="finput" id="rk-min" type="text" inputmode="decimal" step="0.1" min="0" max="10" style="flex:0 0 72px;width:72px" oninput="syncSlider('rk-min',0,10)"></div>
+          <input class="fslider" id="rk-min-sl" type="range" min="0" max="10" step="0.1" oninput="syncFromSlider('rk-min',0,10,2)">
+        </div>
+        <div class="frow-s">
+          <div class="frow-s-top"><span class="flabel">Max Size</span><span class="fval" id="rk-max-val">—</span><input class="finput" id="rk-max" type="text" inputmode="decimal" step="0.1" min="0" max="10" style="flex:0 0 72px;width:72px" oninput="syncSlider('rk-max',0,10)"></div>
+          <input class="fslider" id="rk-max-sl" type="range" min="0" max="10" step="0.1" oninput="syncFromSlider('rk-max',0,10,2)">
+        </div>
+        <div class="frow"><span class="flabel">Power Curve</span>
+          <input class="finput" id="rk-pc" type="text" inputmode="decimal" step="0.1"></div>
+        <div class="frow-s">
+          <div class="frow-s-top"><span class="flabel">Max Angle</span><span style="font-size:.6rem;color:var(--ink4);margin-left:2px">°</span><span class="fval" id="rk-ma-val">—</span><input class="finput" id="rk-ma" type="text" inputmode="decimal" step="1" min="0" max="90" style="flex:0 0 72px;width:72px" oninput="syncSlider('rk-ma',0,90)"></div>
+          <input class="fslider" id="rk-ma-sl" type="range" min="0" max="90" step="1" oninput="syncFromSlider('rk-ma',0,90,0)">
+        </div>
         </div><!-- end terrain-fields -->
       </div>
     </div>
@@ -1633,40 +1687,6 @@
               <textarea id="hm-raw-view" style="font-size:.6rem;height:90px;resize:vertical;background:var(--bg1);color:var(--sky2);border:1px solid var(--sky2);border-radius:4px;padding:6px;font-family:'JetBrains Mono',monospace;width:100%;box-sizing:border-box;outline:none;caret-color:var(--ink1)" placeholder="(formula appears here — type to edit live)"></textarea>
             </div>
           </details>
-        </div>
-
-        <!-- ── TERRAIN SETTINGS ── -->
-        <div class="fsec">
-          <div class="fsec-title">TERRAIN SETTINGS</div>
-          <div class="frow"><span class="flabel">Vertice Size</span>
-            <input class="finput" id="ter-vs" type="text" inputmode="decimal" step="0.5"></div>
-          <div class="ftoggle-row"><span class="flabel">Collider</span>
-            <div class="tog on" id="ter-col" onclick="this.classList.toggle('on')"></div></div>
-        </div>
-
-        <!-- ── ROCKS ── -->
-        <div class="fsec">
-          <div class="fsec-title">ROCKS</div>
-          <div class="frow"><span class="flabel">Rock Type</span>
-            <select class="fselect" id="rk-type">
-              <option>None</option><option selected>Rock Square</option><option>Rock Round</option>
-            </select></div>
-          <div class="frow"><span class="flabel">Density</span>
-            <input class="finput" id="rk-den" type="text" inputmode="decimal" step="0.05" min="0" max="1"></div>
-          <div class="frow-s">
-            <div class="frow-s-top"><span class="flabel">Min Size</span><span class="fval" id="rk-min-val">—</span><input class="finput" id="rk-min" type="text" inputmode="decimal" step="0.1" min="0" max="10" style="flex:0 0 72px;width:72px" oninput="syncSlider('rk-min',0,10)"></div>
-            <input class="fslider" id="rk-min-sl" type="range" min="0" max="10" step="0.1" oninput="syncFromSlider('rk-min',0,10,2)">
-          </div>
-          <div class="frow-s">
-            <div class="frow-s-top"><span class="flabel">Max Size</span><span class="fval" id="rk-max-val">—</span><input class="finput" id="rk-max" type="text" inputmode="decimal" step="0.1" min="0" max="10" style="flex:0 0 72px;width:72px" oninput="syncSlider('rk-max',0,10)"></div>
-            <input class="fslider" id="rk-max-sl" type="range" min="0" max="10" step="0.1" oninput="syncFromSlider('rk-max',0,10,2)">
-          </div>
-          <div class="frow"><span class="flabel">Power Curve</span>
-            <input class="finput" id="rk-pc" type="text" inputmode="decimal" step="0.1"></div>
-          <div class="frow-s">
-            <div class="frow-s-top"><span class="flabel">Max Angle</span><span style="font-size:.6rem;color:var(--ink4);margin-left:2px">°</span><span class="fval" id="rk-ma-val">—</span><input class="finput" id="rk-ma" type="text" inputmode="decimal" step="1" min="0" max="90" style="flex:0 0 72px;width:72px" oninput="syncSlider('rk-ma',0,90)"></div>
-            <input class="fslider" id="rk-ma-sl" type="range" min="0" max="90" step="1" oninput="syncFromSlider('rk-ma',0,90,0)">
-          </div>
         </div>
 
       </div><!-- end heightmap-fields -->
@@ -1909,11 +1929,11 @@
             <span id="or-soi-radius" style="font-size:.6rem;color:var(--sky2);font-family:'JetBrains Mono',monospace;white-space:nowrap;margin-left:4px;opacity:.85"></span></div>
           <div class="fsec-title" style="font-size:.55rem;margin-top:6px">SOI Difficulty Scale</div>
           <div class="diff-grid">
-            <div><div class="diff-label">Normal</div><input class="finput" id="or-soin" type="text" inputmode="decimal" step="0.01"></div>
-            <div><div class="diff-label">Hard</div><input class="finput" id="or-soih" type="text" inputmode="decimal" step="0.01"></div>
-            <div><div class="diff-label">Realistic</div><input class="finput" id="or-soir" type="text" inputmode="decimal" step="0.01"></div>
+            <div><div class="diff-label">Normal</div><input class="finput" id="or-soin" type="text" inputmode="decimal" step="0.01" placeholder="1.0"></div>
+            <div><div class="diff-label">Hard</div><input class="finput" id="or-soih" type="text" inputmode="decimal" step="0.01" placeholder="1.0"></div>
+            <div><div class="diff-label">Realistic</div><input class="finput" id="or-soir" type="text" inputmode="decimal" step="0.01" placeholder="1.0"></div>
           </div>
-        <button type="button" class="default-scale-btn" onclick="setDefaultScale('or-soin','or-soih','or-soir')" style="margin-top:4px;width:100%;font-size:.55rem;padding:3px 0;background:var(--ac08);border:1px solid var(--ac18);color:var(--ink3);border-radius:3px;cursor:pointer;font-family:'JetBrains Mono',monospace;letter-spacing:.06em">Default Scale  1 · 2 · 20</button>
+        <button type="button" class="default-scale-btn" onclick="setDefaultScale('or-soin','or-soih','or-soir',1,1,1)" style="margin-top:4px;width:100%;font-size:.55rem;padding:3px 0;background:var(--ac08);border:1px solid var(--ac18);color:var(--ink3);border-radius:3px;cursor:pointer;font-family:'JetBrains Mono',monospace;letter-spacing:.06em">Default Scale  1 · 1 · 1</button>
         </div>
       </div>
     </div>
@@ -2058,7 +2078,7 @@
 
 <!-- ══════════════ SYSTEM SETTINGS<!-- ══════════════ SYSTEM SETTINGS MODAL ══════════════ -->
 <div id="modal-syssettings">
-  <div class="mpanel" style="width:520px">
+  <div class="mpanel" style="width:min(94vw,520px);max-height:90vh;overflow-y:auto">
     <h2>SYSTEM SETTINGS</h2>
 
     <!-- Tab bar -->
@@ -2067,9 +2087,7 @@
       <button id="stab-credits" onclick="switchSettingsTab('credits')" style="flex:1;padding:7px 0;background:transparent;border:1px solid transparent;border-bottom:none;color:var(--ink4);font-family:'JetBrains Mono',monospace;font-size:.65rem;letter-spacing:.08em;cursor:pointer;border-radius:4px 4px 0 0">CREDITS</button>
     </div>
 
-    <!-- GENERAL tab -->
-    <div id="stab-general-content">
-    <p style="margin-top:-6px;margin-bottom:14px">Global settings exported alongside planet files</p>
+
 
     <div class="fsec" style="margin-top:16px">
       <div class="fsec-title">SYSTEM FOLDER <span class="badge">ZIP / in-game name</span></div>
@@ -2211,6 +2229,7 @@
           <strong>Legacy UI</strong><span>Classic list · Orbitron · Lucide</span>
         </button>
       </div>
+
 
       <!-- ── PC / Tablet Sidebar Dock Option ── -->
       <div style="border-top:1px solid var(--ac13);margin:14px 0;padding-top:12px;display:flex;align-items:center;justify-content:space-between;gap:10px">
@@ -2782,7 +2801,7 @@
 
 <!-- PeerJS: WebRTC wrapper used for serverless multiplayer signaling (see js/collab.js) -->
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
-<script src="js/background.js?v=6.6"></script>
+<script src="js/background.js?v=6.7"></script>
 <script src="js/ui-hue.js?v=6.6"></script>
 <script src="js/themes.js?v=6.6"></script>
 <script src="js/nav-state.js?v=6.6"></script>
@@ -2791,22 +2810,22 @@
 <script src="js/idb-cache.js?v=6.6"></script>
 <script src="js/txt-error-log.js?v=6.6"></script>
 <script src="js/assets.js?v=6.6"></script>
-<script src="js/io.js?v=6.7"></script>
+<script src="js/io.js?v=6.8"></script>
 <script src="js/presets.js?v=6.6"></script>
-<script src="js/state.js?v=6.6"></script>
+<script src="js/state.js?v=6.7"></script>
 <script src="js/collab.js?v=6.6"></script>
 <script src="js/collab-ui.js?v=6.6"></script>
 <script src="js/autosave.js?v=6.6"></script>
-<script src="js/settings.js?v=6.6"></script>
+<script src="js/settings.js?v=6.7"></script>
 <script src="js/preset-modal.js?v=6.6"></script>
 <script src="js/rocks.js?v=6.6"></script>
-<script src="js/viewport.js?v=6.13"></script>
-<script src="js/tools.js?v=6.7"></script>
+<script src="js/viewport.js?v=6.31"></script>
+<script src="js/tools.js?v=6.13"></script>
 <script src="js/explorer-tools.js?v=6.6"></script>
 <script src="js/units.js?v=6.6"></script>
-<script src="js/sidebar.js?v=6.8"></script>
+<script src="js/sidebar.js?v=6.13"></script>
 <script src="js/export.js?v=6.6"></script>
-<script src="js/body-search.js?v=6.6"></script>
+<script src="js/body-search.js?v=6.8"></script>
 <script src="js/sc-picker.js?v=6.6"></script>
 <script src="js/namegen.js?v=6.6"></script>
 <script src="js/tex-creator.js?v=6.6"></script>
@@ -2817,10 +2836,10 @@
 <script src="js/images.js?v=6.6"></script>
 <script src="js/placer.js?v=6.6"></script>
 <script src="js/procgen.js?v=6.6"></script>
-<script src="js/landmark-features.js?v=6.6"></script>
+<script src="js/landmark-features.js?v=6.7"></script>
 <script src="js/collab-sync.js?v=6.6"></script>
 <script src="js/collab-debug.js?v=6.6"></script>
-<script src="js/help-modal.js?v=6.6"></script>
+<script src="js/help-modal.js?v=6.7"></script>
 <!-- ══ ENV DROPDOWN (body-level to escape topbar stacking context) ══ -->
 <div id="env-dropdown" style="display:none;position:fixed;
   min-width:210px;background:var(--dp6,rgba(6,10,22,.97));border:1px solid var(--ac22,rgba(64,200,255,.22));
@@ -3019,20 +3038,22 @@
     <span style="font-size:.5rem;color:rgba(150,150,180,.5);letter-spacing:.04em">Planet icon display size</span>
   </div>
   <div style="height:1px;background:rgba(255,180,80,.1);margin:0 10px"></div>
-  <button onclick="toggleHighResSurface()" id="btn-hires" style="display:flex;align-items:center;gap:10px;
-    width:100%;padding:9px 14px;background:none;border:none;cursor:pointer;
-    font-family:'JetBrains Mono',monospace;font-size:.62rem;color:rgba(220,220,255,.85);
-    letter-spacing:.05em;transition:background .12s;text-align:left"
-    onmouseover="this.style.background='rgba(255,180,80,.1)'" onmouseout="this.style.background='none'">
-    <span style="font-size:1rem"><svg class="icon"><use href="#icon-search"></use></svg></span>
-    <span>
-      <span style="display:block;color:rgba(255,180,80,.9)">HIGH RES SURFACE</span>
-      <span style="display:block;font-size:.54rem;color:rgba(150,150,180,.6);margin-top:1px">Double texture resolution</span>
-    </span>
-    <span id="hires-badge" style="margin-left:auto;font-size:.48rem;padding:2px 5px;border-radius:3px;
-      background:rgba(255,180,80,.12);color:rgba(255,180,80,.4);border:1px solid rgba(255,180,80,.2);
-      letter-spacing:.08em;flex-shrink:0">OFF</span>
-  </button>
+  <div style="padding:9px 14px 10px;display:flex;flex-direction:column;gap:5px">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+      <span style="font-family:'JetBrains Mono',monospace;font-size:.62rem;color:rgba(255,180,80,.9);letter-spacing:.05em"><svg class="icon"><use href="#icon-search"></use></svg> LIMIT TEXTURE RESOLUTION</span>
+      <span id="tex-res-limit-val" style="font-family:'JetBrains Mono',monospace;font-size:.56rem;color:rgba(150,200,255,.85);white-space:nowrap;text-align:right">No changes</span>
+    </div>
+    <input type="range" id="tex-res-limit-slider" min="0" max="3" step="1" value="3"
+      style="width:100%;accent-color:rgba(255,180,80,.8);cursor:pointer"
+      oninput="setTextureResLimitStep(parseInt(this.value, 10))">
+    <div style="display:flex;justify-content:space-between;font-family:'JetBrains Mono',monospace;font-size:.46rem;color:rgba(150,150,180,.65);letter-spacing:.02em;margin-top:-2px">
+      <span>1024px</span>
+      <span>2048px</span>
+      <span>4096px</span>
+      <span>No changes</span>
+    </div>
+    <span style="font-size:.5rem;color:rgba(150,150,180,.5);letter-spacing:.04em">Max cap for Terrain, Watermask, Rings, Atmo &amp; Clouds</span>
+  </div>
   <div style="height:1px;background:rgba(255,180,80,.1);margin:0 10px"></div>
   <button onclick="openPlanetComparison()" style="display:flex;align-items:center;gap:10px;
     width:100%;padding:9px 14px;background:none;border:none;cursor:pointer;

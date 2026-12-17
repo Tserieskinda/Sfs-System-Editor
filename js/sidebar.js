@@ -394,6 +394,7 @@ function selectBody(name){
   fillSidebar(name);
   // Respect sidebar lock — select the body but don't open the panel
   if(!window._disablePlanetSelection) openSidebar();
+  if(typeof _btreeHighlightSelected === 'function') _btreeHighlightSelected();
   drawViewport();
 }
 
@@ -416,8 +417,10 @@ function closeSidebar(){
   document.getElementById('sidebar').classList.remove('open');
   document.getElementById('statusbar').style.right='0';
   selectedBody=null;
+  if(typeof clearMobileSelection === 'function') clearMobileSelection({ redraw: false });
   if (typeof NameGen !== 'undefined') NameGen.clearSession(null);
   document.getElementById('sb-sel').textContent='—';
+  if(typeof _btreeHighlightSelected === 'function') _btreeHighlightSelected();
   setTimeout(resizeViewport, 360);
   drawViewport();
 }
@@ -494,6 +497,9 @@ function executeDeleteBody(){
       .map(n => bodies[n]?.data?.FRONT_CLOUDS_DATA?.cloudsTexture)
       .filter(Boolean);
     toDelete.forEach(n => delete bodies[n]);
+    if(typeof clearMobileSelection === 'function' && typeof mobileSelectedBody !== 'undefined' && mobileSelectedBody && !bodies[mobileSelectedBody]){
+      clearMobileSelection({ redraw: false });
+    }
     if(typeof _dncCleanupOrphanTexture === 'function'){
       texturesToCheck.forEach(tex => _dncCleanupOrphanTexture(tex, null));
     }
@@ -1091,12 +1097,14 @@ function zoomToBody(name){
   // rebuilding caches for bodies that aren't even the one being zoomed to)
   // without touching steady-state render quality at all.
   const _prevTerrainDetail = (typeof window.terrainDetail === 'number') ? window.terrainDetail : 100;
+  window._prevTerrainDetailBeforeZoom = _prevTerrainDetail;
   window.terrainDetail = Math.min(_prevTerrainDetail, 35);
   window._zoomTransitionFocus = name;
 
   function _endTransition(){
     if(window._zoomTransitionToken === myToken) window._zoomTransitionToken = null;
     window._zoomTransitionFocus = null;
+    window._prevTerrainDetailBeforeZoom = null;
     window.terrainDetail = _prevTerrainDetail;
     drawViewport(); // one final full-detail, full-system redraw to settle
   }
@@ -1371,14 +1379,14 @@ function setGravDisplay(ms2) {
 }
 
 // ── Default difficulty scale button ───────────────────────────────────────────
-// Sets Normal=1, Hard=2, Realistic=20 — matching SFS 1:20 / 1:10 / 1:1 ratio
-function setDefaultScale(nId, hId, rId) {
+// Defaults to Normal=1, Hard=2, Realistic=20 unless explicit overrides (e.g. 1,1,1) are passed.
+function setDefaultScale(nId, hId, rId, nVal = 1, hVal = 2, rVal = 20) {
   const n = document.getElementById(nId);
   const h = document.getElementById(hId);
   const r = document.getElementById(rId);
-  if (n) n.value = '1';
-  if (h) h.value = '2';
-  if (r) r.value = '20';
+  if (n) n.value = String(nVal);
+  if (h) h.value = String(hVal);
+  if (r) r.value = String(rVal);
   if (typeof liveSync === 'function') liveSync();
 }
 
@@ -1649,16 +1657,22 @@ function fillSidebar(name){
   { const _dnoRow = document.getElementById('b-dno-row');
     if(_dnoRow) _dnoRow.style.display = sysIsV17() ? '' : 'none'; }
   setVal('b-dno', BD.displayNameOverride);   // null/undefined -> empty box
-  const mc = BD.mapColor||{r:1,g:1,b:1,a:1};
+  const _rawMc = BD.mapColor;
+  const mc = {
+    r: Number.isFinite(_rawMc?.r) ? _rawMc.r : 0,
+    g: Number.isFinite(_rawMc?.g) ? _rawMc.g : 0,
+    b: Number.isFinite(_rawMc?.b) ? _rawMc.b : 0,
+    a: Number.isFinite(_rawMc?.a) ? _rawMc.a : 0,
+  };
   // HDR: Sun uses r=2,g=2,b=2. Store brightness multiplier separately, normalise to 0-1 for picker.
   const hdrMult = Math.max(1, mc.r, mc.g, mc.b);
   const hdrScale = hdrMult > 1 ? hdrMult : 1;
   setCpick('b-cpick','b-chex','b-cr','b-cg','b-cb',
     mc.r/hdrScale, mc.g/hdrScale, mc.b/hdrScale,
-    'b-ca-slider','b-ca-val','b-ca', mc.a ?? 1);
+    'b-ca-slider','b-ca-val','b-ca', mc.a);
   setVal('b-hdr', hdrScale.toFixed(1));
   // Draw map-color sphere icon (uses clamped 0-1 values for the picker)
-  updateBodyIcon(mc.r/hdrScale, mc.g/hdrScale, mc.b/hdrScale, mc.a ?? 1);
+  updateBodyIcon(mc.r/hdrScale, mc.g/hdrScale, mc.b/hdrScale, mc.a);
   setTog('b-sig', BD.significant); setTog('b-rc', BD.rotateCamera);
 
   // Achievements
@@ -1696,7 +1710,7 @@ function fillSidebar(name){
   const FC = d.FRONT_CLOUDS_DATA||{};
   const hasFrontClouds = !!d.FRONT_CLOUDS_DATA;
   setTog('fc-has', hasFrontClouds);
-  setSelectVal('fc-tex',FC.cloudsTexture); setSlider('fc-cut', FC.cloudTextureCutout, -1, 1);
+  setSelectVal('fc-tex',FC.cloudsTexture); setSlider('fc-cut', FC.cloudTextureCutout ?? 1, -1, 1);
   initSlider('fc-cut',-1,1);
   setSimpleKm('fc-fzh',FC.fadeZoneHeight); setSimpleKm('fc-h',FC.height); setVal('fc-pz',FC.positionZ);
   setTog('fc-sa',FC.sharpenAlpha);
@@ -1714,9 +1728,9 @@ function fillSidebar(name){
   setTog('ter-has', hasTerrain);
   const TD = d.TERRAIN_DATA||{};
   const TTD = TD.TERRAIN_TEXTURE_DATA||{};
-  setSelectVal('tt-pt',TTD.planetTexture); setSlider('tt-cut', TTD.planetTextureCutout, -1, 1);
+  setSelectVal('tt-pt',TTD.planetTexture); setSlider('tt-cut', TTD.planetTextureCutout ?? 1, -1, 1);
   initSlider('tt-cut',-1,1);
-  setSlider('tt-rot', TTD.planetTextureRotation, -360, 360); setTog('tt-nd', !TTD.planetTextureDontDistort);
+  setSlider('tt-rot', TTD.planetTextureRotation ?? 0, -360, 360); setTog('tt-nd', !TTD.planetTextureDontDistort);
   initSlider('tt-rot',-360,360);
   setSelectVal('tt-sa',TTD.surfaceTexture_A);
   const sa=TTD.surfaceTextureSize_A||{}; setVal('tt-sax',sa.x); setVal('tt-say',sa.y);
@@ -1762,7 +1776,15 @@ function fillSidebar(name){
   setDistInput('rng-sr','rng-sr-unit','rng-sr-hint', RNG.startRadius ?? 0, 'radius');
   setDistInput('rng-er','rng-er-unit','rng-er-hint', RNG.endRadius   ?? 0, 'radius');
   setVal('rng-pz',RNG.positionZ);
-  const rmc = RNG.mapColor||{r:0.85,g:0.75,b:0.65,a:0.2};
+  const _rawRmc = RNG.mapColor;
+  const rmc = hasRings
+    ? {
+        r: Number.isFinite(_rawRmc?.r) ? _rawRmc.r : 0,
+        g: Number.isFinite(_rawRmc?.g) ? _rawRmc.g : 0,
+        b: Number.isFinite(_rawRmc?.b) ? _rawRmc.b : 0,
+        a: Number.isFinite(_rawRmc?.a) ? _rawRmc.a : 0,
+      }
+    : { r: 0.85, g: 0.75, b: 0.65, a: 0.4 };
   setCpick('rng-map-pick','rng-map-hex','rng-map-r','rng-map-g','rng-map-b',rmc.r,rmc.g,rmc.b,'rng-map-a-s','rng-map-a-v','rng-map-a',rmc.a);
   toggleRings();
 
@@ -1784,7 +1806,15 @@ function fillSidebar(name){
   const wfl=WT.floor||{r:.25,g:.25,b:.25,a:1};
   setCpick('wt-floor-pick','wt-floor-hex','wt-floor-r','wt-floor-g','wt-floor-b',wfl.r,wfl.g,wfl.b,'wt-floor-a-s','wt-floor-a-v','wt-floor-a',wfl.a);
   // Map color
-  const wmc=WT.mapColor||{r:wsh.r,g:wsh.g,b:wsh.b,a:.4};
+  const _rawWmc = WT.mapColor;
+  const wmc = hasWater
+    ? {
+        r: Number.isFinite(_rawWmc?.r) ? _rawWmc.r : 0,
+        g: Number.isFinite(_rawWmc?.g) ? _rawWmc.g : 0,
+        b: Number.isFinite(_rawWmc?.b) ? _rawWmc.b : 0,
+        a: Number.isFinite(_rawWmc?.a) ? _rawWmc.a : 0,
+      }
+    : { r: wsh.r, g: wsh.g, b: wsh.b, a: 0.4 };
   setCpick('wt-map-pick','wt-map-hex','wt-map-r','wt-map-g','wt-map-b',wmc.r,wmc.g,wmc.b,'wt-map-a-s','wt-map-a-v','wt-map-a',wmc.a);
   // Opacity / visibility
   setSlider('wt-fd', WT.opacity_FullDarkness??0.95, 0, 1); initSlider('wt-fd',0,1);
@@ -1975,65 +2005,91 @@ function buildLandmarks(lms){
   });
 }
 
+function _lmNormAngleDeg(a){
+  let d = a % 360;
+  if(d > 180) d -= 360;
+  if(d <= -180) d += 360;
+  return d;
+}
+function _lmNormPosAngleDeg(a){
+  let d = a % 360;
+  if(d < 0) d += 360;
+  return d;
+}
+
 // Draws a mini arc SVG showing where on a 360° circle the landmark sits.
-// centre and width are in degrees.
-function _lmArcSVG(centre, width){
+// SFS convention: 0° = right (+x), 90° = top (12 o'clock), increasing counter-clockwise.
+function _lmArcSVG(startDeg, endDeg){
   const R=34, cx=44, cy=44, size=88;
-  // Convert SFS angle convention to SVG arc: SFS 0° = top (like a compass).
-  // SVG 0° = right, so offset by -90°.
-  const startDeg = centre - width/2;
-  const endDeg   = centre + width/2;
-  const toRad = d => (d - 90) * Math.PI / 180;
-  const sx = cx + R * Math.cos(toRad(startDeg));
-  const sy = cy + R * Math.sin(toRad(startDeg));
-  const ex = cx + R * Math.cos(toRad(endDeg));
-  const ey = cy + R * Math.sin(toRad(endDeg));
-  const largeArc = (width % 360) > 180 ? 1 : 0;
+  const rawSpan = _lmNormAngleDeg(endDeg - startDeg);
+  const angStart = rawSpan >= 0 ? startDeg : endDeg;
+  const span = Math.abs(rawSpan);
+  const angEnd = angStart + span;
+  const midDeg = _lmNormPosAngleDeg(angStart + span / 2);
+
+  // SFS polar -> SVG screen coords (Y points down, so y = cy - R*sin(rad)).
+  // Advancing counter-clockwise from angStart to angEnd uses SVG sweep-flag = 0.
+  const toPt = d => {
+    const rad = d * Math.PI / 180;
+    return [cx + R * Math.cos(rad), cy - R * Math.sin(rad)];
+  };
+  const [sx, sy] = toPt(angStart);
+  const [ex, ey] = toPt(angEnd);
+  const largeArc = span > 180 ? 1 : 0;
+
   // Centre tick
-  const tickAngle = toRad(centre);
-  const tx1 = cx + (R-7) * Math.cos(tickAngle);
-  const ty1 = cy + (R-7) * Math.sin(tickAngle);
-  const tx2 = cx + (R+7) * Math.cos(tickAngle);
-  const ty2 = cy + (R+7) * Math.sin(tickAngle);
+  const tickRad = midDeg * Math.PI / 180;
+  const tx1 = cx + (R-7) * Math.cos(tickRad);
+  const ty1 = cy - (R-7) * Math.sin(tickRad);
+  const tx2 = cx + (R+7) * Math.cos(tickRad);
+  const ty2 = cy - (R+7) * Math.sin(tickRad);
+
+  const arcPath = span > 0.01
+    ? `<path d="M${sx.toFixed(1)},${sy.toFixed(1)} A${R},${R} 0 ${largeArc},0 ${ex.toFixed(1)},${ey.toFixed(1)}"
+        fill="none" stroke="rgba(100,220,180,.75)" stroke-width="7" stroke-linecap="round"/>`
+    : '';
+
   return `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" style="flex-shrink:0">
     <circle cx="${cx}" cy="${cy}" r="${R}" fill="none" stroke="rgba(100,150,220,.18)" stroke-width="6"/>
-    <path d="M${sx.toFixed(1)},${sy.toFixed(1)} A${R},${R} 0 ${largeArc},1 ${ex.toFixed(1)},${ey.toFixed(1)}"
-      fill="none" stroke="rgba(100,220,180,.75)" stroke-width="7" stroke-linecap="round"/>
+    ${arcPath}
     <line x1="${tx1.toFixed(1)}" y1="${ty1.toFixed(1)}" x2="${tx2.toFixed(1)}" y2="${ty2.toFixed(1)}"
       stroke="rgba(255,210,80,.9)" stroke-width="2" stroke-linecap="round"/>
     <text x="${cx}" y="${cy+4}" text-anchor="middle" font-family="'JetBrains Mono',monospace"
-      font-size="8" fill="rgba(180,200,255,.6)">${Math.round(centre)}°</text>
+      font-size="8" fill="rgba(180,200,255,.6)">${Math.round(midDeg)}°</text>
   </svg>`;
 }
 
 function _lmSyncArc(i){
-  const cEl = document.getElementById(`lm-${i}-c`);
-  const wEl = document.getElementById(`lm-${i}-w`);
-  if(!cEl || !wEl) return;
-  const centre = parseFloat(cEl.value) || 0;
-  const width  = parseFloat(wEl.value) || 10;
+  const saEl = document.getElementById(`lm-${i}-sa-num`) || document.getElementById(`lm-${i}-sa`);
+  const eaEl = document.getElementById(`lm-${i}-ea-num`) || document.getElementById(`lm-${i}-ea`);
+  if(!saEl || !eaEl) return;
+  const sa = parseFloat(saEl.value) || 0;
+  const ea = parseFloat(eaEl.value) || 0;
+  const rawSpan = _lmNormAngleDeg(ea - sa);
+  const span = Math.abs(rawSpan);
+  const angStart = rawSpan >= 0 ? sa : ea;
+  const centre = _lmNormPosAngleDeg(angStart + span / 2);
+
   const arc = document.getElementById(`lm-${i}-arc`);
-  if(arc) arc.innerHTML = _lmArcSVG(centre, width);
-  // Update read-only startAngle / endAngle display
-  const sa = document.getElementById(`lm-${i}-sa`);
-  const ea = document.getElementById(`lm-${i}-ea`);
-  if(sa) sa.textContent = (centre - width/2).toFixed(1) + '°';
-  if(ea) ea.textContent = (centre + width/2).toFixed(1) + '°';
+  if(arc) arc.innerHTML = _lmArcSVG(sa, ea);
+  const ctr = document.getElementById(`lm-${i}-ctr`);
+  const wd  = document.getElementById(`lm-${i}-wd`);
+  if(ctr) ctr.textContent = centre.toFixed(1) + '°';
+  if(wd)  wd.textContent  = span.toFixed(1) + '°';
 }
 
 function makeLandmark(l, i){
   const d = document.createElement('div');
   d.className = 'lm-item'; d.id = 'lm-' + i;
 
-  const sa = typeof l.startAngle === 'number' ? l.startAngle : 0;
-  const ea = typeof l.endAngle   === 'number' ? l.endAngle   : 10;
-  // Match game's Math_Utility formulas exactly:
-  // AngularWidth = NormalizeAngleDegrees(endAngle - startAngle)  -> (-180, 180]
-  // Center       = NormalizePositiveAngleDegrees(startAngle + AngularWidth/2) -> [0, 360)
-  function normalizeAngleDeg(a){ while(a>180) a-=360; while(a<=-180) a+=360; return a; }
-  function normalizePosAngleDeg(a){ while(a>360) a-=360; while(a<0) a+=360; return a; }
-  const width  = normalizeAngleDeg(ea - sa) || 10;
-  const centre = normalizePosAngleDeg(sa + width / 2);
+  const sa = typeof l.startAngle === 'number' && Number.isFinite(l.startAngle) ? l.startAngle : 85;
+  const ea = typeof l.endAngle   === 'number' && Number.isFinite(l.endAngle)   ? l.endAngle   : 95;
+  const rawSpan  = _lmNormAngleDeg(ea - sa);
+  const span     = Math.abs(rawSpan);
+  const angStart = rawSpan >= 0 ? sa : ea;
+  const centre   = _lmNormPosAngleDeg(angStart + span / 2);
+  const saSl     = _lmNormPosAngleDeg(sa);
+  const eaSl     = _lmNormPosAngleDeg(ea);
 
   const prefixVal = (l.prefix || '').trim();
 
@@ -2049,10 +2105,10 @@ function makeLandmark(l, i){
 
     <div class="frow" style="gap:5px;align-items:center">
       <span class="flabel" style="flex-shrink:0">Name</span>
-      <input class="finput" id="lm-${i}-n" type="text" value="${(l.name||'').replace(/"/g,'&quot;')}"
+      <input class="finput" id="lm-${i}-n" data-lm-role="name" type="text" value="${(l.name||'').replace(/"/g,'&quot;')}"
         oninput="liveSync()" style="flex:1;min-width:0">
       <div style="position:relative;flex-shrink:0">
-        <select id="lm-${i}-pfx" onchange="liveSync()"
+        <select id="lm-${i}-pfx" data-lm-role="pfx" onchange="liveSync()"
           title="Planetary descriptor (USGS)"
           style="appearance:none;-webkit-appearance:none;padding:4px 22px 4px 7px;
             font-family:'JetBrains Mono',monospace;font-size:.6rem;font-weight:700;
@@ -2068,47 +2124,47 @@ function makeLandmark(l, i){
       </div>
     </div>
 
-    <!-- Arc visualiser + computed start/end readout -->
+    <!-- Arc visualiser + computed centre/span readout -->
     <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;padding:6px 8px;
       background:rgba(10,16,36,.6);border-radius:6px;border:1px solid rgba(100,220,180,.1)">
-      <div id="lm-${i}-arc">${_lmArcSVG(centre, width)}</div>
+      <div id="lm-${i}-arc">${_lmArcSVG(sa, ea)}</div>
       <div style="flex:1;font-family:'JetBrains Mono',monospace;font-size:.58rem">
-        <div style="color:var(--ink4);margin-bottom:3px">START → <span id="lm-${i}-sa" style="color:var(--sky2)">${sa.toFixed(1)}°</span></div>
-        <div style="color:var(--ink4)">END &nbsp; → <span id="lm-${i}-ea" style="color:var(--sky2)">${ea.toFixed(1)}°</span></div>
-        <div style="color:rgba(100,220,180,.35);margin-top:6px;font-size:.52rem">Width: <span id="lm-${i}-wd" style="color:rgba(100,220,180,.7)">${width.toFixed(1)}°</span></div>
+        <div style="color:var(--ink4);margin-bottom:3px">CENTER → <span id="lm-${i}-ctr" style="color:var(--sky2)">${centre.toFixed(1)}°</span></div>
+        <div style="color:var(--ink4)">SPAN &nbsp; → <span id="lm-${i}-wd" style="color:rgba(100,220,180,.85)">${span.toFixed(1)}°</span></div>
+        <div style="color:rgba(180,200,255,.35);margin-top:6px;font-size:.5rem">90° = top · CCW</div>
       </div>
     </div>
 
-    <!-- Centre slider -->
+    <!-- StartAngle slider -->
     <div class="frow" style="flex-direction:column;gap:3px;margin-bottom:6px">
       <div style="display:flex;justify-content:space-between;align-items:center">
-        <span class="flabel" style="font-size:.62rem">POSITION (centre)</span>
-        <input type="number" inputmode="decimal" id="lm-${i}-c-num"
-          value="${centre.toFixed(1)}" min="0" max="360" step="0.5"
+        <span class="flabel" style="font-size:.62rem">START ANGLE</span>
+        <input type="number" inputmode="decimal" id="lm-${i}-sa-num" data-lm-role="sa-num"
+          value="${Number(sa.toFixed(2))}" min="-360" max="360" step="0.5"
           style="width:62px;font-family:'JetBrains Mono',monospace;font-size:.66rem;
             color:var(--sky2);background:rgba(10,16,36,.8);border:1px solid rgba(100,150,220,.3);
             border-radius:3px;padding:2px 5px;text-align:right;outline:none"
-          oninput="const sl=document.getElementById('lm-${i}-c');if(sl)sl.value=this.value;_lmSyncArc(${i});liveSync()">
+          oninput="const sl=document.getElementById('lm-${i}-sa');if(sl)sl.value=_lmNormPosAngleDeg(parseFloat(this.value)||0);_lmSyncArc(${i});liveSync()">
       </div>
-      <input type="range" id="lm-${i}-c" min="0" max="360" step="0.5" value="${centre.toFixed(1)}"
+      <input type="range" id="lm-${i}-sa" data-lm-role="sa" min="0" max="360" step="0.5" value="${saSl.toFixed(1)}"
         class="lm-slider lm-slider-pos"
-        oninput="const n=document.getElementById('lm-${i}-c-num');if(n)n.value=parseFloat(this.value).toFixed(1);_lmSyncArc(${i});liveSync()">
+        oninput="const n=document.getElementById('lm-${i}-sa-num');if(n)n.value=parseFloat(this.value).toFixed(1);_lmSyncArc(${i});liveSync()">
     </div>
 
-    <!-- Width slider -->
+    <!-- EndAngle slider -->
     <div class="frow" style="flex-direction:column;gap:3px">
       <div style="display:flex;justify-content:space-between;align-items:center">
-        <span class="flabel" style="font-size:.62rem">WIDTH (angular span)</span>
-        <input type="number" inputmode="decimal" id="lm-${i}-w-num"
-          value="${width.toFixed(1)}" min="0.5" max="180" step="0.5"
+        <span class="flabel" style="font-size:.62rem">END ANGLE</span>
+        <input type="number" inputmode="decimal" id="lm-${i}-ea-num" data-lm-role="ea-num"
+          value="${Number(ea.toFixed(2))}" min="-360" max="360" step="0.5"
           style="width:62px;font-family:'JetBrains Mono',monospace;font-size:.66rem;
             color:rgba(100,220,180,.9);background:rgba(10,16,36,.8);border:1px solid rgba(100,220,180,.25);
             border-radius:3px;padding:2px 5px;text-align:right;outline:none"
-          oninput="const sl=document.getElementById('lm-${i}-w');if(sl)sl.value=this.value;const wd=document.getElementById('lm-${i}-wd');if(wd)wd.textContent=parseFloat(this.value).toFixed(1)+'°';_lmSyncArc(${i});liveSync()">
+          oninput="const sl=document.getElementById('lm-${i}-ea');if(sl)sl.value=_lmNormPosAngleDeg(parseFloat(this.value)||0);_lmSyncArc(${i});liveSync()">
       </div>
-      <input type="range" id="lm-${i}-w" min="0.5" max="180" step="0.5" value="${width.toFixed(1)}"
+      <input type="range" id="lm-${i}-ea" data-lm-role="ea" min="0" max="360" step="0.5" value="${eaSl.toFixed(1)}"
         class="lm-slider lm-slider-wid"
-        oninput="const n=document.getElementById('lm-${i}-w-num');if(n)n.value=parseFloat(this.value).toFixed(1);const wd=document.getElementById('lm-${i}-wd');if(wd)wd.textContent=parseFloat(this.value).toFixed(1)+'°';_lmSyncArc(${i});liveSync()">
+        oninput="const n=document.getElementById('lm-${i}-ea-num');if(n)n.value=parseFloat(this.value).toFixed(1);_lmSyncArc(${i});liveSync()">
     </div>`;
   d.addEventListener('mouseenter', () => {
     if(typeof selectedBody === 'string' && selectedBody){
@@ -2129,7 +2185,7 @@ function makeLandmark(l, i){
 function addLandmark(){
   const l = document.getElementById('lm-list');
   const i = l.children.length;
-  l.appendChild(makeLandmark({name:'', startAngle:175, endAngle:185}, i));
+  l.appendChild(makeLandmark({name:'', startAngle:85, endAngle:95}, i));
 }
 function delLandmark(i){ document.getElementById('lm-'+i)?.remove(); liveSync(); }
 
@@ -2163,7 +2219,8 @@ function onCpick(pickId, hexId, rId, gId, bId){
   }
   // Update alpha slider gradient
   const slider = document.getElementById(hexId.replace('-hex','-a-s')) ||
-                 document.getElementById(pickId.replace('-pick','-a-s'));
+                 document.getElementById(pickId.replace('-pick','-a-s')) ||
+                 (pickId === 'b-cpick' ? document.getElementById('b-ca-slider') : null);
   if(slider) slider.style.setProperty('--swatch-color', hex);
   liveSync();
 }
@@ -2177,6 +2234,10 @@ function onChex(hexId, pickId, rId, gId, bId){
     document.getElementById(rId).value = rgb.r.toFixed(4);
     document.getElementById(gId).value = rgb.g.toFixed(4);
     document.getElementById(bId).value = rgb.b.toFixed(4);
+    const slider = document.getElementById(hexId.replace('-hex','-a-s')) ||
+                   document.getElementById(pickId.replace('-pick','-a-s')) ||
+                   (pickId === 'b-cpick' ? document.getElementById('b-ca-slider') : null);
+    if(slider) slider.style.setProperty('--swatch-color', hex);
   }
   liveSync();
 }
@@ -2305,7 +2366,7 @@ function _liveSyncNow(){
   const _focusEl = document.activeElement;
   const _isDrag = !!_focusEl && (_focusEl.type === 'range' || _focusEl.type === 'color');
   // Controls that never change terrain geometry (atmosphere, clouds, fog, rings, post-proc, map colour)
-  const _terrainIrrelevant = _isDrag && /^(cl|fc|fk|fog|av|ap|rng|ppk)-|^b-c[rgba]$/.test(_focusId);
+  const _terrainIrrelevant = _isDrag && /^(cl|fc|fk|fog|av|ap|rng|ppk)-|^b-c(pick|a-slider|[rgba])$|^wt-map-/.test(_focusId);
 
   // Safe numeric read: if the focused element is this field and its raw value is
   // unparseable/empty, return the fallback instead of clobbering with 0 or NaN.
@@ -2462,7 +2523,7 @@ function _liveSyncNow(){
     d.TERRAIN_DATA = {
       TERRAIN_TEXTURE_DATA: {
         planetTexture: ptex || 'None',
-        planetTextureCutout:_fv(val('tt-cut'),-1),
+        planetTextureCutout:_fv(val('tt-cut'),1),
         planetTextureRotation:_sf('tt-rot', 0), planetTextureDontDistort:!tog('tt-nd'),
         surfaceTexture_A:val('tt-sa'), surfaceTextureSize_A:{x:_fv(val('tt-sax'),-1), y:_fv(val('tt-say'),-1)},
         surfaceLOD_A: _fv(val('tt-lod-a'), -1),
@@ -2489,9 +2550,12 @@ function _liveSyncNow(){
     // Invalidate cloud/water/atmo caches when texture changes (skipped during slider/colour drags — see _isDrag)
     if(!_isDrag){
     if(drawViewport._cloudCache) drawViewport._cloudCache = {};
+    if(drawViewport._cloudTileCache) drawViewport._cloudTileCache = {};
     if(drawViewport._waterCache) drawViewport._waterCache = {};
     if(drawViewport._atmoStopCache) drawViewport._atmoStopCache = {};
+    if(drawViewport._atmoStripCache) drawViewport._atmoStripCache = {};
     if(drawViewport._atmoPolarCache) drawViewport._atmoPolarCache = {};
+    if(drawViewport._atmoTileCache) drawViewport._atmoTileCache = {};
     if(drawViewport._atmoSrcCache) drawViewport._atmoSrcCache = {};
     if(drawViewport._fcCache) drawViewport._fcCache = {};
     if(drawViewport._fogCache) drawViewport._fogCache = {};
@@ -2501,8 +2565,11 @@ function _liveSyncNow(){
     // Flush surface caches when terrain is removed
     if(!_isDrag){
     if(drawViewport._cloudCache) drawViewport._cloudCache = {};
+    if(drawViewport._cloudTileCache) drawViewport._cloudTileCache = {};
     if(drawViewport._waterCache) drawViewport._waterCache = {};
     if(drawViewport._atmoPolarCache) drawViewport._atmoPolarCache = {};
+    if(drawViewport._atmoTileCache) drawViewport._atmoTileCache = {};
+    if(drawViewport._atmoStripCache) drawViewport._atmoStripCache = {};
     }
   }
 
@@ -2569,7 +2636,10 @@ function _liveSyncNow(){
 
   // Invalidate cloud canvas cache so any atmosphere/texture change renders immediately
   // (cache key already covers every cloud parameter, so skip while dragging a slider/colour)
-  if(!_isDrag && drawViewport._cloudCache) drawViewport._cloudCache = {};
+  if(!_isDrag){
+    if(drawViewport._cloudCache) drawViewport._cloudCache = {};
+    if(drawViewport._cloudTileCache) drawViewport._cloudTileCache = {};
+  }
 
   drawViewport();
 }
@@ -2801,9 +2871,9 @@ function syncCloudVel(){
   const hidden = document.getElementById('cl-v');
   const b      = selectedBody && bodies[selectedBody];
   const radius = (b?.data?.BASE_DATA?.radius) || 314970;
-  const TWO_PI = Math.PI * 2;
+  const TEN_PI = 10 * Math.PI;
 
-  // Convert input → game velocity (formula: vel = rph * R / 18000)
+  // Convert input → game velocity (X m/s = X / (10π), equivalent to vel = rph * R / 18000)
   let vel = 0;
   if(mode === 'raw'){
     vel = raw;
@@ -2821,10 +2891,10 @@ function syncCloudVel(){
   } else if(mode === 'period_h'){
     if(raw !== 0) vel = (1 / raw) * radius / 18000;
   } else if(mode === 'ms'){
-    // wind_ms = 2π·R / period_s  →  period_s = 2π·R / wind_ms  →  rph = 3600/period_s
-    if(raw !== 0) vel = (raw * 18000) / (radius * TWO_PI);
+    // X m/s = X / (10π)
+    vel = raw / TEN_PI;
   } else if(mode === 'kms'){
-    if(raw !== 0) vel = (raw * 1000 * 18000) / (radius * TWO_PI);
+    vel = (raw * 1000) / TEN_PI;
   }
 
   if(hidden) hidden.value = vel;
@@ -2835,7 +2905,7 @@ function syncCloudVel(){
     const period_s = Math.abs(3600 / rph);            // seconds per rotation
     const period_m = period_s / 60;
     const period_h = period_s / 3600;
-    const wind_ms  = (TWO_PI * radius) / period_s;   // surface tangential speed m/s
+    const wind_ms  = vel * TEN_PI;                    // X m/s = vel * 10π
     const wind_kms = wind_ms / 1000;
 
     const fmtPeriod = period_s < 120
@@ -2844,7 +2914,7 @@ function syncCloudVel(){
         ? period_m.toFixed(2) + ' min'
         : period_h.toFixed(3) + ' h';
 
-    const fmtWind = wind_ms < 1000
+    const fmtWind = Math.abs(wind_ms) < 1000
       ? wind_ms.toFixed(2) + ' m/s'
       : wind_kms.toFixed(3) + ' km/s';
 
@@ -2869,21 +2939,25 @@ function setCloudVelDisplay(vel){
   const mode   = document.getElementById('cl-v-mode')?.value || 'raw';
   const b      = selectedBody && bodies[selectedBody];
   const radius = (b?.data?.BASE_DATA?.radius) || 314970;
-  const TWO_PI = Math.PI * 2;
+  const TEN_PI = 10 * Math.PI;
   let display  = vel;
 
-  if(radius > 0 && vel !== 0){
-    const rph     = (vel * 18000) / radius;
-    const period_s = Math.abs(3600 / rph);
-    if     (mode === 'rph')      display = rph;
-    else if(mode === 'rps')      display = rph / 3600;
-    else if(mode === 'rpm')      display = rph / 60;
-    else if(mode === 'period_s') display = period_s;
-    else if(mode === 'period_m') display = period_s / 60;
-    else if(mode === 'period_h') display = period_s / 3600;
-    else if(mode === 'ms')       display = (TWO_PI * radius) / period_s;
-    else if(mode === 'kms')      display = (TWO_PI * radius) / period_s / 1000;
-    else                          display = vel; // raw
+  if(vel !== 0){
+    if(mode === 'ms'){
+      display = vel * TEN_PI;
+    } else if(mode === 'kms'){
+      display = (vel * TEN_PI) / 1000;
+    } else if(radius > 0){
+      const rph      = (vel * 18000) / radius;
+      const period_s = 3600 / rph;
+      if     (mode === 'rph')      display = rph;
+      else if(mode === 'rps')      display = rph / 3600;
+      else if(mode === 'rpm')      display = rph / 60;
+      else if(mode === 'period_s') display = period_s;
+      else if(mode === 'period_m') display = period_s / 60;
+      else if(mode === 'period_h') display = period_s / 3600;
+      else                         display = vel; // raw
+    }
   }
 
   const inp = document.getElementById('cl-v-input');
@@ -2944,6 +3018,12 @@ function finaliseRename(newName){
   }
 
   selectedBody = newName;
+  if(typeof mobileSelectedBody !== 'undefined' && mobileSelectedBody === oldName){
+    mobileSelectedBody = newName;
+  }
+  if(typeof mobileSelectedLandmark !== 'undefined' && mobileSelectedLandmark && mobileSelectedLandmark.body === oldName){
+    mobileSelectedLandmark.body = newName;
+  }
   input.value = newName;
   input.classList.remove('conflict');
   drawViewport._pendingName = null;
@@ -3032,21 +3112,20 @@ function collectPPKeys(){
   return keys;
 }
 function collectLandmarks(){
-  const lms=[]; let i=0;
-  while(document.getElementById('lm-'+i)){
-    const name = document.getElementById(`lm-${i}-n`)?.value?.trim() || '';
-    const prefix = document.getElementById(`lm-${i}-pfx`)?.value?.trim() || '';
-    // Read centre and width from number inputs (precise), fall back to range slider
-    const centre = parseFloat(document.getElementById(`lm-${i}-c-num`)?.value
-                ?? document.getElementById(`lm-${i}-c`)?.value) || 0;
-    const width  = parseFloat(document.getElementById(`lm-${i}-w-num`)?.value
-                ?? document.getElementById(`lm-${i}-w`)?.value) || 10;
-    const startAngle = parseFloat((centre - width/2).toFixed(4));
-    const endAngle   = parseFloat((centre + width/2).toFixed(4));
+  const lms=[];
+  const items = document.querySelectorAll('#lm-list .lm-item');
+  items.forEach(item => {
+    const name   = item.querySelector('[data-lm-role="name"]')?.value?.trim() || '';
+    const prefix = item.querySelector('[data-lm-role="pfx"]')?.value?.trim() || '';
+    const saRaw  = parseFloat(item.querySelector('[data-lm-role="sa-num"]')?.value
+                ?? item.querySelector('[data-lm-role="sa"]')?.value);
+    const eaRaw  = parseFloat(item.querySelector('[data-lm-role="ea-num"]')?.value
+                ?? item.querySelector('[data-lm-role="ea"]')?.value);
+    const startAngle = Number.isFinite(saRaw) ? parseFloat(saRaw.toFixed(4)) : 0;
+    const endAngle   = Number.isFinite(eaRaw) ? parseFloat(eaRaw.toFixed(4)) : 0;
     const fullName = name && prefix ? `${name} ${prefix}` : (name || prefix);
     if(fullName) lms.push({ name: fullName, startAngle, endAngle });
-    i++;
-  }
+  });
   return lms;
 }
 
@@ -3358,10 +3437,9 @@ function hmSyncFromTextareas(){
 
 const _DNC_DEFAULTS = {
   darkness: 0.85,       // alpha of the generated black pixel (0 = invisible, 1 = fully opaque)
-  fadeZoneKm: 300,       // FRONT_CLOUDS_DATA.fadeZoneHeight — controls terminator softness
-  invisRadiusMult: 6,    // invisible body's radius, as a multiple of the target planet's radius
-  cloudHeightKm: 80,     // FRONT_CLOUDS_DATA.height — standard SFS convention
-  positionZ: -5000       // layers the night-side disc over the main body's own front clouds
+  invisRadiusMult: 8,   // invisible body's radius, as a multiple of the target planet's radius
+  cloudHeightDiv: 1.6,  // FRONT_CLOUDS_DATA.height & fadeZoneHeight = targetRadius / 1.6
+  positionZ: -5000      // layers the night-side disc over the main body's own front clouds
 };
 
 // Generate (or reuse) a solid black texture at the given alpha and register it
@@ -3394,12 +3472,9 @@ function _dncGenerateTexture(alpha){
   return texName;
 }
 
-// Shared SMA formula so addDayNightCycle and updateDayNightCycle can never
-// drift apart again. See addDayNightCycle for why only 1/4 of cloudHeight_m
-// counts toward the offset. cloudHeight_m may be negative (see slider).
-function _dncComputeSMA(invisRadius_m, cloudHeight_m){
-  const offset = cloudHeight_m * 0.25;
-  return Math.max(invisRadius_m * 0.01, invisRadius_m + offset);
+// Semi-major axis equals the invisible body's radius.
+function _dncComputeSMA(invisRadius_m){
+  return Math.max(1, invisRadius_m || 0);
 }
 
 // Create the invisible night-side body orbiting whichever body is currently
@@ -3429,8 +3504,10 @@ function addDayNightCycle(opts){
   const texName = _dncGenerateTexture(o.darkness);
 
   const invisRadius = targetRadius * o.invisRadiusMult;
-  const cloudHeight = o.cloudHeightKm * 1000;
-  const sma = _dncComputeSMA(invisRadius, cloudHeight);
+  const defaultCloudH = targetRadius / _DNC_DEFAULTS.cloudHeightDiv;
+  const cloudHeight = (opts && opts.cloudHeightKm != null) ? opts.cloudHeightKm * 1000 : defaultCloudH;
+  const fadeZoneHeight = (opts && opts.fadeZoneKm != null) ? opts.fadeZoneKm * 1000 : defaultCloudH;
+  const sma = _dncComputeSMA(invisRadius);
 
   let name = `${targetName}_DayNight`;
   if(bodies[name]){
@@ -3461,7 +3538,7 @@ function addDayNightCycle(opts){
     FRONT_CLOUDS_DATA: {
       cloudsTexture: texName,
       cloudTextureCutout: 1,
-      fadeZoneHeight: o.fadeZoneKm * 1000,
+      fadeZoneHeight: fadeZoneHeight,
       height: cloudHeight,
       positionZ: o.positionZ,
       sharpenAlpha: false
@@ -3503,25 +3580,22 @@ function updateDayNightCycle(name, opts){
   delete d.ATMOSPHERE_PHYSICS_DATA;
   delete d.ATMOSPHERE_VISUALS_DATA;
 
-  if(o.darkness != null){
+  if(o.darkness != null && !isNaN(o.darkness)){
     const oldTex = d.FRONT_CLOUDS_DATA.cloudsTexture;
     d.FRONT_CLOUDS_DATA.cloudsTexture = _dncGenerateTexture(o.darkness);
     _dncCleanupOrphanTexture(oldTex, d.FRONT_CLOUDS_DATA.cloudsTexture);
   }
-  if(o.fadeZoneKm != null) d.FRONT_CLOUDS_DATA.fadeZoneHeight = o.fadeZoneKm * 1000;
-  if(o.positionZ != null) d.FRONT_CLOUDS_DATA.positionZ = o.positionZ;
-  if(o.cloudHeightKm != null){
+  if(o.fadeZoneKm != null && !isNaN(o.fadeZoneKm)) d.FRONT_CLOUDS_DATA.fadeZoneHeight = o.fadeZoneKm * 1000;
+  if(o.positionZ != null && !isNaN(o.positionZ)) d.FRONT_CLOUDS_DATA.positionZ = o.positionZ;
+  if(o.cloudHeightKm != null && !isNaN(o.cloudHeightKm)){
     d.FRONT_CLOUDS_DATA.height = o.cloudHeightKm * 1000;
-    if(d.ORBIT_DATA){
-      d.ORBIT_DATA.semiMajorAxis = _dncComputeSMA(d.BASE_DATA.radius || 0, d.FRONT_CLOUDS_DATA.height);
-    }
   }
-  if(o.invisRadiusMult != null){
+  if(o.invisRadiusMult != null && !isNaN(o.invisRadiusMult)){
     const parentName = d.ORBIT_DATA?.parent;
     const parentRadius = (parentName && bodies[parentName]?.data?.BASE_DATA?.radius) || 6.371e6;
     d.BASE_DATA.radius = parentRadius * o.invisRadiusMult;
     if(d.ORBIT_DATA){
-      d.ORBIT_DATA.semiMajorAxis = _dncComputeSMA(d.BASE_DATA.radius, d.FRONT_CLOUDS_DATA.height || 0);
+      d.ORBIT_DATA.semiMajorAxis = _dncComputeSMA(d.BASE_DATA.radius);
     }
   }
 
@@ -3546,24 +3620,30 @@ function _dncCleanupOrphanTexture(oldTexName, newTexName){
 // front clouds, if any — this is a *separate* body layered on top).
 let _dncActiveBody = null;
 
-function _dncSetSliderDefaults(){
-  setSlider('dnc-dark', _DNC_DEFAULTS.darkness, 0, 1);
-  initSlider('dnc-dark', 0, 1);
-  setSlider('dnc-soft', _DNC_DEFAULTS.fadeZoneKm, 0, 5000);
-  initSlider('dnc-soft', 0, 5000);
-  setSlider('dnc-radmult', _DNC_DEFAULTS.invisRadiusMult, 1, 20);
-  initSlider('dnc-radmult', 1, 20);
-  setSlider('dnc-cloudh', _DNC_DEFAULTS.cloudHeightKm, -500, 500);
-  initSlider('dnc-cloudh', -500, 500);
+function _dncSetDynamicBounds(id, minVal, maxVal){
+  const inp = document.getElementById(id);
+  const sl  = document.getElementById(id + '-sl');
+  const step = maxVal <= 50 ? 0.1 : (maxVal <= 500 ? 1 : 10);
+  if(inp){ inp.min = String(minVal); inp.max = String(maxVal); inp.step = String(step); }
+  if(sl){  sl.min  = String(minVal); sl.max  = String(maxVal); sl.step  = String(step); }
+}
+function _dncSyncNum(id){
+  const sl = document.getElementById(id + '-sl');
+  const minV = sl ? (parseFloat(sl.min) || 0) : 0;
+  const maxV = sl ? (parseFloat(sl.max) || 5000) : 5000;
+  syncSlider(id, minV, maxV);
+}
+function _dncSyncRange(id, decimals){
+  const sl = document.getElementById(id + '-sl');
+  const minV = sl ? (parseFloat(sl.min) || 0) : 0;
+  const maxV = sl ? (parseFloat(sl.max) || 5000) : 5000;
+  syncFromSlider(id, minV, maxV, decimals);
 }
 
 function _dncOnGenerateClick(){
   const name = addDayNightCycle();
   if(!name) return;
-  _dncActiveBody = name;
-  document.getElementById('dnc-fields').style.display = '';
-  _dncSetSliderDefaults();
-  _dncSyncPeriodDisplay();
+  _dncSyncPanelForSelection(name);
 }
 
 // Debounce slider drags onto a single animation frame, same pattern liveSync uses.
@@ -3635,16 +3715,116 @@ function _dncSyncPanelForSelection(name){
   const m = /^DayNightCycle_(\d+)$/.exec(fc.cloudsTexture || '');
   if(m) darkness = parseInt(m[1], 10) / 100;
 
+  const softKm   = (fc.fadeZoneHeight || 0) / 1000;
+  const cloudhKm = (fc.height || 0) / 1000;
+  const dynMaxKm = Math.max(10, Math.ceil(Math.max(parentRadius / 1000 * 2, softKm * 2, cloudhKm * 2)));
+
   setSlider('dnc-dark', darkness, 0, 1);
   initSlider('dnc-dark', 0, 1);
-  setSlider('dnc-soft', (fc.fadeZoneHeight || 0) / 1000, 0, 5000);
-  initSlider('dnc-soft', 0, 5000);
-  setSlider('dnc-radmult', radMult, 1, 20);
+  _dncSetDynamicBounds('dnc-soft', 0, dynMaxKm);
+  setSlider('dnc-soft', parseFloat(softKm.toFixed(2)), 0, dynMaxKm);
+  initSlider('dnc-soft', 0, dynMaxKm);
+  setSlider('dnc-radmult', parseFloat(radMult.toFixed(2)), 1, 20);
   initSlider('dnc-radmult', 1, 20);
-  setSlider('dnc-cloudh', (fc.height || 0) / 1000, -500, 500);
-  initSlider('dnc-cloudh', -500, 500);
+  _dncSetDynamicBounds('dnc-cloudh', 0, dynMaxKm);
+  setSlider('dnc-cloudh', parseFloat(cloudhKm.toFixed(2)), 0, dynMaxKm);
+  initSlider('dnc-cloudh', 0, dynMaxKm);
   _dncSyncPeriodDisplay();
 }
+
+// ── Parameter Info Tooltip Popover (hover on PC, press-and-hold on mobile) ──
+(function _initParamInfoTooltips(){
+  if(typeof document === 'undefined' || !document.body) return;
+  let pop = document.getElementById('param-info-popover');
+  if(!pop){
+    pop = document.createElement('div');
+    pop.id = 'param-info-popover';
+    pop.setAttribute('role', 'tooltip');
+    document.body.appendChild(pop);
+  }
+  let activeBtn = null;
+  let holdTimer = null;
+  let touchStartX = 0, touchStartY = 0;
+  let lastTouchTime = 0;
+
+  function showTip(btn){
+    const text = btn?.getAttribute('data-info-tip');
+    if(!text) return;
+    activeBtn = btn;
+    btn.classList.add('active');
+    pop.textContent = text;
+    pop.style.display = 'block';
+    // Measure popover size to position top-left of the info icon
+    const rect = btn.getBoundingClientRect();
+    const pw = pop.offsetWidth || 240;
+    const ph = pop.offsetHeight || 60;
+    const margin = 8;
+    // Place above and to the left of the icon
+    let left = rect.left - pw + 12;
+    let top  = rect.top - ph - 8;
+    if(left < margin) left = margin;
+    if(left + pw > window.innerWidth - margin) left = Math.max(margin, window.innerWidth - pw - margin);
+    if(top < margin) top = Math.min(window.innerHeight - ph - margin, rect.bottom + 8);
+    pop.style.left = Math.round(left) + 'px';
+    pop.style.top  = Math.round(top) + 'px';
+    pop.classList.add('visible');
+  }
+
+  function hideTip(){
+    if(holdTimer){ clearTimeout(holdTimer); holdTimer = null; }
+    if(activeBtn){ activeBtn.classList.remove('active'); activeBtn = null; }
+    pop.classList.remove('visible');
+    pop.style.display = 'none';
+  }
+
+  document.addEventListener('mouseenter', e => {
+    if(Date.now() - lastTouchTime < 700) return;
+    const btn = e.target?.closest?.('.param-info-btn');
+    if(btn) showTip(btn);
+  }, true);
+  document.addEventListener('mouseleave', e => {
+    const btn = e.target?.closest?.('.param-info-btn');
+    if(btn && btn === activeBtn) hideTip();
+  }, true);
+  document.addEventListener('focusin', e => {
+    if(Date.now() - lastTouchTime < 700) return;
+    const btn = e.target?.closest?.('.param-info-btn');
+    if(btn) showTip(btn);
+  }, true);
+  document.addEventListener('focusout', e => {
+    const btn = e.target?.closest?.('.param-info-btn');
+    if(btn && btn === activeBtn) hideTip();
+  }, true);
+
+  // Mobile press-and-hold support
+  document.addEventListener('touchstart', e => {
+    const btn = e.target?.closest?.('.param-info-btn');
+    if(!btn) return;
+    lastTouchTime = Date.now();
+    const t = e.touches[0];
+    if(t){ touchStartX = t.clientX; touchStartY = t.clientY; }
+    if(holdTimer) clearTimeout(holdTimer);
+    holdTimer = setTimeout(() => {
+      holdTimer = null;
+      showTip(btn);
+    }, 260);
+  }, { passive: true, capture: true });
+
+  document.addEventListener('touchmove', e => {
+    if(!holdTimer && !activeBtn) return;
+    const t = e.touches[0];
+    if(t && Math.hypot(t.clientX - touchStartX, t.clientY - touchStartY) > 10){
+      hideTip();
+    }
+  }, { passive: true, capture: true });
+
+  document.addEventListener('touchend',    () => { lastTouchTime = Date.now(); hideTip(); }, { passive: true, capture: true });
+  document.addEventListener('touchcancel', () => { lastTouchTime = Date.now(); hideTip(); }, { passive: true, capture: true });
+  document.addEventListener('contextmenu', e => {
+    if(e.target?.closest?.('.param-info-btn')) e.preventDefault();
+  }, true);
+  window.addEventListener('scroll', hideTip, true);
+})();
 
 // Hook into selectBody without editing its definition directly — wrap it once
 // the page has loaded so every selection keeps the day/night panel in sync.
@@ -3793,14 +3973,14 @@ if(typeof selectBody === 'function'){
       b.hasRings = false;
     }
     if(typeof invalidateTerrainCache === 'function') invalidateTerrainCache(d.body);
-    ['_cloudCache','_waterCache','_atmoPolarCache','_fcCache','_fogCache','_surfCache','_terrCache']
+    ['_cloudCache','_cloudTileCache','_waterCache','_atmoPolarCache','_atmoTileCache','_atmoStripCache','_fcCache','_fogCache','_surfCache','_terrCache']
       .forEach(k => { if(drawViewport[k]) drawViewport[k] = {}; });
     if(selectedBody === d.body){
       fillSidebar(d.body); // liveSync._filling (set inside fillSidebar) prevents an echo broadcast
       if(typeof fillTagRow === 'function') fillTagRow(d.body);
     }
     if(typeof drawViewport === 'function') drawViewport();
-    if(document.getElementById('modal-body-search')?.classList.contains('open') && typeof _bsearchRebuildNow === 'function')
+    if(document.getElementById('body-tree-dropdown')?.classList.contains('open') && typeof _bsearchRebuildNow === 'function')
       _bsearchRebuildNow();
   });
 
@@ -3828,7 +4008,7 @@ if(typeof selectBody === 'function'){
       if(typeof updateStatusBar === 'function') updateStatusBar();
       if(typeof resizeViewport === 'function') resizeViewport();
       if(typeof drawViewport === 'function') drawViewport();
-      if(document.getElementById('modal-body-search')?.classList.contains('open') && typeof _bsearchRebuildNow === 'function')
+      if(document.getElementById('body-tree-dropdown')?.classList.contains('open') && typeof _bsearchRebuildNow === 'function')
         _bsearchRebuildNow();
     }
   });

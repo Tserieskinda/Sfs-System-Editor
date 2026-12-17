@@ -128,6 +128,17 @@ document.addEventListener('keydown', e => {
     if(typeof manualSaveSystem === 'function') manualSaveSystem();
     return;
   }
+  // ── TAB toggles Map View in the editor ──
+  if(e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey){
+    const sNew = document.getElementById('s-new');
+    const inEditor = sNew && !sNew.classList.contains('hide');
+    const blockingModal = document.querySelector('.modal.open, #preset-modal.open, #modal-syssettings.open, #modal-appsettings.open, #et-modal.open');
+    if(inEditor && !blockingModal && !isTypingTarget()){
+      e.preventDefault();
+      if(typeof toggleMapView === 'function') toggleMapView();
+      return;
+    }
+  }
   // ── All other shortcuts: suppress inside text/number inputs ──
   if(isTypingTarget()) return;
   if(e.ctrlKey || e.metaKey || e.altKey) return;
@@ -148,6 +159,7 @@ document.addEventListener('keydown', e => {
       return;
     case 'Escape':
       e.preventDefault();
+      if(typeof clearMobileSelection === 'function') clearMobileSelection();
       if(typeof closeEditorDrawer === 'function') closeEditorDrawer();
       if(typeof groupSelectMode !== 'undefined' && groupSelectMode){
         if(typeof exitGroupSelect === 'function') exitGroupSelect();

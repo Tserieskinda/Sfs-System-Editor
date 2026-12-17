@@ -13,6 +13,18 @@ function setIconScale(v){
   if(lbl) lbl.textContent = Math.round(iconScale * 100) + '%';
   drawViewport();
 }
+function getBodyIconRadius(b){
+  if(!b) return 4 * iconScale;
+  const base = b.preset === 'barycentre' ? 4
+    : b.isCenter ? 18
+    : b.preset === 'star' ? 14
+    : b.preset === 'blackhole' ? 12
+    : (b.preset === 'gasgiant' || b.preset === 'ringedgiant') ? 10
+    : (b.preset === 'planet' || b.preset === 'marslike' || b.preset === 'mercurylike') ? 7
+    : b.preset === 'moon' ? 5
+    : 4;
+  return base * iconScale;
+}
 let bodyWorldPos = {};  // populated each drawViewport(); read by zoomToBody()
 let viewDifficulty = 'normal'; // 'normal' | 'hard' | 'realistic'
 // Data files use Title Case keys ('Normal','Hard','Realistic') — compute once on change
@@ -20,6 +32,979 @@ let viewDiffKey = 'Normal'; // Title-case version used for smaDifficultyScale / 
 let dragging = false, dragSX, dragSY;
 let _imgConsumedDown = false; // true when imgMouseDown consumed the last mousedown — suppresses the click handler
 const BODY_PX = { star:28, planet:16, gasgiant:22, ringedgiant:22, marslike:14, mercurylike:12, moon:11, asteroid:7, blackhole:18, barycentre:5 };
+
+// ── Map View & Mobile 4-Corner Selection State ──
+let mapViewMode = false;
+let mobileSelectedBody = null;
+let mobileSelectedLandmark = null; // { body, idx } | null
+
+function toggleMapView(force){
+  const next = (typeof force === 'boolean') ? force : !mapViewMode;
+  if(next === mapViewMode && typeof force === 'boolean') return mapViewMode;
+  mapViewMode = next;
+  const sNew = document.getElementById('s-new');
+  if(sNew) sNew.classList.toggle('map-view-active', mapViewMode);
+  const btn = document.getElementById('btn-map-view-mobile');
+  if(btn){
+    btn.classList.toggle('active', mapViewMode);
+    btn.setAttribute('aria-pressed', mapViewMode ? 'true' : 'false');
+  }
+  if(!mapViewMode){
+    if(vp) vp.style.cursor = '';
+  }
+  if(typeof window._bgMarkDirty === 'function') window._bgMarkDirty();
+  if(typeof SFX !== 'undefined' && typeof SFX.click === 'function') SFX.click();
+  if(typeof drawViewport === 'function') drawViewport();
+  return mapViewMode;
+}
+window.toggleMapView = toggleMapView;
+
+function clearMobileSelection(opts){
+  const had = !!(mobileSelectedBody || mobileSelectedLandmark);
+  mobileSelectedBody = null;
+  mobileSelectedLandmark = null;
+  const el = document.getElementById('body-sel-actions');
+  if(el) el.hidden = true;
+  if(had && (!opts || opts.redraw !== false) && typeof drawViewport === 'function') drawViewport();
+}
+window.clearMobileSelection = clearMobileSelection;
+
+function _parseCssHexOrRgb(str){
+  if(!str) return [170, 170, 170];
+  if(!_parseCssHexOrRgb._cache) _parseCssHexOrRgb._cache = {};
+  if(_parseCssHexOrRgb._cache[str]) return _parseCssHexOrRgb._cache[str];
+  const s = String(str).trim();
+  if(/^#[0-9a-fA-F]{6}$/.test(s)){
+    const rgb = [parseInt(s.slice(1,3),16), parseInt(s.slice(3,5),16), parseInt(s.slice(5,7),16)];
+    _parseCssHexOrRgb._cache[str] = rgb;
+    return rgb;
+  }
+  if(/^#[0-9a-fA-F]{3}$/.test(s)){
+    const rgb = [parseInt(s[1]+s[1],16), parseInt(s[2]+s[2],16), parseInt(s[3]+s[3],16)];
+    _parseCssHexOrRgb._cache[str] = rgb;
+    return rgb;
+  }
+  const c = document.createElement('canvas'); c.width = c.height = 1;
+  const cx = c.getContext('2d');
+  cx.fillStyle = s; cx.fillRect(0,0,1,1);
+  const d = cx.getImageData(0,0,1,1).data;
+  const rgb = [d[0], d[1], d[2]];
+  _parseCssHexOrRgb._cache[str] = rgb;
+  return rgb;
+}
+
+function _mapChanNum(v){
+  if(typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if(typeof v === 'string' && v.trim() !== ''){
+    const n = Number(v);
+    return Number.isFinite(n) ? n : 0;
+  }
+  return 0;
+}
+
+function _getBodyMapColorRGBA(b){
+  const mc = b?.data?.BASE_DATA?.mapColor;
+  if(!mc || typeof mc !== 'object') return [0, 0, 0, 0];
+  const r  = Math.max(0, Math.min(255, Math.round(_mapChanNum(mc.r) * 255)));
+  const g  = Math.max(0, Math.min(255, Math.round(_mapChanNum(mc.g) * 255)));
+  const bl = Math.max(0, Math.min(255, Math.round(_mapChanNum(mc.b) * 255)));
+  const a  = Math.max(0, Math.min(1, _mapChanNum(mc.a)));
+  return [r, g, bl, a];
+}
+
+function _getRingMapColorRGBA(RD){
+  const mc = RD?.mapColor;
+  if(!mc) return [0, 0, 0, 0];
+  if(typeof mc === 'string'){
+    const s = mc.trim();
+    if(s.startsWith('#') && (s.length === 7 || s.length === 9)){
+      const r = parseInt(s.slice(1, 3), 16) || 0;
+      const g = parseInt(s.slice(3, 5), 16) || 0;
+      const b = parseInt(s.slice(5, 7), 16) || 0;
+      const a = s.length === 9 ? ((parseInt(s.slice(7, 9), 16) || 0) / 255) : 0;
+      return [r, g, b, a];
+    }
+  }
+  if(typeof mc !== 'object') return [0, 0, 0, 0];
+  const r  = Math.max(0, Math.min(255, Math.round(_mapChanNum(mc.r) * 255)));
+  const g  = Math.max(0, Math.min(255, Math.round(_mapChanNum(mc.g) * 255)));
+  const bl = Math.max(0, Math.min(255, Math.round(_mapChanNum(mc.b) * 255)));
+  const a  = Math.max(0, Math.min(1, _mapChanNum(mc.a)));
+  return [r, g, bl, a];
+}
+
+// Screen-safe Map View annulus renderer: draws an exact ring between inner_px
+// and outer_px using evenodd winding with explicit moveTo separation at small/medium
+// radii, and screen-local arc tessellation when zoomed far in (R > 25000px) so
+// Chromium/Skia never collapses or drops large-radius rings.
+function _drawMapViewAnnulus(ctx, cx, cy, inner_px, outer_px, fillStyle, W, H, diagPx){
+  if(!Number.isFinite(cx) || !Number.isFinite(cy) ||
+     !Number.isFinite(inner_px) || !Number.isFinite(outer_px) ||
+     inner_px < 0 || outer_px <= inner_px || outer_px <= 0.25){
+    return;
+  }
+  const nearX = cx < 0 ? 0 : (cx > W ? W : cx);
+  const nearY = cy < 0 ? 0 : (cy > H ? H : cy);
+  const minDist = Math.hypot(nearX - cx, nearY - cy);
+  if(minDist > outer_px + 2) return;
+
+  const d00 = Math.hypot(-cx, -cy);
+  const d10 = Math.hypot(W - cx, -cy);
+  const d11 = Math.hypot(W - cx, H - cy);
+  const d01 = Math.hypot(-cx, H - cy);
+  const maxDist = Math.max(d00, d10, d11, d01);
+  if(inner_px > 0 && maxDist <= inner_px - 2) return;
+
+  if(maxDist <= outer_px - 2 && (inner_px <= 0 || minDist >= inner_px + 2)){
+    ctx.fillStyle = fillStyle;
+    ctx.fillRect(0, 0, W, H);
+    return;
+  }
+
+  const MAX_ARC_R = 25000;
+  ctx.fillStyle = fillStyle;
+
+  if(outer_px <= MAX_ARC_R){
+    ctx.beginPath();
+    ctx.arc(cx, cy, outer_px, 0, Math.PI * 2);
+    if(inner_px > 0){
+      ctx.moveTo(cx + inner_px, cy);
+      ctx.arc(cx, cy, inner_px, 0, Math.PI * 2, true);
+    }
+    ctx.fill('evenodd');
+    return;
+  }
+
+  if(maxDist <= outer_px - 2 && inner_px > 0){
+    if(inner_px <= MAX_ARC_R){
+      ctx.beginPath();
+      ctx.rect(-2, -2, W + 4, H + 4);
+      ctx.moveTo(cx + inner_px, cy);
+      ctx.arc(cx, cy, inner_px, 0, Math.PI * 2, true);
+      ctx.fill('evenodd');
+      return;
+    }
+    const innerArc = _calcVisiblePlanetArc(cx, cy, inner_px, inner_px, W, H);
+    if(innerArc.visible && !innerArc.offscreen && !innerArc.fullCircle && !innerArc.interiorSolid){
+      const midA = innerArc.thetaStart + innerArc.thetaSpan * 0.5;
+      const backX = -Math.cos(midA) * (diagPx * 2.5);
+      const backY =  Math.sin(midA) * (diagPx * 2.5);
+      const segs = 128;
+      const p0x = cx + Math.cos(innerArc.thetaStart) * inner_px;
+      const p0y = cy - Math.sin(innerArc.thetaStart) * inner_px;
+      const p1x = cx + Math.cos(innerArc.thetaEnd) * inner_px;
+      const p1y = cy - Math.sin(innerArc.thetaEnd) * inner_px;
+      ctx.beginPath();
+      ctx.rect(-2, -2, W + 4, H + 4);
+      ctx.moveTo(p0x + backX, p0y + backY);
+      for(let i = 0; i <= segs; i++){
+        const a = innerArc.thetaStart + (i / segs) * innerArc.thetaSpan;
+        ctx.lineTo(cx + Math.cos(a) * inner_px, cy - Math.sin(a) * inner_px);
+      }
+      ctx.lineTo(p1x + backX, p1y + backY);
+      ctx.closePath();
+      ctx.fill('evenodd');
+      return;
+    }
+  }
+
+  const bandArc = _calcVisiblePlanetArc(cx, cy, inner_px, outer_px, W, H);
+  if(!bandArc.visible || bandArc.offscreen || bandArc.interiorSolid) return;
+  const segs = 128;
+  const backR = (inner_px > 0 && (outer_px - inner_px) <= diagPx * 3)
+    ? inner_px
+    : Math.max(0, outer_px - diagPx * 3);
+  ctx.beginPath();
+  for(let i = 0; i <= segs; i++){
+    const a = bandArc.thetaStart + (i / segs) * bandArc.thetaSpan;
+    const x = cx + Math.cos(a) * outer_px;
+    const y = cy - Math.sin(a) * outer_px;
+    i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+  }
+  for(let i = segs; i >= 0; i--){
+    const a = bandArc.thetaStart + (i / segs) * bandArc.thetaSpan;
+    ctx.lineTo(cx + Math.cos(a) * backR, cy - Math.sin(a) * backR);
+  }
+  ctx.closePath();
+  ctx.fill();
+}
+
+// SFS Circle_Fade SOI renderer: transparent inside 0–60% radius, linear white
+// fade from 60% to 100% radius with a crisp circular outer edge at soiR_px.
+// Falls back to screen-local linear gradient + visible arc polygon when zoomed
+// far in (outerR > 25000px) so Chromium/Skia never loses precision.
+function _drawSoiCircleFade(ctx, cx, cy, outerR, edgeAlpha, W, H, diagPx){
+  if(!Number.isFinite(cx) || !Number.isFinite(cy) ||
+     !Number.isFinite(outerR) || outerR <= 0.5 ||
+     !Number.isFinite(edgeAlpha) || edgeAlpha <= 0.001){
+    return;
+  }
+  const innerR = outerR * 0.6;
+  const nearX = cx < 0 ? 0 : (cx > W ? W : cx);
+  const nearY = cy < 0 ? 0 : (cy > H ? H : cy);
+  const minDist = Math.hypot(nearX - cx, nearY - cy);
+  if(minDist > outerR + 2) return;
+
+  const d00 = Math.hypot(-cx, -cy);
+  const d10 = Math.hypot(W - cx, -cy);
+  const d11 = Math.hypot(W - cx, H - cy);
+  const d01 = Math.hypot(-cx, H - cy);
+  const maxDist = Math.max(d00, d10, d11, d01);
+  if(maxDist <= innerR - 2) return;
+
+  const MAX_ARC_R = 25000;
+  if(outerR <= MAX_ARC_R){
+    const grad = ctx.createRadialGradient(cx, cy, innerR, cx, cy, outerR);
+    grad.addColorStop(0, 'rgba(255,255,255,0)');
+    grad.addColorStop(1, `rgba(255,255,255,${edgeAlpha.toFixed(4)})`);
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(cx, cy, outerR, 0, Math.PI * 2);
+    ctx.moveTo(cx + innerR, cy);
+    ctx.arc(cx, cy, innerR, 0, Math.PI * 2, true);
+    ctx.fill('evenodd');
+    return;
+  }
+
+  const vx = W * 0.5 - cx;
+  const vy = H * 0.5 - cy;
+  const distC = Math.hypot(vx, vy);
+  if(distC < 1e-3) return;
+  const ux = vx / distC;
+  const uy = vy / distC;
+  const bandW = outerR - innerR;
+  const rStart = Math.max(innerR, distC - diagPx);
+  const rEnd   = Math.min(outerR, distC + diagPx);
+  if(rEnd <= rStart + 1e-3) return;
+
+  const t0 = Math.max(0, Math.min(1, (rStart - innerR) / bandW));
+  const t1 = Math.max(0, Math.min(1, (rEnd - innerR) / bandW));
+  const grad = ctx.createLinearGradient(
+    cx + ux * rStart, cy + uy * rStart,
+    cx + ux * rEnd,   cy + uy * rEnd
+  );
+  grad.addColorStop(0, `rgba(255,255,255,${(t0 * edgeAlpha).toFixed(4)})`);
+  grad.addColorStop(1, `rgba(255,255,255,${(t1 * edgeAlpha).toFixed(4)})`);
+  ctx.fillStyle = grad;
+
+  if(maxDist <= outerR - 2 && minDist >= innerR + 2){
+    ctx.fillRect(0, 0, W, H);
+    return;
+  }
+
+  if(maxDist <= outerR - 2){
+    const innerArc = _calcVisiblePlanetArc(cx, cy, innerR, innerR, W, H);
+    if(innerArc.visible && !innerArc.offscreen && !innerArc.fullCircle && !innerArc.interiorSolid){
+      const midA = innerArc.thetaStart + innerArc.thetaSpan * 0.5;
+      const backX = -Math.cos(midA) * (diagPx * 2.5);
+      const backY =  Math.sin(midA) * (diagPx * 2.5);
+      const segs = 128;
+      const p0x = cx + Math.cos(innerArc.thetaStart) * innerR;
+      const p0y = cy - Math.sin(innerArc.thetaStart) * innerR;
+      const p1x = cx + Math.cos(innerArc.thetaEnd) * innerR;
+      const p1y = cy - Math.sin(innerArc.thetaEnd) * innerR;
+      ctx.beginPath();
+      ctx.rect(-2, -2, W + 4, H + 4);
+      ctx.moveTo(p0x + backX, p0y + backY);
+      for(let i = 0; i <= segs; i++){
+        const a = innerArc.thetaStart + (i / segs) * innerArc.thetaSpan;
+        ctx.lineTo(cx + Math.cos(a) * innerR, cy - Math.sin(a) * innerR);
+      }
+      ctx.lineTo(p1x + backX, p1y + backY);
+      ctx.closePath();
+      ctx.fill('evenodd');
+      return;
+    }
+  }
+
+  const bandArc = _calcVisiblePlanetArc(cx, cy, innerR, outerR, W, H);
+  if(!bandArc.visible || bandArc.offscreen || bandArc.interiorSolid) return;
+  const segs = 128;
+  const backR = Math.max(innerR, outerR - diagPx * 3);
+  ctx.beginPath();
+  for(let i = 0; i <= segs; i++){
+    const a = bandArc.thetaStart + (i / segs) * bandArc.thetaSpan;
+    const x = cx + Math.cos(a) * outerR;
+    const y = cy - Math.sin(a) * outerR;
+    i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+  }
+  for(let i = segs; i >= 0; i--){
+    const a = bandArc.thetaStart + (i / segs) * bandArc.thetaSpan;
+    ctx.lineTo(cx + Math.cos(a) * backR, cy - Math.sin(a) * backR);
+  }
+  ctx.closePath();
+  ctx.fill();
+}
+
+// Samples a 1D RGBA radial ring strip at a PoT resolution (32..nativeWidth, never upscaled)
+// and caches the Uint8ClampedArray in drawViewport._ringSrcCache.
+function _getRingStripPoT(ringTex, ringImg, targetSZ){
+  if(!drawViewport._ringSrcCache) drawViewport._ringSrcCache = {};
+  const sz = Math.max(2, Math.floor(targetSZ));
+  const key = ringTex + '|' + sz;
+  let strip = _objCacheGet(drawViewport._ringSrcCache, key);
+  if(!strip){
+    const c = document.createElement('canvas');
+    c.width = sz;
+    c.height = 1;
+    const x = c.getContext('2d');
+    x.imageSmoothingEnabled = true;
+    x.imageSmoothingQuality = 'high';
+    x.drawImage(ringImg, 0, 0, sz, 1);
+    strip = x.getImageData(0, 0, sz, 1).data;
+    _objCacheSet(drawViewport._ringSrcCache, key, strip, 64);
+  }
+  return strip;
+}
+
+function _sampleRingStripRGBA(stripData, stripLen, u){
+  const f = Math.max(0, Math.min(1, u)) * (stripLen - 1);
+  const i0 = Math.floor(f);
+  const i1 = Math.min(stripLen - 1, i0 + 1);
+  const frac = f - i0;
+  const o0 = i0 * 4;
+  if(frac <= 1e-6 || i0 === i1){
+    return [stripData[o0], stripData[o0 + 1], stripData[o0 + 2], stripData[o0 + 3]];
+  }
+  const o1 = i1 * 4;
+  const inv = 1 - frac;
+  return [
+    Math.round(stripData[o0]     * inv + stripData[o1]     * frac),
+    Math.round(stripData[o0 + 1] * inv + stripData[o1 + 1] * frac),
+    Math.round(stripData[o0 + 2] * inv + stripData[o1 + 2] * frac),
+    Math.round(stripData[o0 + 3] * inv + stripData[o1 + 3] * frac)
+  ];
+}
+
+// Populates gradient stops ONLY for the visible UV sub-range [u0, u1] of a ring strip,
+// deduplicating consecutive identical RGBA runs and caching full-ring stop arrays.
+function _applyVisibleRingStops(grad, stripData, stripLen, u0, u1, visSpanPx, fullCacheKey){
+  const uMin = Math.max(0, Math.min(1, u0));
+  const uMax = Math.max(uMin, Math.min(1, u1));
+  const uSpan = uMax - uMin;
+  const rawSteps = Math.max(1, Math.ceil(uSpan * (stripLen - 1)));
+  const N = Math.min(rawSteps, Math.max(2, Math.ceil(visSpanPx)), 1024);
+
+  const isFullRing = fullCacheKey && uMin <= 1e-6 && uMax >= 1 - 1e-6 && N === stripLen - 1;
+  if(isFullRing){
+    if(!drawViewport._ringStopCache) drawViewport._ringStopCache = {};
+    let cached = _objCacheGet(drawViewport._ringStopCache, fullCacheKey);
+    if(!cached){
+      cached = [];
+      for(let i = 0; i <= N; i++){
+        const o = i * 4;
+        const r = stripData[o], g = stripData[o + 1], b = stripData[o + 2], a = stripData[o + 3];
+        if(i > 0 && i < N){
+          const op = (i - 1) * 4, on = (i + 1) * 4;
+          if(r === stripData[op] && g === stripData[op + 1] && b === stripData[op + 2] && a === stripData[op + 3] &&
+             r === stripData[on] && g === stripData[on + 1] && b === stripData[on + 2] && a === stripData[on + 3]){
+            continue;
+          }
+        }
+        cached.push([i / N, `rgba(${r},${g},${b},${(a / 255).toFixed(3)})`]);
+      }
+      _objCacheSet(drawViewport._ringStopCache, fullCacheKey, cached, 64);
+    }
+    for(let i = 0; i < cached.length; i++){
+      grad.addColorStop(cached[i][0], cached[i][1]);
+    }
+    return;
+  }
+
+  let prev = null;
+  let cur = _sampleRingStripRGBA(stripData, stripLen, uMin);
+  for(let i = 0; i <= N; i++){
+    const next = (i < N) ? _sampleRingStripRGBA(stripData, stripLen, uMin + ((i + 1) / N) * uSpan) : null;
+    const samePrev = prev && cur[0] === prev[0] && cur[1] === prev[1] && cur[2] === prev[2] && cur[3] === prev[3];
+    const sameNext = next && cur[0] === next[0] && cur[1] === next[1] && cur[2] === next[2] && cur[3] === next[3];
+    if(i === 0 || i === N || !(samePrev && sameNext)){
+      const t = Math.max(0, Math.min(1, i / N));
+      grad.addColorStop(t, `rgba(${cur[0]},${cur[1]},${cur[2]},${(cur[3] / 255).toFixed(3)})`);
+    }
+    prev = cur;
+    cur = next;
+  }
+}
+
+// Screen-culled, zoom-unlimited Normal View ring renderer:
+//   - Culls completely if the viewport is outside outer_px or inside the inner_px hole.
+//   - Computes the exact visible radial sub-interval [visR0, visR1] and samples ONLY those stops.
+//   - Uses radial gradients up to 250k px (exact curvature) and a screen-local radial linear
+//     gradient beyond 250k px (immune to Skia float32 overflow).
+//   - Draws ONLY the visible fillRect or visible arc wedge — never off-screen geometry.
+function _drawRingAnnulusTextured(ctx, cx, cy, inner_px, outer_px, stripData, stripLen, W, H, diagPx, fullCacheKey){
+  if(!Number.isFinite(cx) || !Number.isFinite(cy) ||
+     !Number.isFinite(inner_px) || !Number.isFinite(outer_px) ||
+     inner_px < 0 || outer_px <= inner_px || outer_px <= 0.5 || !stripData || stripLen < 2){
+    return;
+  }
+
+  const nearX = cx < 0 ? 0 : (cx > W ? W : cx);
+  const nearY = cy < 0 ? 0 : (cy > H ? H : cy);
+  const minDist = Math.hypot(nearX - cx, nearY - cy);
+  if(minDist > outer_px + 2) return;
+
+  const d00 = Math.hypot(-cx, -cy);
+  const d10 = Math.hypot(W - cx, -cy);
+  const d11 = Math.hypot(W - cx, H - cy);
+  const d01 = Math.hypot(-cx, H - cy);
+  const maxDist = Math.max(d00, d10, d11, d01);
+  if(inner_px > 0 && maxDist < inner_px - 2) return;
+
+  const visR0 = Math.max(inner_px, Math.max(0, minDist - 2));
+  const visR1 = Math.min(outer_px, maxDist + 2);
+  const visSpan = visR1 - visR0;
+  if(!Number.isFinite(visSpan) || visSpan <= 1e-4) return;
+
+  const ringSpan = outer_px - inner_px;
+  const u0 = (visR0 - inner_px) / ringSpan;
+  const u1 = (visR1 - inner_px) / ringSpan;
+
+  const GRAD_LINEAR_R = 250000;
+  let grad;
+  if(visR1 <= GRAD_LINEAR_R){
+    grad = ctx.createRadialGradient(cx, cy, visR0, cx, cy, visR1);
+  } else {
+    const vx = W * 0.5 - cx;
+    const vy = H * 0.5 - cy;
+    const distC = Math.hypot(vx, vy);
+    if(distC < 1e-3) return;
+    const ux = vx / distC;
+    const uy = vy / distC;
+    grad = ctx.createLinearGradient(
+      cx + ux * visR0, cy + uy * visR0,
+      cx + ux * visR1, cy + uy * visR1
+    );
+  }
+  _applyVisibleRingStops(grad, stripData, stripLen, u0, u1, visSpan, fullCacheKey);
+
+  ctx.save();
+  ctx.fillStyle = grad;
+
+  // Case 1: entire viewport lies strictly inside the ring band
+  if(maxDist <= outer_px - 2 && (inner_px <= 0 || minDist >= inner_px + 2)){
+    ctx.fillRect(0, 0, W, H);
+    ctx.restore();
+    return;
+  }
+
+  // Case 2: moderate radius — exact visible annulus
+  if(visR1 <= diagPx * 4){
+    ctx.beginPath();
+    ctx.arc(cx, cy, visR1, 0, Math.PI * 2);
+    if(visR0 > 0){
+      ctx.moveTo(cx + visR0, cy);
+      ctx.arc(cx, cy, visR0, 0, Math.PI * 2, true);
+    }
+    ctx.fill('evenodd');
+    ctx.restore();
+    return;
+  }
+
+  // Case 3: zoomed in — trace ONLY the visible arc sector intersecting the screen
+  const arc = _calcVisiblePlanetArc(cx, cy, visR0, visR1, W, H);
+  if(!arc.visible || arc.offscreen || arc.interiorSolid){
+    ctx.restore();
+    return;
+  }
+  if(arc.fullCircle){
+    ctx.beginPath();
+    ctx.arc(cx, cy, visR1, 0, Math.PI * 2);
+    if(visR0 > 0){
+      ctx.moveTo(cx + visR0, cy);
+      ctx.arc(cx, cy, visR0, 0, Math.PI * 2, true);
+    }
+    ctx.fill('evenodd');
+    ctx.restore();
+    return;
+  }
+
+  const segs = Math.max(24, Math.min(128, Math.ceil((visR1 * arc.thetaSpan) / 16)));
+  ctx.beginPath();
+  for(let i = 0; i <= segs; i++){
+    const a = arc.thetaStart + (i / segs) * arc.thetaSpan;
+    const x = cx + Math.cos(a) * visR1;
+    const y = cy - Math.sin(a) * visR1;
+    if(i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
+  if(visR0 > 0){
+    for(let i = segs; i >= 0; i--){
+      const a = arc.thetaStart + (i / segs) * arc.thetaSpan;
+      ctx.lineTo(cx + Math.cos(a) * visR0, cy - Math.sin(a) * visR0);
+    }
+  } else {
+    ctx.lineTo(cx, cy);
+  }
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+// Samples a 1D vertical atmosphere gradient strip at a PoT height (32..nativeHeight,
+// never upscaled) and stores it bottom-to-top (index 0 = inner surface, index sz-1 = outer edge)
+// so it maps directly to u in [0, 1] inside _applyVisibleRingStops.
+function _getAtmoStripPoT(atmoTex, srcImg, targetSZ){
+  if(!drawViewport._atmoStripCache) drawViewport._atmoStripCache = {};
+  const sz = Math.max(2, Math.floor(targetSZ));
+  const key = atmoTex + '|' + sz;
+  let strip = _objCacheGet(drawViewport._atmoStripCache, key);
+  if(!strip){
+    const c = document.createElement('canvas');
+    c.width = 1;
+    c.height = sz;
+    const x = c.getContext('2d');
+    x.imageSmoothingEnabled = true;
+    x.imageSmoothingQuality = 'high';
+    x.drawImage(srcImg, 0, 0, 1, sz);
+    const raw = x.getImageData(0, 0, 1, sz).data;
+    strip = new Uint8ClampedArray(sz * 4);
+    for(let i = 0; i < sz; i++){
+      const si = (sz - 1 - i) * 4;
+      const di = i * 4;
+      strip[di]     = raw[si];
+      strip[di + 1] = raw[si + 1];
+      strip[di + 2] = raw[si + 2];
+      strip[di + 3] = raw[si + 3];
+    }
+    _objCacheSet(drawViewport._atmoStripCache, key, strip, 64);
+  }
+  return strip;
+}
+
+// Fast screen-culled radial renderer for 1D (uniform-X) atmosphere gradients:
+// matches polar-disc inner fill (r <= inner_px) and radial band (inner_px..outer_px)
+// at PoT height resolution without allocating any SZxSZ polar canvas or LUT.
+function _drawAtmoRadial1D(ctx, cx, cy, inner_px, outer_px, stripData, stripLen, W, H, diagPx, fullCacheKey){
+  if(!Number.isFinite(cx) || !Number.isFinite(cy) ||
+     !Number.isFinite(inner_px) || !Number.isFinite(outer_px) ||
+     outer_px <= 0.5 || outer_px <= inner_px || !stripData || stripLen < 2){
+    return;
+  }
+  const nearX = cx < 0 ? 0 : (cx > W ? W : cx);
+  const nearY = cy < 0 ? 0 : (cy > H ? H : cy);
+  const minDist = Math.hypot(nearX - cx, nearY - cy);
+  if(minDist > outer_px + 2) return;
+
+  const dstX = Math.max(0, Math.floor(cx - outer_px - 1));
+  const dstY = Math.max(0, Math.floor(cy - outer_px - 1));
+  const dstR = Math.min(W, Math.ceil(cx + outer_px + 1));
+  const dstB = Math.min(H, Math.ceil(cy + outer_px + 1));
+  const dstW = dstR - dstX;
+  const dstH = dstB - dstY;
+  if(dstW <= 0 || dstH <= 0) return;
+
+  const maxDist = Math.max(
+    Math.hypot(-cx, -cy),
+    Math.hypot(W - cx, -cy),
+    Math.hypot(W - cx, H - cy),
+    Math.hypot(-cx, H - cy)
+  );
+
+  // Viewport lies strictly inside the inner core (r <= inner_px): solid inner-row fill
+  if(inner_px > 0 && maxDist <= inner_px){
+    if(stripData[3] > 0){
+      ctx.fillStyle = `rgba(${stripData[0]},${stripData[1]},${stripData[2]},${(stripData[3] / 255).toFixed(3)})`;
+      ctx.fillRect(dstX, dstY, dstW, dstH);
+    }
+    return;
+  }
+
+  const visR0 = Math.max(Math.max(0, inner_px), Math.max(0, minDist - 2));
+  const visR1 = Math.min(outer_px, maxDist + 2);
+  const visSpan = visR1 - visR0;
+  if(!Number.isFinite(visSpan) || visSpan <= 1e-4) return;
+
+  const bandSpan = outer_px - Math.max(0, inner_px);
+  const u0 = (visR0 - Math.max(0, inner_px)) / bandSpan;
+  const u1 = (visR1 - Math.max(0, inner_px)) / bandSpan;
+
+  const GRAD_LINEAR_R = 250000;
+  let grad;
+  let stopKey = fullCacheKey;
+  if(visR1 <= GRAD_LINEAR_R){
+    grad = ctx.createRadialGradient(cx, cy, visR0, cx, cy, visR1);
+  } else {
+    const vx = W * 0.5 - cx;
+    const vy = H * 0.5 - cy;
+    const distC = Math.hypot(vx, vy);
+    if(distC < 1e-3) return;
+    const ux = vx / distC;
+    const uy = vy / distC;
+    grad = ctx.createLinearGradient(
+      cx + ux * visR0, cy + uy * visR0,
+      cx + ux * visR1, cy + uy * visR1
+    );
+    stopKey = null;
+  }
+  _applyVisibleRingStops(grad, stripData, stripLen, u0, u1, visSpan, stopKey);
+
+  ctx.save();
+  _clipCircleFast(ctx, { x: cx, y: cy }, outer_px, W, H, diagPx);
+  ctx.fillStyle = grad;
+  ctx.fillRect(dstX, dstY, dstW, dstH);
+  ctx.restore();
+}
+
+function _drawMapWaterStrips(ctx, b, sp, dispR_px, radius_m, frameTerr){
+  const WD = b?.data?.WATER_DATA;
+  if(!WD || !frameTerr || frameTerr.offscreen || frameTerr.interiorSolid) return;
+  const sd = frameTerr.sampleData;
+  if(!sd || !sd.heights || !sd.depressions || sd.heights.length < 2) return;
+  const pxPerM = dispR_px / Math.max(1, radius_m);
+  const wmc = WD.mapColor;
+  if(!wmc || typeof wmc !== 'object') return;
+  const wr = Math.max(0, Math.min(255, Math.round(_mapChanNum(wmc.r) * 255)));
+  const wg = Math.max(0, Math.min(255, Math.round(_mapChanNum(wmc.g) * 255)));
+  const wb = Math.max(0, Math.min(255, Math.round(_mapChanNum(wmc.b) * 255)));
+  const wa = Math.max(0, Math.min(1, _mapChanNum(wmc.a)));
+  if(wa <= 0) return;
+
+  const arcCache = frameTerr.arcCache;
+  const profile  = frameTerr.profile;
+  const TWO_PI   = Math.PI * 2;
+  const arcVis   = frameTerr.arcVis;
+
+  let items = null; // [{ idx, ang }]
+  let closed = false;
+  let heights = null;
+  let deps = null;
+
+  if(arcCache && arcCache.heights && arcCache.clodIndices?.length){
+    const rango = _extractVerticesFromArcCache(arcCache, arcVis.thetaStart, arcVis.thetaEnd);
+    if(rango && rango.iEnd > rango.iStart){
+      heights = arcCache.heights;
+      deps    = arcCache.depressions;
+      items   = [];
+      for(let k = rango.iStart; k <= rango.iEnd; k++){
+        const idx = rango.indices[k];
+        items.push({ idx, ang: arcCache.thetaStart + idx * rango.stepAng });
+      }
+      closed = false;
+    }
+  } else if(profile && profile.heights && profile.clodCache?.indices?.length){
+    heights = profile.heights;
+    deps    = profile.depressions;
+    const indices = profile.clodCache.indices;
+    if(!arcVis.fullCircle && indices.length > 2){
+      const slice = _extractVisibleArcFromProfile(profile, indices, arcVis.thetaStart, arcVis.thetaSpan);
+      if(slice.length >= 2){
+        items = slice.map(s => ({ idx: s.idx, ang: s.angulo }));
+        closed = false;
+      }
+    }
+    if(!items){
+      const paso = TWO_PI / heights.length;
+      items = new Array(indices.length);
+      for(let i = 0; i < indices.length; i++){
+        const idx = indices[i];
+        items[i] = { idx, ang: idx * paso };
+      }
+      closed = true;
+    }
+  }
+
+  if(!items || items.length < 2 || !deps) return;
+
+  const cnt = items.length;
+  const totalSegs = closed ? cnt : cnt - 1;
+  ctx.save();
+  ctx.fillStyle = `rgba(${wr},${wg},${wb},${wa})`;
+  ctx.beginPath();
+  let hasAny = false;
+  const emitRun = (from, to) => {
+    hasAny = true;
+    for(let k = from; k <= to; k++){
+      const v = items[k % cnt];
+      const x = sp.x + Math.cos(v.ang) * dispR_px;
+      const y = sp.y - Math.sin(v.ang) * dispR_px;
+      if(k === from) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    for(let k = to; k >= from; k--){
+      const v = items[k % cnt];
+      const floorR = Math.min(dispR_px, Math.max(0, radius_m + heights[v.idx]) * pxPerM);
+      ctx.lineTo(sp.x + Math.cos(v.ang) * floorR, sp.y - Math.sin(v.ang) * floorR);
+    }
+    ctx.closePath();
+  };
+
+  let inStrip = false, stripStart = 0;
+  for(let s = 0; s < totalSegs; s++){
+    const v0 = items[s];
+    const v1 = items[(s + 1) % cnt];
+    const isW = ((deps[v0.idx] > 0) || (deps[v1.idx] > 0)) && (heights[v0.idx] < 0 || heights[v1.idx] < 0);
+    if(isW){
+      if(!inStrip){ inStrip = true; stripStart = s; }
+    } else if(inStrip){
+      emitRun(stripStart, s);
+      inStrip = false;
+    }
+  }
+  if(inStrip) emitRun(stripStart, totalSegs);
+  if(hasAny) ctx.fill();
+  ctx.restore();
+}
+
+function cancelCameraTransition(){
+  const hadTransition = !!(window._zoomTransitionToken || window._zoomTransitionFocus || typeof window._prevTerrainDetailBeforeZoom === 'number');
+  if(window._zoomTransitionToken) window._zoomTransitionToken.cancelled = true;
+  window._zoomTransitionToken = null;
+  window._zoomTransitionFocus = null;
+  if(typeof window._prevTerrainDetailBeforeZoom === 'number'){
+    window.terrainDetail = window._prevTerrainDetailBeforeZoom;
+    window._prevTerrainDetailBeforeZoom = null;
+  }
+  if(hadTransition && typeof drawViewport === 'function') drawViewport();
+}
+window.cancelCameraTransition = cancelCameraTransition;
+
+function _getBodyVisualExtentM(name){
+  const b = bodies[name];
+  if(!b) return 0;
+  const radiusMult = getRadiusDifficultyMult(b.data.BASE_DATA);
+  const baseR = (b.data.BASE_DATA?.radius || 1) * radiusMult;
+  const atmoH = (b.data.ATMOSPHERE_PHYSICS_DATA?.height || 0) * getAtmoDifficultyMult(b.data);
+  const atmoR = atmoH > 0 ? (baseR + atmoH) : baseR;
+  const ringOuter = b.data.RINGS_DATA?.endRadius ? (b.data.RINGS_DATA.endRadius * radiusMult) : 0;
+  return Math.max(atmoR, ringOuter);
+}
+
+function _isBodyInsideSOIMap(name){
+  const b = bodies[name];
+  if(!b || b.isCenter || !b.data?.ORBIT_DATA || !vp) return false;
+  const wp = bodyWorldPos[name];
+  if(!wp) return false;
+  const scl = getSMAScale();
+  if(!(scl > 0)) return false;
+  const soiM = computeSOI_m(name);
+  if(!soiM || soiM <= 0) return false;
+  const soiR_px = soiM * scl * vpZ;
+  if(!(soiR_px > 0) || !Number.isFinite(soiR_px)) return false;
+  const sp = worldToScreen(wp.x, wp.y);
+  const bodyR_px = Math.max(
+    _getBodyVisualExtentM(name) * scl * vpZ,
+    bodyTerrainPeakPx[name] || 0,
+    4
+  );
+  const bodyVis = sp.x + bodyR_px >= 0 && sp.x - bodyR_px <= vp.width &&
+                  sp.y + bodyR_px >= 0 && sp.y - bodyR_px <= vp.height;
+  if(!bodyVis) return false;
+  const spansH = sp.x - soiR_px < 0 && sp.x + soiR_px > vp.width;
+  const spansV = sp.y - soiR_px < 0 && sp.y + soiR_px > vp.height;
+  return spansH || spansV;
+}
+
+function isBodyFocused(name){
+  if(!name || !bodies[name] || !vp) return false;
+  if(_isBodyInsideSOIMap(name)) return true;
+  const wp = bodyWorldPos[name];
+  if(!wp) return false;
+  const scl = getSMAScale();
+  if(!(scl > 0)) return false;
+  const extM = _getBodyVisualExtentM(name);
+  const soiM = computeSOI_m(name);
+  const b = bodies[name];
+  if(!b.data?.ORBIT_DATA || !(soiM && soiM > extM * 3)){
+    const sp = worldToScreen(wp.x, wp.y);
+    const vis = sp.x >= 0 && sp.x <= vp.width && sp.y >= 0 && sp.y <= vp.height;
+    const rPx = extM * scl * vpZ;
+    const minDim = Math.max(1, Math.min(vp.width, vp.height));
+    return vis && rPx >= minDim * 0.1;
+  }
+  return false;
+}
+window.isBodyFocused = isBodyFocused;
+
+function focusBodyCamera(name){
+  if(!name || !bodies[name]) return;
+  if(typeof zoomToBody === 'function') zoomToBody(name);
+}
+window.focusBodyCamera = focusBodyCamera;
+
+function unfocusBodyCamera(name){
+  const b = bodies[name];
+  if(!b || !vp) return;
+  const wp = bodyWorldPos[name];
+  if(!wp) return;
+  cancelCameraTransition();
+  const myToken = { cancelled: false };
+  window._zoomTransitionToken = myToken;
+
+  const W = vp.width, H = vp.height;
+  const minDim = Math.max(1, Math.min(W, H));
+  const scl = getSMAScale();
+  const extM = _getBodyVisualExtentM(name);
+  const soiM = computeSOI_m(name);
+
+  let maxChild_m = 0;
+  for(const candName of Object.keys(bodies)){
+    const cb = bodies[candName];
+    const cod = cb?.data?.ORBIT_DATA;
+    if(!cod || cod.parent !== name) continue;
+    const ecc = Number.isFinite(Number(cod.eccentricity)) ? Math.max(0, Math.min(0.999, Number(cod.eccentricity))) : 0;
+    const apo = effectiveSMA(cod) * (1 + ecc);
+    if(Number.isFinite(apo) && apo > maxChild_m) maxChild_m = apo;
+  }
+
+  let endZ;
+  if(soiM && soiM > 0){
+    const outM = Math.max(soiM, extM * 5);
+    endZ = outM > 0 ? (minDim * 0.18) / (outM * scl) : vpZ * 0.2;
+  } else {
+    const outM = Math.max(maxChild_m * 1.1, extM * 5);
+    endZ = outM > 0 ? (minDim * 0.25) / (outM * scl) : vpZ * 0.2;
+  }
+  endZ = Math.max(0.0001, endZ);
+  if(endZ >= vpZ * 0.95) endZ = Math.max(0.0001, vpZ * 0.2);
+
+  const startZ = Math.max(0.0001, vpZ);
+  const startX = vpOffX, startY = vpOffY;
+  const endX = -wp.x, endY = -wp.y;
+  const deltaLog = Math.abs(Math.log2(endZ / startZ));
+  const dur = Math.min(620, Math.max(320, 300 + deltaLog * 34));
+  const t0 = performance.now();
+  const invZ0 = 1 / startZ, invZ1 = 1 / endZ, invDelta = invZ0 - invZ1;
+
+  const _prevDetail = (typeof window.terrainDetail === 'number') ? window.terrainDetail : 100;
+  window._prevTerrainDetailBeforeZoom = _prevDetail;
+  window.terrainDetail = Math.min(_prevDetail, 35);
+
+  function _ease(t){ return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; }
+  function step(now){
+    if(myToken.cancelled) return;
+    const t = Math.min(1, Math.max(0, (now - t0) / dur));
+    const e = _ease(t);
+    if(t >= 1){
+      if(window._zoomTransitionToken === myToken) window._zoomTransitionToken = null;
+      vpOffX = endX; vpOffY = endY; vpZ = endZ;
+      window.terrainDetail = _prevDetail;
+      window._prevTerrainDetailBeforeZoom = null;
+      const zb = document.getElementById('sb-zoom');
+      if(zb) zb.textContent = Math.round(vpZ * 100) + '%';
+      drawViewport();
+      return;
+    }
+    vpZ = Math.max(0.0001, startZ * Math.pow(endZ / startZ, e));
+    const camFrac = Math.abs(invDelta) > Math.max(invZ0, invZ1) * 1e-6
+      ? (1 / vpZ - invZ1) / invDelta
+      : 1 - e;
+    vpOffX = endX + (startX - endX) * camFrac;
+    vpOffY = endY + (startY - endY) * camFrac;
+    const zb = document.getElementById('sb-zoom');
+    if(zb) zb.textContent = Math.round(vpZ * 100) + '%';
+    drawViewport();
+    requestAnimationFrame(step);
+  }
+  requestAnimationFrame(step);
+}
+window.unfocusBodyCamera = unfocusBodyCamera;
+
+function _drawMobileSelectionIndicator(){
+  if(!mobileSelectedBody || !bodies[mobileSelectedBody]){
+    mobileSelectedBody = null;
+    return;
+  }
+  const sp = bodyScreenPos[mobileSelectedBody];
+  if(!sp || !Number.isFinite(sp.x) || !Number.isFinite(sp.y)) return;
+  const half = 22, arm = 9;
+  if(sp.x + half < -4 || sp.x - half > vp.width + 4 || sp.y + half < -4 || sp.y - half > vp.height + 4) return;
+
+  const traceCorners = () => {
+    ctx2.beginPath();
+    ctx2.moveTo(sp.x - half, sp.y - half + arm);
+    ctx2.lineTo(sp.x - half, sp.y - half);
+    ctx2.lineTo(sp.x - half + arm, sp.y - half);
+
+    ctx2.moveTo(sp.x + half - arm, sp.y - half);
+    ctx2.lineTo(sp.x + half, sp.y - half);
+    ctx2.lineTo(sp.x + half, sp.y - half + arm);
+
+    ctx2.moveTo(sp.x + half, sp.y + half - arm);
+    ctx2.lineTo(sp.x + half, sp.y + half);
+    ctx2.lineTo(sp.x + half - arm, sp.y + half);
+
+    ctx2.moveTo(sp.x - half + arm, sp.y + half);
+    ctx2.lineTo(sp.x - half, sp.y + half);
+    ctx2.lineTo(sp.x - half, sp.y + half - arm);
+  };
+  ctx2.save();
+  ctx2.lineCap = 'square';
+  ctx2.lineJoin = 'miter';
+  traceCorners();
+  ctx2.strokeStyle = 'rgba(0, 0, 0, 0.78)';
+  ctx2.lineWidth = 4;
+  ctx2.stroke();
+  traceCorners();
+  ctx2.strokeStyle = '#f4f7fb';
+  ctx2.lineWidth = 2;
+  ctx2.stroke();
+  ctx2.restore();
+}
+
+function _updateMobileSelectionUI(){
+  const box = document.getElementById('body-sel-actions');
+  const nameEl = document.getElementById('sel-body-name');
+  const zoomBtn = document.getElementById('sel-body-zoom');
+  if(!box || !nameEl || !zoomBtn) return;
+
+  if(!mobileSelectedBody || !bodies[mobileSelectedBody] || !bodyScreenPos[mobileSelectedBody]){
+    mobileSelectedBody = null;
+    box.hidden = true;
+    return;
+  }
+
+  const vpRect = vp.getBoundingClientRect();
+  const sp = bodyScreenPos[mobileSelectedBody];
+  const offM = 40;
+  if(!Number.isFinite(sp.x) || !Number.isFinite(sp.y) ||
+     sp.x < -offM || sp.x > vp.width + offM || sp.y < -offM || sp.y > vp.height + offM){
+    box.hidden = true;
+    return;
+  }
+
+  box.hidden = false;
+  nameEl.textContent = mobileSelectedBody;
+  const focused = isBodyFocused(mobileSelectedBody);
+  zoomBtn.textContent = focused ? 'ZOOM OUT' : 'ZOOM IN';
+  zoomBtn.setAttribute('aria-label', focused ? `Zoom out ${mobileSelectedBody}` : `Zoom in ${mobileSelectedBody}`);
+
+  const scrX = vpRect.left + sp.x;
+  const scrY = vpRect.top + sp.y;
+  const panelW = box.offsetWidth || 148;
+  const panelH = box.offsetHeight || 64;
+  const boxHalf = 22, gap = 8, pad = 10;
+  const minX = vpRect.left + pad;
+  const maxX = Math.max(minX, vpRect.right - panelW - pad);
+  const minY = vpRect.top + pad;
+  const maxY = Math.max(minY, vpRect.bottom - panelH - pad);
+  const clampX = x => Math.min(maxX, Math.max(minX, x));
+  const clampY = y => Math.min(maxY, Math.max(minY, y));
+
+  const blockers = [];
+  const mapBtn = document.getElementById('btn-map-view-mobile');
+  if(mapBtn && mapBtn.offsetWidth > 0) blockers.push(mapBtn.getBoundingClientRect());
+  const sbEl = document.getElementById('sidebar');
+  if(sbEl && sbEl.classList.contains('open')) blockers.push(sbEl.getBoundingClientRect());
+
+  const collides = (x, y) => blockers.some(r =>
+    r.width > 0 && r.height > 0 &&
+    x < r.right + 6 && x + panelW > r.left - 6 &&
+    y < r.bottom + 6 && y + panelH > r.top - 6
+  );
+  const validPos = (x, y, ignoreBlockers = false) =>
+    x >= minX && x <= maxX && y >= minY && y <= maxY && (ignoreBlockers || !collides(x, y));
+
+  const cands = [
+    { x: clampX(scrX - panelW / 2), y: scrY + boxHalf + gap },
+    { x: clampX(scrX - panelW / 2), y: scrY - boxHalf - gap - panelH },
+    { x: scrX + boxHalf + gap, y: clampY(scrY - panelH / 2) },
+    { x: scrX - boxHalf - gap - panelW, y: clampY(scrY - panelH / 2) }
+  ];
+  const chosen = cands.find(c => validPos(c.x, c.y, false)) ||
+                 cands.find(c => validPos(c.x, c.y, true)) ||
+                 { x: clampX(scrX - panelW / 2), y: clampY(scrY + boxHalf + gap) };
+
+  box.style.transform = `translate(${Math.round(chosen.x)}px, ${Math.round(chosen.y)}px)`;
+}
 
 // Bounded plain-object LRU cache helpers — keeps VRAM usage safe on integrated GPUs
 // while remaining compatible with tools.js / sidebar.js resetting caches to `{}`.
@@ -55,9 +1040,17 @@ function _disposeCanvasCache(cache){
 function clearViewportRenderCaches(){
   if(typeof drawViewport !== 'function') return;
   _disposeCanvasCache(drawViewport._atmoPolarCache);
+  _disposeCanvasCache(drawViewport._atmoTileCache);
   _disposeCanvasCache(drawViewport._cloudCache);
+  _disposeCanvasCache(drawViewport._cloudTileCache);
+  _disposeCanvasCache(drawViewport._planetTexCache);
   _disposeCanvasCache(drawViewport._waterCache);
   _disposeCanvasCache(drawViewport._fogCache);
+  if(drawViewport._fogReuseCanvas && typeof HTMLCanvasElement !== 'undefined' && drawViewport._fogReuseCanvas instanceof HTMLCanvasElement){
+    drawViewport._fogReuseCanvas.width = 0; drawViewport._fogReuseCanvas.height = 0;
+  }
+  drawViewport._fogReuseCanvas = null;
+  drawViewport._fogReuseRGB    = '';
   _disposeCanvasCache(drawViewport._tcDownCache);
   _disposeCanvasCache(drawViewport._surfCache);
   _disposeCanvasCache(drawViewport._fcTexCache);
@@ -70,11 +1063,16 @@ function clearViewportRenderCaches(){
     }
   }
   drawViewport._atmoPolarCache = {};
+  drawViewport._atmoTileCache  = {};
+  drawViewport._atmoStripCache = {};
   drawViewport._atmoSrcCache   = {};
   drawViewport._cloudCache     = {};
+  drawViewport._cloudTileCache = {};
   drawViewport._cloudSrcCache  = {};
+  drawViewport._planetTexCache = {};
   drawViewport._waterCache     = {};
   drawViewport._waterMaskPx    = {};
+  drawViewport._waterEdgeMaskPx = {};
   drawViewport._fogCache       = {};
   drawViewport._tcDownCache    = {};
   drawViewport._surfCache      = {};
@@ -82,11 +1080,11 @@ function clearViewportRenderCaches(){
   drawViewport._fcTexCache     = {};
   drawViewport._fcCompCache    = {};
   drawViewport._fcScratchPool  = [];
-  drawViewport._orbitRGBCache  = {};
-  drawViewport._glowRGBCache   = {};
   drawViewport._iconColCache   = {};
   drawViewport._atmoStopCache  = {};
   drawViewport._ringStopCache  = {};
+  drawViewport._ringSrcCache   = {};
+  drawViewport._lodPoTState    = {};
   if(typeof clearRockCache === 'function') clearRockCache();
 }
 
@@ -230,9 +1228,39 @@ function getAtmoDifficultyMult(bd){
 }
 
 function cycleDifficulty(){
+  if(typeof cancelCameraTransition === 'function') cancelCameraTransition();
+  const _oldDiffKey = viewDiffKey;
+  const _oldScale = getSMAScale();
   const order = ['normal','hard','realistic'];
   viewDifficulty = order[(order.indexOf(viewDifficulty) + 1) % order.length];
   viewDiffKey = viewDifficulty.charAt(0).toUpperCase() + viewDifficulty.slice(1); // 'Normal'|'Hard'|'Realistic'
+  // Scale camera position and zoom with difficulty (Normal=1, Hard=2, Realistic=20).
+  // Physical camera position (m) and view span (m) scale by _diffRatio while compensating
+  // for any simultaneous change in getSMAScale(), preventing camera jumps or sudden zoom shifts.
+  _cachedSMAScale = null;
+  const _newScale = getSMAScale();
+  const _diffScaleOld = _DEF_SMA_SCALE[_oldDiffKey] ?? 1;
+  const _diffScaleNew = _DEF_SMA_SCALE[viewDiffKey] ?? 1;
+  const _diffRatio = _diffScaleNew / _diffScaleOld;
+  const _smaScaleRatio = (_oldScale > 0 && _newScale > 0) ? (_newScale / _oldScale) : 1;
+  const _camScale = _smaScaleRatio * _diffRatio;
+  if(Number.isFinite(_camScale) && _camScale > 0){
+    vpOffX *= _camScale;
+    vpOffY *= _camScale;
+    vpZ = Math.max(0.0001, vpZ / _camScale);
+    const zb = document.getElementById('sb-zoom');
+    if(zb) zb.textContent = Math.round(vpZ * 100) + '%';
+    if(typeof _imgOverlays !== 'undefined'){
+      _imgOverlays.forEach(ov => {
+        if(!ov.lockToBody || ov.lockToBody === 'None'){
+          ov.worldX *= _camScale;
+          ov.worldY *= _camScale;
+        }
+        ov.worldW *= _camScale;
+        ov.worldH *= _camScale;
+      });
+    }
+  }
   const labels = {
     normal:     '<svg class="icon"><use href="#icon-scale"></use></svg> NORMAL',
     hard:       '<svg class="icon"><use href="#icon-swords"></use></svg> HARD',
@@ -243,6 +1271,7 @@ function cycleDifficulty(){
   // Invalidate all cached gradient stops — they depend on difficulty (atmo, ring fades)
   if(drawViewport._atmoStopCache) drawViewport._atmoStopCache = {};
   if(drawViewport._ringStopCache) drawViewport._ringStopCache = {};
+  if(drawViewport._ringSrcCache)  drawViewport._ringSrcCache  = {};
   // Refresh orbital period — effective SMA and parent GM both change with difficulty
   if(typeof updatePeriodFromSMA === 'function') updatePeriodFromSMA();
   // Refresh SOI display — depends on effectiveSMA and soiDifficultyScale
@@ -493,7 +1522,6 @@ const envFlags = {
   surface:       true,
   rocks:         true,
   edgeShading:   true,
-  physAtmo:      false,
   postProc:      true,
   accurateDepth: true,
   heightmaps:    true,
@@ -942,7 +1970,11 @@ window.hideCloudOverlayTool = function(){
 const _polarLUTs = {};
 function _getPolarLUT(SZ){
   let L = _polarLUTs[SZ];
-  if(L) return L;
+  if(L){
+    delete _polarLUTs[SZ];
+    _polarLUTs[SZ] = L;
+    return L;
+  }
   const rad = new Float32Array(SZ*SZ), uu = new Float32Array(SZ*SZ);
   const half = SZ/2, TAU = Math.PI*2;
   for(let py=0; py<SZ; py++){
@@ -954,7 +1986,15 @@ function _getPolarLUT(SZ){
       uu[i] = (1 - a) % 1;
     }
   }
-  return (_polarLUTs[SZ] = { rad, uu });
+  L = { rad, uu };
+  if(SZ <= 1024){
+    _polarLUTs[SZ] = L;
+    const keys = Object.keys(_polarLUTs);
+    while(keys.length > 8){
+      delete _polarLUTs[keys.shift()];
+    }
+  }
+  return L;
 }
 
 // Throttle drawViewport to one RAF per call — prevents stacking on rapid scroll/zoom
@@ -975,12 +2015,22 @@ function drawViewport(){
 // deep zoom can hit float32 precision limits in the canvas transform,
 // producing blocky terrain) — accepted for now, not fixed.
 
-// Safe mapColor (0-1 float -> 0-255 int) helper — handles empty {} or partial C# Color objects without NaN
-function _safeMapRGB(mc, dr, dg, db){
+// Safe mapColor (0-1 float -> 0-255 int, alpha 0-1) helpers — default missing mapColor or channels to 0
+function _safeMapRGB(mc, dr = 0, dg = 0, db = 0){
+  if(!mc || typeof mc !== 'object') return [dr, dg, db];
   return [
-    Number.isFinite(mc?.r) ? Math.max(0, Math.min(255, Math.round(mc.r * 255))) : dr,
-    Number.isFinite(mc?.g) ? Math.max(0, Math.min(255, Math.round(mc.g * 255))) : dg,
-    Number.isFinite(mc?.b) ? Math.max(0, Math.min(255, Math.round(mc.b * 255))) : db,
+    (mc.r != null && mc.r !== '') ? Math.max(0, Math.min(255, Math.round(_mapChanNum(mc.r) * 255))) : dr,
+    (mc.g != null && mc.g !== '') ? Math.max(0, Math.min(255, Math.round(_mapChanNum(mc.g) * 255))) : dg,
+    (mc.b != null && mc.b !== '') ? Math.max(0, Math.min(255, Math.round(_mapChanNum(mc.b) * 255))) : db,
+  ];
+}
+function _safeMapRGBA(mc){
+  if(!mc || typeof mc !== 'object') return [0, 0, 0, 0];
+  return [
+    Math.max(0, Math.min(255, Math.round(_mapChanNum(mc.r) * 255))),
+    Math.max(0, Math.min(255, Math.round(_mapChanNum(mc.g) * 255))),
+    Math.max(0, Math.min(255, Math.round(_mapChanNum(mc.b) * 255))),
+    Math.max(0, Math.min(1, _mapChanNum(mc.a))),
   ];
 }
 
@@ -1441,13 +2491,56 @@ function isDayNightCarrier(n){
 
 // Power-of-2 zoom-dependent texture sizing (128px, 256px, 512px, 1024px, etc.)
 // capped at native texture max dimension, preserving full culling.
-function _zoomPowerOf2Size(screenPx, nativeMax = 2048) {
-  const target = Math.max(64, Math.round(screenPx));
-  let sz = 128;
-  while (sz < target && sz < 2048 && sz < nativeMax) {
+// Computes target power-of-2 resolution (128, 256, 512, 1024, ...) matching how
+// many real pixels the body occupies on screen, never exceeding the texture's native size.
+function _zoomPowerOf2Size(screenPx, nativeMax = 2048, minSz = 128) {
+  const cap = (Number.isFinite(nativeMax) && nativeMax > 0) ? Math.floor(nativeMax) : 2048;
+  const floor = Math.min(minSz, cap);
+  const target = Math.max(floor, Math.round(screenPx));
+  let sz = floor;
+  while (sz < target && sz < cap) {
     sz *= 2;
   }
-  return Math.min(sz, nativeMax || 2048);
+  return Math.max(16, Math.min(sz, cap));
+}
+
+// Selects a power-of-2 LOD size with symmetric ±15% hysteresis and settle-gated
+// upgrades so continuous zoom gestures never stutter rebuilding CPU textures mid-motion.
+function _pickLodPoT(lodKey, screenPx, nativeMax, settled, minSz = 128, maxCap = nativeMax, hasCacheFn = null) {
+  const natCap = (Number.isFinite(nativeMax) && nativeMax > 0) ? nativeMax : 2048;
+  const userCap = (maxCap === Infinity) ? natCap : ((Number.isFinite(maxCap) && maxCap > 0) ? maxCap : natCap);
+  const cap = Math.max(16, Math.floor(Math.min(natCap, userCap)));
+  const target = _zoomPowerOf2Size(screenPx, cap, minSz);
+  if (!drawViewport._lodPoTState) drawViewport._lodPoTState = {};
+  const prev = drawViewport._lodPoTState[lodKey];
+  if (!prev || prev > cap) {
+    // First paint: during active zoom, cap cold CPU builds at 256 so first frame stays smooth
+    const initSz = (!settled && target > 256 && (!hasCacheFn || !hasCacheFn(target)))
+      ? Math.min(256, cap)
+      : target;
+    drawViewport._lodPoTState[lodKey] = initSz;
+    return initSz;
+  }
+  if (target > prev) {
+    // Require hysteresis margin AND settled camera (unless target is already cached for free)
+    const alreadyCached = !!(hasCacheFn && hasCacheFn(target));
+    if (screenPx > prev * 1.15 && (settled || alreadyCached)) {
+      drawViewport._lodPoTState[lodKey] = target;
+      return target;
+    }
+    return prev;
+  }
+  if (target < prev) {
+    // Step down once comfortably below the step-down boundary (15% deadband)
+    const alreadyCached = !!(hasCacheFn && hasCacheFn(target));
+    const downThresh = Math.max(prev * 0.5, target) * 0.85;
+    if (screenPx < downThresh && (settled || alreadyCached)) {
+      drawViewport._lodPoTState[lodKey] = target;
+      return target;
+    }
+    return prev;
+  }
+  return prev;
 }
 
 // Per-body effective detail fraction (0-1), combining three independent
@@ -1491,19 +2584,36 @@ const FAST_ICON_BODY_THRESHOLD = 200;
 // exists to render (terrain, atmosphere, clouds, rings, water, landmarks) and is
 // not a star/black hole/barycentre, so the only thing the full pipeline would
 // draw for it is the icon disc, selection rings and label.
-// A "VFX carrier": a near-zero-radius body at (or near) SMA 0 whose whole job is to paint a
-// CLOUDS texture band over its parent (e.g. a rotating gas-giant surface layer). Like the
-// front-cloud decorators it has no independent presence, so LOD/overlap culling must not apply.
+// A "VFX carrier": an auxiliary non-terrain shell/decorator (zero radius, invisible
+// mapColor, near-zero SMA, or zero-gravity non-atmospheric shell) whose sole purpose
+// is to paint clouds, a parallax gradient/glare, front-clouds, or rings over another
+// body. Real planets/moons/stars never qualify, so LOD/parent-overlap culling still
+// applies to them normally.
 function _isCloudVfxCarrier(b){
-  const av = b?.data?.ATMOSPHERE_VISUALS_DATA;
+  if(!b || b.isCenter) return false;
+  const d = b.data;
+  if(!d) return false;
+  const rawR = Number(d.BASE_DATA?.radius);
+  const isZeroR = !Number.isFinite(rawR) || rawR <= 0;
+  const hasTerrain = !!d.TERRAIN_DATA && !isZeroR;
+  if(hasTerrain) return false;
+  const mapA = _getBodyMapColorRGBA(b)[3];
+  const sma = Number(d.ORBIT_DATA?.semiMajorAxis);
+  const nearZeroSMA = !!d.ORBIT_DATA && Number.isFinite(sma) && sma <= 10;
+  const grav = Number(d.BASE_DATA?.gravity);
+  const noGravity = !Number.isFinite(grav) || grav <= 0.001;
+  const hasAtmoPhys = !!d.ATMOSPHERE_PHYSICS_DATA;
+  if(!(isZeroR || mapA <= 0 || nearZeroSMA || (!hasAtmoPhys && noGravity))) return false;
+  const av = d.ATMOSPHERE_VISUALS_DATA;
   const c = av?.CLOUDS;
   if(c && c.texture && c.texture !== 'None' && (c.alpha === undefined || c.alpha > 0.005)) return true;
-  // Gradient-only / parallax carrier: atmosphere GRADIENT texture painted by a body
-  // that has no ATMOSPHERE_PHYSICS_DATA & no TERRAIN_DATA, or radius <= 0.
   const g = av?.GRADIENT;
-  const rawR = Number(b?.data?.BASE_DATA?.radius);
-  return !!(g && g.texture && g.texture !== 'None' &&
-    ((!Number.isFinite(rawR) || rawR <= 0) || (!b.data.ATMOSPHERE_PHYSICS_DATA && !b.data.TERRAIN_DATA)));
+  if(g && g.texture && g.texture !== 'None') return true;
+  const fcd = d.FRONT_CLOUDS_DATA;
+  if(fcd && fcd.cloudsTexture && fcd.cloudsTexture !== 'None') return true;
+  const rd = d.RINGS_DATA;
+  if(rd && rd.ringsTexture && rd.ringsTexture !== 'None') return true;
+  return false;
 }
 
 function _isPlainIconBody(b){
@@ -1569,42 +2679,13 @@ function _lmNormAngleDegGlobal(a){ while(a>180) a-=360; while(a<=-180) a+=360; r
 
 window._hitTestLandmark = function(mx, my){
   let best = null;
-  let bestScore = Infinity;
+  let bestDist = 12;
   for(let i = _lmHitTargets.length - 1; i >= 0; i--){
     const t = _lmHitTargets[i];
     const dDot = Math.hypot(mx - t.lx, my - t.ly);
-    const inLabel = mx >= t.lx - t.labelHalfW && mx <= t.lx + t.labelHalfW &&
-                    my >= t.ly - 24 && my <= t.ly + 4;
-    if(dDot <= 13 || inLabel){
-      const score = dDot; // prioritize dot/label hits
-      if(score < bestScore){
-        bestScore = score;
-        best = { body: t.body, idx: t.idx };
-      }
-      continue;
-    }
-    if(Math.abs(t.angSpan) > 0.01){
-      const angRad = Math.atan2(-(my - t.spY), mx - t.spX);
-      const angDeg = angRad * 180 / Math.PI;
-      const dAng = Math.abs(_lmNormAngleDegGlobal(angDeg - t.midDeg));
-      if(dAng <= Math.abs(t.angSpan) * 0.5 + 0.5){
-        let surfR = t.physR_px;
-        if(t.terrRes && t.radius_m > 0){
-          const TWO_PI = Math.PI * 2;
-          const normAng = ((angRad % TWO_PI) + TWO_PI) % TWO_PI;
-          const idx = Math.round(normAng / TWO_PI * t.terrRes.N) % t.terrRes.N;
-          const h = t.terrRes.heights[idx] || 0;
-          surfR = t.physR_px * (1 + h / t.radius_m);
-        }
-        const distC = Math.hypot(mx - t.spX, my - t.spY);
-        if(distC >= surfR - 14 && distC <= surfR + 22){
-          const score = 1000 + dAng * 10 + Math.abs(distC - surfR);
-          if(score < bestScore){
-            bestScore = score;
-            best = { body: t.body, idx: t.idx };
-          }
-        }
-      }
+    if(dDot <= bestDist){
+      bestDist = dDot;
+      best = { body: t.body, idx: t.idx };
     }
   }
   return best;
@@ -1717,7 +2798,12 @@ function _drawViewportNow(){
       });
     }
   }
-  ctx2.clearRect(0, 0, vp.width, vp.height);
+  if(mapViewMode){
+    ctx2.fillStyle = '#000000';
+    ctx2.fillRect(0, 0, vp.width, vp.height);
+  } else {
+    ctx2.clearRect(0, 0, vp.width, vp.height);
+  }
 
   const names = Object.keys(bodies);
   if(names.length === 0) return;
@@ -1837,13 +2923,11 @@ function _drawViewportNow(){
     // silently deleting the whole effect (e.g. Earth's city lights, or a
     // close-orbit shadow disc) instead of just fading its OWN disc/label,
     // which is all the original fade was ever meant to do.
-    const fcd = b.data.FRONT_CLOUDS_DATA;
-    const _gradParallax = _accurateDepthMode &&
-      b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT &&
-      b.data.ATMOSPHERE_VISUALS_DATA.GRADIENT.texture &&
-      b.data.ATMOSPHERE_VISUALS_DATA.GRADIENT.texture !== 'None' &&
-      Math.abs(b.data.ATMOSPHERE_VISUALS_DATA.GRADIENT.positionZ || 0) > 1;
-    if((fcd && fcd.cloudsTexture && fcd.cloudsTexture !== 'None') || _isCloudVfxCarrier(b) || _gradParallax){
+    // True VFX decorator exemption: only auxiliary non-terrain shell/carrier
+    // bodies (day/night terminators, city lights, parallax glares, cloud shells)
+    // bypass the own-SMA fade. Real planets/moons that happen to carry clouds,
+    // front-clouds, gradients, or rings must still obey LOD & parent-overlap rules.
+    if(isDayNightCarrier(name) || _isCloudVfxCarrier(b)){
       bodyVisible[name] = true;
       bodyFadeVal[name] = 1;
       // Label fade stays as computed — we still don't want a label floating
@@ -1851,45 +2935,65 @@ function _drawViewportNow(){
     }
 
     // Selected body always fully shown
-    if(selectedBody === name){ bodyVisible[name]=true; bodyFadeVal[name]=1; labelFadeVal[name]=1; }
+    if(selectedBody === name || mobileSelectedBody === name){ bodyVisible[name]=true; bodyFadeVal[name]=1; labelFadeVal[name]=1; }
   });
 
   bodyVisibleMap = bodyVisible;
 
-  // ── STEP 2: draw orbit ellipses ──
+  // ── STEP 2: draw Map View SOI fade circles (behind orbits & bodies) + orbit ellipses ──
   const W = vp.width, H = vp.height;
   const diagPx = Math.hypot(W, H);
-  // Pre-parse body colours once (cached per body color string, not per frame)
-  if(!drawViewport._orbitRGBCache) drawViewport._orbitRGBCache = {};
-  const orbitRGB = {};
-  {
-    // Only create the temp canvas when there's a cache miss
-    let tmp = null, tc = null;
-    names.forEach(name => {
-      const colorStr = (bodies[name].color || '#aaaaaa,#555555').split(',')[0].trim();
-      if(!drawViewport._orbitRGBCache[colorStr]){
-        if(!tmp){ tmp = document.createElement('canvas'); tmp.width=1; tmp.height=1; tc = tmp.getContext('2d'); }
-        tc.clearRect(0,0,1,1); tc.fillStyle = colorStr; tc.fillRect(0,0,1,1);
-        const d = tc.getImageData(0,0,1,1).data;
-        drawViewport._orbitRGBCache[colorStr] = [d[0], d[1], d[2]];
+  const _soiLabelsMap = [];
+  if(mapViewMode && envFlags.soi){
+    const _soiSclMap = getSMAScale() * vpZ;
+    ctx2.save();
+    for(let _si = 0; _si < names.length; _si++){
+      const name = names[_si];
+      const b = bodies[name];
+      if(b.isCenter || !b.data.ORBIT_DATA) continue;
+      if(window._zoomTransitionFocus && name !== window._zoomTransitionFocus) continue;
+      const isSel = selectedBody === name || mobileSelectedBody === name;
+      if(!bodyVisible[name] && !isSel) continue;
+
+      const soiR_m = computeSOI_m(name);
+      if(!soiR_m || soiR_m <= 0) continue;
+
+      const wp = bodyWorldPos[name] || {x:0, y:0};
+      const sp = worldToScreen(wp.x, wp.y);
+      const soiR_px = soiR_m * _soiSclMap;
+      if(!Number.isFinite(soiR_px) || soiR_px <= 0 || !Number.isFinite(sp.x) || !Number.isFinite(sp.y)) continue;
+      if(sp.x + soiR_px < 0 || sp.x - soiR_px > W || sp.y + soiR_px < 0 || sp.y - soiR_px > H) continue;
+
+      const bodyF = bodyFadeVal[name] ?? 1;
+      const sizeFade = Math.max(0, Math.min(1, (soiR_px - 6) / 10));
+      let alpha = bodyF * sizeFade;
+      if(isSel) alpha = Math.max(alpha, 0.85);
+      if(alpha < 0.01) continue;
+
+      const edgeAlpha = alpha * (isSel ? 0.13 : 0.08);
+      _drawSoiCircleFade(ctx2, sp.x, sp.y, soiR_px, edgeAlpha, W, H, diagPx);
+
+      if((isSel || soiR_px > 40) && alpha > 0.2){
+        _soiLabelsMap.push({sp, soiR_px, soiR_m, isSelected: isSel, alpha});
       }
-      orbitRGB[name] = drawViewport._orbitRGBCache[colorStr];
+    }
+    ctx2.restore();
+  }
+  // Read body colours from BASE_DATA.mapColor so orbits match each body's color
+  const orbitRGB = {};
+  const orbitAlpha = {};
+  {
+    names.forEach(name => {
+      const [r, g, bl, a] = _getBodyMapColorRGBA(bodies[name]);
+      orbitRGB[name] = [r, g, bl];
+      orbitAlpha[name] = a;
     });
   }
 
-  // Additive compositing — overlapping orbits brighten naturally
+  // Direct body color compositing in both Normal View and Map View
   ctx2.save();
-  ctx2.globalCompositeOperation = 'lighter';
+  ctx2.globalCompositeOperation = 'source-over';
 
-  // Batch orbit lines that share the same stroke style (color + line width +
-  // quantized alpha) into one Path2D, stroked once per bucket instead of
-  // once per body. Canvas draw-call overhead (state changes + submission)
-  // dominates over raw path cost once there are many bodies — asteroid
-  // belts especially, where most bodies already share the exact same preset
-  // color, collapsing hundreds of stroke() calls into a handful of buckets.
-  // Alpha is quantized to steps of 1/48 (~0.021) — far finer than
-  // perceptible for a translucent orbit line — so bodies at slightly
-  // different fade levels still land in the same bucket.
   const _orbitBuckets = new Map(); // "cr,cg,cb|lineWidth|quantizedAlpha" -> {path, rgb, lineWidth, alpha}
 
   names.forEach(name => {
@@ -1898,7 +3002,7 @@ function _drawViewportNow(){
     if(!od || b.isCenter) return;
     if((od.direction ?? 1) === 0) return; // stationary — no orbit ellipse
     const fade = bodyFadeVal[name] ?? 1;
-    if(fade === 0 && selectedBody !== name) return;
+    if(fade === 0 && selectedBody !== name && mobileSelectedBody !== name) return;
 
     const smaPx = smaToPixels(effectiveSMA(od));
     const rxS = smaPx * vpZ;
@@ -1919,12 +3023,19 @@ function _drawViewportNow(){
     if(sc.x + rxS < -margin || sc.x - rxS > W + margin ||
        sc.y + ryS < -margin || sc.y - ryS > H + margin) return;
 
-    const isSelected = selectedBody === name;
+    const isSelected = selectedBody === name || mobileSelectedBody === name;
     const [cr,cg,cb] = orbitRGB[name];
-    const alpha = isSelected ? Math.min(1, 0.8 * fade) : Math.min(1, 0.22 * fade);
-    const lineWidth = isSelected ? 2 : 1;
+    const baseA = orbitAlpha[name] ?? 0;
+    const _insigMapMult = (mapViewMode && b.data?.BASE_DATA?.significant === false) ? 0.35 : 1;
+    const alpha = mapViewMode
+      ? Math.max(0, Math.min(1, baseA * fade * _insigMapMult))
+      : (isSelected ? Math.max(0, Math.min(1, baseA * 0.85 * fade)) : Math.max(0, Math.min(1, baseA * 0.42 * fade)));
+    if(alpha <= 0) return;
+    const lineWidth = isSelected ? (mapViewMode ? 1.5 : 2) : 1;
 
-    const qa = Math.round(alpha * 48) / 48;
+    const qa = mapViewMode
+      ? Math.max(1/255, Math.round(alpha * 255) / 255)
+      : Math.max(1/255, Math.round(alpha * 48) / 48);
     const key = cr+','+cg+','+cb+'|'+lineWidth+'|'+qa;
     let bucket = _orbitBuckets.get(key);
     if(!bucket){
@@ -1965,11 +3076,10 @@ function _drawViewportNow(){
         i === 0 ? path.moveTo(sx, sy) : path.lineTo(sx, sy);
       }
     } else {
-      // Small enough — native ellipse() is fast and smooth. Its own rotation
-      // parameter replaces the old per-body translate+rotate+ellipse(0,0,...),
-      // since a shared batched path can't carry a per-body context transform —
-      // each body's ellipse must already be positioned/rotated in absolute
-      // coordinates when added to the path.
+      // Small enough — native ellipse() is fast and smooth. Start a fresh subpath
+      // at the ellipse's start point (angle 0) so Canvas 2D doesn't connect
+      // consecutive orbits in the same Path2D bucket with straight lines.
+      path.moveTo(sc.x + rxS * Math.cos(g.angle), sc.y + rxS * Math.sin(g.angle));
       path.ellipse(sc.x, sc.y, rxS, ryS, g.angle, 0, Math.PI * 2);
     }
   });
@@ -1980,7 +3090,7 @@ function _drawViewportNow(){
     ctx2.stroke(path);
   }
 
-  ctx2.restore(); // end lighter composite
+  ctx2.restore(); // end orbit composite
 
   // ── Distance rings ────────────────────────────────────────────────────────
   // Concentric circles around the SELECTED body (or centre if nothing selected).
@@ -2183,6 +3293,11 @@ function _drawViewportNow(){
   // implicit zero at the body's own root. Both maps are memoized fresh each
   // frame since bodies/orbits can be edited live; Array.sort is stable, so
   // any remaining ties keep their original relative order.
+  // ── Draw order: deepest descendants first, ancestors/stars last ──
+  // Hierarchy order (Moon -> Planet -> Star) guarantees parent markers and discs
+  // always render above their descendants. Normal View VFX decorators keep their
+  // special ordering: day/night icon carriers draw furthest back (-1) and
+  // cloud/parallax VFX shells draw after solid bodies (+1) when !_accurateDepthMode.
   const _bodyDepth = {};
   function _depthOf(n, guard){
     if(_bodyDepth[n] !== undefined) return _bodyDepth[n];
@@ -2198,19 +3313,94 @@ function _drawViewportNow(){
     const fcd = bodies[n]?.data?.FRONT_CLOUDS_DATA;
     _bodyFcZ[n] = (fcd && typeof fcd.positionZ === 'number') ? fcd.positionZ : 0;
   });
-  // This ONLY reorders which body's ICON draws first in this same pass — it
-  // does not touch _bodyFcZ or the separate _fcDeferred front-cloud disc pass
-  // below, which is what actually renders the day/night terminator effect and
-  // must keep sorting purely by positionZ regardless of hierarchy depth.
-  // Forcing these bodies to draw_order-first means every other body (their
-  // parent/grandparent included) naturally paints over their icon afterward,
-  // via ordinary painter's-algorithm — no cull, no special-case skip, just
-  // correct back-to-front order for the icon specifically. (isDayNightCarrier
-  // is defined at module scope above, shared with tools.js hit-testing.)
+
+  const _isNormalVfxDecorator = (n) => {
+    if(mapViewMode) return false;
+    const b = bodies[n];
+    if(!b) return false;
+    return isDayNightCarrier(n) || _isCloudVfxCarrier(b);
+  };
+
+  // Precompute screen positions/radii for ancestor-overlap culling (after orbits, before body draw)
+  const _frameSMAScalePre = getSMAScale();
+  const _cullSp = {};
+  const _cullRMap = {};
+  const _cullIconRMap = {};
+  const _cullPhysRMap = {};
+  names.forEach(n => {
+    const b = bodies[n];
+    const wp = bodyWorldPos[n] || {x:0, y:0};
+    const sp = worldToScreen(wp.x, wp.y);
+    bodyScreenPos[n] = sp;
+    _cullSp[n] = sp;
+    const rawR = Number((b.data.BASE_DATA||{}).radius);
+    const isVfxZ = !Number.isFinite(rawR) || rawR <= 0;
+    const radM = (!isVfxZ && rawR < 1e30) ? rawR : 1;
+    const iR = getBodyIconRadius(b);
+    const rMult = getRadiusDifficultyMult(b.data.BASE_DATA);
+    const pR = radM * rMult * _frameSMAScalePre * vpZ;
+    _cullIconRMap[n] = iR;
+    _cullPhysRMap[n] = pR;
+    _cullRMap[n] = Math.max(iR, pR);
+  });
+
+  // Hide any descendant whose marker overlaps any visible ancestor (Star > Planet > Moon).
+  // Processed top-down (shallowest parents first) so parent markers always have priority
+  // and descendants of an already-hidden parent are hidden as well.
+  // Runs after orbit ellipses so orbit paths stay visible even when a child marker tucks behind its parent.
+  const _culledByAncestor = new Set();
+  if(!window._zoomTransitionFocus){
+    const _cullOrder = names.slice().sort((a, b) => (_bodyDepth[a] ?? 0) - (_bodyDepth[b] ?? 0));
+    _cullOrder.forEach(n => {
+      if(!bodyVisible[n] || _isNormalVfxDecorator(n)) return;
+      const spChild = _cullSp[n];
+      const rChild = _cullRMap[n];
+      if(!spChild || !Number.isFinite(spChild.x) || !Number.isFinite(spChild.y) || !Number.isFinite(rChild)) return;
+      const childInMarkerMode = _cullPhysRMap[n] <= _cullIconRMap[n];
+      let cur = n, guard = 0;
+      while(guard < 24){
+        const par = bodies[cur]?.data?.ORBIT_DATA?.parent;
+        if(!par || !bodies[par]) break;
+        if(_culledByAncestor.has(par)){
+          _culledByAncestor.add(n);
+          break;
+        }
+        const ancB = bodies[par];
+        const ancAlphaOk = ancB.preset === 'barycentre' || !mapViewMode || _getBodyMapColorRGBA(ancB)[3] > 0;
+        const ancEligible = bodyVisible[par] &&
+          !isDayNightCarrier(par) && !_isCloudVfxCarrier(ancB) && ancAlphaOk;
+        if(ancEligible){
+          const ancInMarkerMode = _cullPhysRMap[par] <= _cullIconRMap[par];
+          if(childInMarkerMode || ancInMarkerMode){
+            const spAnc = _cullSp[par];
+            const rAnc = _cullRMap[par];
+            if(spAnc && Number.isFinite(spAnc.x) && Number.isFinite(spAnc.y) && Number.isFinite(rAnc)){
+              if(Math.hypot(spChild.x - spAnc.x, spChild.y - spAnc.y) <= rChild + rAnc){
+                _culledByAncestor.add(n);
+                break;
+              }
+            }
+          }
+        }
+        cur = par;
+        guard++;
+      }
+    });
+    _culledByAncestor.forEach(n => { bodyVisible[n] = false; });
+  }
+
+  const _drawRank = (n) => {
+    if(mapViewMode) return 0;
+    if(isDayNightCarrier(n)) return -1;
+    const b = bodies[n];
+    if(!b) return 0;
+    if(_isCloudVfxCarrier(b)) return 1;
+    return 0;
+  };
   const drawOrder = names.slice().sort((a, b) => {
-    const dnA = isDayNightCarrier(a), dnB = isDayNightCarrier(b);
-    if(dnA !== dnB) return dnA ? -1 : 1; // DN carriers always draw first (furthest back)
-    return (_bodyDepth[a] - _bodyDepth[b]) || (_bodyFcZ[b] - _bodyFcZ[a]);
+    const ra = _drawRank(a), rb = _drawRank(b);
+    if(ra !== rb) return ra - rb;
+    return (_bodyDepth[b] - _bodyDepth[a]) || (_bodyFcZ[b] - _bodyFcZ[a]);
   });
 
   bodyScreenPos = {};
@@ -2236,10 +3426,11 @@ function _drawViewportNow(){
   // FrontClouds.cs gives every layer the same sortingOrder and only
   // positionZ (a flat, global Z) ever decides relative order.
   const _fcDeferred = [];
+  const _ringDeferred = [];
   const _fcDebugItems = [];
-  const _depthQueue = _accurateDepthMode ? [] : null;
+  const _depthQueue = (!mapViewMode && _accurateDepthMode) ? [] : null;
   let _depthSeq = 0;
-  const _overlayQueue = _accurateDepthMode ? [] : null;
+  const _overlayQueue = (!mapViewMode && _accurateDepthMode) ? [] : null;
   // SFS perspective camera projection (World_PC.unity: fieldOfView = 38°, CameraManager.cs: z = -camDist).
   // Moving the camera (vpOffX/vpOffY) or zooming (vpZ) shifts & scales Z-offset layers relative to z=0.
   const _SFS_TAN_HALF_FOV = Math.tan(19 * Math.PI / 180); // tan(38° / 2) ≈ 0.3443276
@@ -2247,8 +3438,12 @@ function _drawViewportNow(){
   const _framePxPerM = _frameSMAScale * vpZ;
   const _camDist_m = _framePxPerM > 0 ? (H * 0.5) / (_framePxPerM * _SFS_TAN_HALF_FOV) : 1e12;
   const _halfW = W * 0.5, _halfH = H * 0.5;
+  // SFS WorldView viewDistance (halfViewH / tan(30°)) & world-space camera center,
+  // used by per-body zoom-adaptive FOG and positionZ cloud fade-out.
+  const _camWorldCenter = screenToWorld(_halfW, _halfH);
+  const _viewDist_m = _framePxPerM > 0 ? (_halfH / _framePxPerM) / 0.57735027 : 1e12;
   function _projectZ(sp2, z_m, isAtmoGradient){
-    if(!_accurateDepthMode || !Number.isFinite(z_m) || Math.abs(z_m) < 1e-6){
+    if(mapViewMode || !_accurateDepthMode || !Number.isFinite(z_m) || Math.abs(z_m) < 1e-6){
       return { x: sp2.x, y: sp2.y, persp: 1, visible: true, zEff: 0 };
     }
     // WorldEnvironment.cs UpdateAtmospherePosition: positive GRADIENT positionZ shifts by -0.25 * viewDistance
@@ -2274,6 +3469,68 @@ function _drawViewportNow(){
   let _visCount = 0;
   for(let _vi = 0; _vi < names.length; _vi++) if(bodyVisible[names[_vi]]) _visCount++;
   const _fastMode = _visCount > FAST_ICON_BODY_THRESHOLD;
+
+  // Map View global passes before bodies (mirrors System Editor HTML):
+  //   1) All visible rings (never culled by BODY_FADE_MIN or ancestor overlap)
+  //   2) All visible physical atmospheres (solid translucent white halos)
+  if(mapViewMode){
+    const _mvScl = _frameSMAScalePre * vpZ;
+    for(let _ri = 0; _ri < names.length; _ri++){
+      const rName = names[_ri];
+      if(window._zoomTransitionFocus && rName !== window._zoomTransitionFocus) continue;
+      const rb = bodies[rName];
+      const RD = rb?.data?.RINGS_DATA;
+      if(!RD) continue;
+      const startR_m = Number(RD.startRadius ?? 0);
+      const endR_m   = Number(RD.endRadius   ?? 0);
+      if(!Number.isFinite(startR_m) || !Number.isFinite(endR_m) || startR_m < 0 || endR_m <= startR_m) continue;
+      const ringMult = getRadiusDifficultyMult(rb.data.BASE_DATA);
+      const inner_px = startR_m * ringMult * _mvScl;
+      const outer_px = endR_m   * ringMult * _mvScl;
+      if(!Number.isFinite(outer_px) || outer_px <= 0.25 || outer_px <= inner_px) continue;
+      const spR = _cullSp[rName];
+      if(!spR || !Number.isFinite(spR.x) || !Number.isFinite(spR.y)) continue;
+      const [rr, rg, rbCol, ra] = _getRingMapColorRGBA(RD);
+      if(ra <= 0) continue;
+      _drawMapViewAnnulus(
+        ctx2, spR.x, spR.y, inner_px, outer_px,
+        `rgba(${rr},${rg},${rbCol},${ra})`, W, H, diagPx
+      );
+    }
+
+    ctx2.save();
+    ctx2.fillStyle = 'rgba(255, 255, 255, 0.1)';
+    for(let _ai = 0; _ai < names.length; _ai++){
+      const aName = names[_ai];
+      if(window._zoomTransitionFocus && aName !== window._zoomTransitionFocus) continue;
+      const ab = bodies[aName];
+      if(!ab?.data?.ATMOSPHERE_PHYSICS_DATA) continue;
+      const _aphys_H = (ab.data.ATMOSPHERE_PHYSICS_DATA.height || 0) * getAtmoDifficultyMult(ab.data);
+      if(!Number.isFinite(_aphys_H) || _aphys_H <= 0) continue;
+      const spA = _cullSp[aName];
+      if(!spA || !Number.isFinite(spA.x) || !Number.isFinite(spA.y)) continue;
+      const _aRawR = Number((ab.data.BASE_DATA||{}).radius);
+      const _aIsZero = !Number.isFinite(_aRawR) || _aRawR <= 0;
+      const _aBaseM = (!_aIsZero && _aRawR < 1e30) ? (_aRawR * getRadiusDifficultyMult(ab.data.BASE_DATA)) : 0;
+      const _aphys_outerPx = (_aBaseM + _aphys_H) * _mvScl;
+      if(!Number.isFinite(_aphys_outerPx) || _aphys_outerPx <= 0.5) continue;
+      if(spA.x + _aphys_outerPx < 0 || spA.x - _aphys_outerPx > W || spA.y + _aphys_outerPx < 0 || spA.y - _aphys_outerPx > H) continue;
+      if(_circleCoversVP(spA, _aphys_outerPx, W, H, diagPx)){
+        ctx2.fillRect(0, 0, W, H);
+      } else if(_aphys_outerPx > diagPx * 4){
+        ctx2.save();
+        _clipCircleFast(ctx2, spA, _aphys_outerPx, W, H, diagPx);
+        ctx2.fillRect(0, 0, W, H);
+        ctx2.restore();
+      } else {
+        ctx2.beginPath();
+        ctx2.arc(spA.x, spA.y, _aphys_outerPx, 0, Math.PI * 2);
+        ctx2.fill();
+      }
+    }
+    ctx2.restore();
+  }
+
   // Coarse spatial hash of label anchor points already placed this frame.
   const _labelGrid = new Set();
   const _LABEL_CELL_W = 64, _LABEL_CELL_H = 14;
@@ -2294,17 +3551,9 @@ function _drawViewportNow(){
     const bodyRadius_m = (!_isVfxZero && _rawRadius < 1e30) ? _rawRadius : 1;
     const _effectiveHasTerrain = !!b.data.TERRAIN_DATA && !_isVfxZero;
 
-    // Fixed icon sizes — always the same pixel size regardless of zoom.
-    // physR_px grows as you zoom in; once it exceeds the icon, the icon takes over.
-    // This way bodies are always visible at any zoom level.
-    const iconR = (b.isCenter ? 18
-                : b.preset === 'star'         ? 14
-                : b.preset === 'blackhole'    ? 12
-                : (b.preset === 'gasgiant' || b.preset === 'ringedgiant') ? 10
-                : (b.preset === 'planet' || b.preset === 'marslike' || b.preset === 'mercurylike') ? 7
-                : b.preset === 'moon'         ? 5
-                : b.preset === 'barycentre'   ? 4
-                : 4) * iconScale; // asteroid
+    // Fixed icon sizes — unified between Render View and Map View, scaled by iconScale.
+    // physR_px grows as you zoom in; once it exceeds the icon, the physical disc takes over.
+    const iconR = getBodyIconRadius(b);
 
     // Physical radius in screen pixels at current zoom.
     // Apply radiusDifficultyScale so the body disc scales correctly relative to
@@ -2359,12 +3608,16 @@ function _drawViewportNow(){
       }
     }
     if(b.data.RINGS_DATA && b.data.RINGS_DATA.endRadius){
-      const _ringRatio = b.data.RINGS_DATA.endRadius / bodyRadius_m;
-      if(Number.isFinite(_ringRatio) && _ringRatio > 0){
-        const _rawRingR = r * _ringRatio;
+      const _ringEndPx = (Number(b.data.RINGS_DATA.endRadius) || 0) * radiusMult * scale * vpZ;
+      const _ringRatio = (Number(b.data.RINGS_DATA.endRadius) || 0) / bodyRadius_m;
+      const _rawRingR = Math.max(
+        Number.isFinite(_ringEndPx) ? _ringEndPx : 0,
+        (Number.isFinite(_ringRatio) && _ringRatio > 0) ? (r * _ringRatio) : 0
+      );
+      if(_rawRingR > 0){
         _cullR = Math.max(_cullR, _rawRingR);
         if(_accurateDepthMode){
-          const _rZ = ((typeof b.data.RINGS_DATA.positionZ === 'number') ? b.data.RINGS_DATA.positionZ : 0) * radiusMult;
+          const _rZ = (Number(b.data.RINGS_DATA.positionZ) || 0) * radiusMult;
           const _rP = _projectZ(sp, _rZ, false);
           if(_rP.visible){
             const _prR = _rawRingR * _rP.persp;
@@ -2394,9 +3647,14 @@ function _drawViewportNow(){
 
     const _isParallaxGrad = _accurateDepthMode && _atmoGradZ > 1 &&
       !!(b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT?.texture && b.data.ATMOSPHERE_VISUALS_DATA.GRADIENT.texture !== 'None');
-    if(iconR >= physR_px && !_isCloudVfxCarrier(b) && !_isParallaxGrad){
+    const _isParallaxRing = _accurateDepthMode &&
+      !!(b.data.RINGS_DATA && b.data.RINGS_DATA.ringsTexture && b.data.RINGS_DATA.ringsTexture !== 'None') &&
+      Math.abs((Number(b.data.RINGS_DATA.positionZ) || 0) * radiusMult) > 1;
+    const _myDepth = _bodyDepth[name] ?? 0;
+    if(!b.isCenter && iconR >= physR_px && !_isCloudVfxCarrier(b) && !_isParallaxGrad && !_isParallaxRing){
       for(let _oi = 0; _oi < _drawnDiscs.length; _oi++){
         const _d = _drawnDiscs[_oi];
+        if(_d.depth > _myDepth) continue; // deeper child must never cull shallower parent
         if(_d.r <= r * 1.05) continue; // not meaningfully bigger — no cull
         const _dx = sp.x - _d.x, _dy = sp.y - _d.y;
         if(Math.sqrt(_dx*_dx + _dy*_dy) < _d.r * 0.85){
@@ -2405,7 +3663,10 @@ function _drawViewportNow(){
         }
       }
     }
-    if(!_isParallaxGrad) _drawnDiscs.push({x: sp.x, y: sp.y, r, name});
+    if(!_isParallaxGrad && b.preset !== 'barycentre' && !isDayNightCarrier(name) && !_isCloudVfxCarrier(b) &&
+       (!mapViewMode || _getBodyMapColorRGBA(b)[3] > 0)){
+      _drawnDiscs.push({x: sp.x, y: sp.y, r, name, depth: _myDepth});
+    }
 
     const bodyFadeA  = bodyFadeVal[name]  ?? 1;
     const labelFadeA = labelFadeVal[name] ?? 1;
@@ -2430,18 +3691,24 @@ function _drawViewportNow(){
       (!b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT?.texture || b.data.ATMOSPHERE_VISUALS_DATA.GRADIENT.texture === 'None') &&
       !!(b.data.FRONT_CLOUDS_DATA || (b.data.ATMOSPHERE_VISUALS_DATA?.CLOUDS?.texture && b.data.ATMOSPHERE_VISUALS_DATA.CLOUDS.texture !== 'None'));
 
+    const _isInsignificantBody = b.data?.BASE_DATA?.significant === false;
+    // In Map View, bodies with significant = false render with reduced marker opacity
+    // while in marker mode (smoothly recovering to full opacity once zoomed into physical size).
+    const _sigMarkerAlpha = (mapViewMode && _isInsignificantBody)
+      ? (0.35 + 0.65 * Math.max(0, Math.min(1, (physR_px - iconR) / Math.max(1, iconR))))
+      : 1;
+
     // -- Fast path for plain icon bodies in large scenes --------------------------
-    if(_fastMode && r <= iconR && physR_px <= iconR && selectedBody !== name &&
+    if(_fastMode && r <= iconR && physR_px <= iconR && selectedBody !== name && mobileSelectedBody !== name &&
        !(typeof groupSelectMode !== 'undefined' && groupSelectMode &&
          typeof groupSelected !== 'undefined' && groupSelected.has(name)) &&
        _isPlainIconBody(b)){
       const _fA = bodyFadeA;
-      const _mc = b.data.BASE_DATA?.mapColor;
-      const [_mcr, _mcg, _mcb] = _safeMapRGB(_mc, 170, 170, 204);
-      const _fr = Math.max(0, _mcr - 20);
-      const _fg = Math.max(0, _mcg - 20);
-      const _fb = Math.max(0, _mcb - 20);
-      const _iconFade = Math.max(0, Math.min(1, 1 - (physR_px - 8) / 22));
+      const [_mcr, _mcg, _mcb, _mca] = _getBodyMapColorRGBA(b);
+      const _fr = mapViewMode ? _mcr : Math.max(0, _mcr - 20);
+      const _fg = mapViewMode ? _mcg : Math.max(0, _mcg - 20);
+      const _fb = mapViewMode ? _mcb : Math.max(0, _mcb - 20);
+      const _iconFade = mapViewMode ? (_mca * _sigMarkerAlpha) : Math.max(0, Math.min(1, 1 - (physR_px - 8) / 22)) * _mca;
       if(_iconFade > 0){
         _runDepth(1, 10, 0, 0, () => {
           ctx2.globalAlpha = _fA * _iconFade;
@@ -2499,6 +3766,7 @@ function _drawViewportNow(){
     let _surfaceRpx = () => r;
     let _terrRadius_m = bodyRadius_m * radiusMult;
     let _terrProfData = null;
+    let _terrArcData = null;
 
     ctx2.save();
     try {
@@ -2516,20 +3784,26 @@ function _drawViewportNow(){
       _emitOverlay(() => {
         ctx2.save();
         ctx2.globalAlpha = bodyFadeA;
+        const _bCross = 6 * iconScale;
+        const _bCirc  = 4 * iconScale;
         if(!_hideBaryMarker){
+          ctx2.save();
+          ctx2.globalAlpha = bodyFadeA * _sigMarkerAlpha;
           ctx2.strokeStyle = 'rgba(180,180,255,0.5)';
           ctx2.lineWidth = 1;
-          ctx2.beginPath(); ctx2.moveTo(sp.x-6,sp.y); ctx2.lineTo(sp.x+6,sp.y); ctx2.stroke();
-          ctx2.beginPath(); ctx2.moveTo(sp.x,sp.y-6); ctx2.lineTo(sp.x,sp.y+6); ctx2.stroke();
-          ctx2.beginPath(); ctx2.arc(sp.x,sp.y,4,0,Math.PI*2);
+          ctx2.beginPath(); ctx2.moveTo(sp.x - _bCross, sp.y); ctx2.lineTo(sp.x + _bCross, sp.y); ctx2.stroke();
+          ctx2.beginPath(); ctx2.moveTo(sp.x, sp.y - _bCross); ctx2.lineTo(sp.x, sp.y + _bCross); ctx2.stroke();
+          ctx2.beginPath(); ctx2.arc(sp.x, sp.y, _bCirc, 0, Math.PI*2);
           ctx2.strokeStyle='rgba(180,180,255,0.35)'; ctx2.stroke();
+          ctx2.restore();
         }
-        const _bSelR = _hideBaryMarker ? Math.max(10, Math.min(_projAtmoOuterPx || _atmoOuterPx, diagPx * 0.45)) : 10;
+        const _bSelR = _hideBaryMarker ? Math.max(10, Math.min(_projAtmoOuterPx || _atmoOuterPx, diagPx * 0.45)) : Math.max(8, 10 * iconScale);
         if(selectedBody===name){ ctx2.beginPath(); polygonCircle(ctx2,_bDrawSp.x,_bDrawSp.y,_bSelR,64); ctx2.closePath(); ctx2.strokeStyle='rgba(80,180,255,0.75)'; ctx2.lineWidth=1.5; ctx2.setLineDash([3,3]); ctx2.stroke(); ctx2.setLineDash([]); }
         if(typeof groupSelectMode !== 'undefined' && groupSelectMode && typeof groupSelected !== 'undefined' && groupSelected.has(name)){ ctx2.beginPath(); polygonCircle(ctx2,_bDrawSp.x,_bDrawSp.y,_bSelR+1,64); ctx2.closePath(); ctx2.strokeStyle='rgba(255,155,40,0.9)'; ctx2.lineWidth=2; ctx2.setLineDash([3,3]); ctx2.stroke(); ctx2.setLineDash([]); }
         if(!_hideBaryMarker || labelFadeA > 0.01){
-          ctx2.fillStyle='rgba(150,200,240,0.7)'; ctx2.font='9px "JetBrains Mono",monospace'; ctx2.textAlign='center';
-          ctx2.fillText(name, _bDrawSp.x, _bDrawSp.y + (_hideBaryMarker ? Math.min(_bSelR, 28) : 18));
+          const _bFontSz = Math.round(9 * iconScale);
+          ctx2.fillStyle='rgba(150,200,240,0.7)'; ctx2.font=`${_bFontSz}px "JetBrains Mono",monospace`; ctx2.textAlign='center';
+          ctx2.fillText(name, _bDrawSp.x, _bDrawSp.y + (_hideBaryMarker ? Math.min(_bSelR, 28) : (_bCross + _bFontSz + 3)));
         }
         ctx2.restore();
       });
@@ -2538,120 +3812,93 @@ function _drawViewportNow(){
       }
     }
 
-    // ── Star / black hole glow ──
-    const hasCloudDisc = !!(
-      (b.data.ATMOSPHERE_VISUALS_DATA?.CLOUDS?.texture &&
-       b.data.ATMOSPHERE_VISUALS_DATA.CLOUDS.texture !== 'None') ||
-      (b.data.FRONT_CLOUDS_DATA?.cloudsTexture &&
-       b.data.FRONT_CLOUDS_DATA.cloudsTexture !== 'None')
-    );
-    const _glowGradTex = b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT?.texture;
-    const hasAtmoGrad = !!(
-      envFlags.atmo &&
-      _glowGradTex && _glowGradTex !== 'None' &&
-      _gradH_m > 0 &&
-      textureCache[_glowGradTex]?.complete &&
-      textureCache[_glowGradTex].naturalWidth > 0
-    );
-    const glowSuppressFade = (hasCloudDisc || hasAtmoGrad) ? Math.max(0, 1 - (physR_px - 10) / 20) : 1;
-    if((b.preset==='star' || b.preset==='blackhole') && glowSuppressFade > 0 && _atmoProj.visible){
-      const isBH = b.preset === 'blackhole';
-
-      let sr = 255, sg = 255, sb = 255;
-      const atmoTex2 = b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT?.texture;
-      const apx = atmoTex2 && atmoTex2 !== 'None' && texPixelCache[atmoTex2 + '_atmos'];
-      if(apx){
-        sr = apx[63*4]; sg = apx[63*4+1]; sb = apx[63*4+2];
-        const bri = Math.max(sr, sg, sb);
-        if(bri < 20){ sr = 255; sg = 255; sb = 255; }
-        else if(bri < 180){ const f = 255/bri; sr=Math.min(255,sr*f|0); sg=Math.min(255,sg*f|0); sb=Math.min(255,sb*f|0); }
-      } else {
-        if(!drawViewport._glowRGBCache) drawViewport._glowRGBCache = {};
-        if(!drawViewport._glowRGBCache[b.glow]){
-          const tmp = document.createElement('canvas'); tmp.width=1; tmp.height=1;
-          const tc = tmp.getContext('2d'); tc.fillStyle = b.glow; tc.fillRect(0,0,1,1);
-          const pd = tc.getImageData(0,0,1,1).data;
-          drawViewport._glowRGBCache[b.glow] = [pd[0], pd[1], pd[2]];
-        }
-        [sr, sg, sb] = drawViewport._glowRGBCache[b.glow];
-      }
-      const glowR = Math.min(r * (isBH ? 5 : 4) * _atmoProj.persp, diagPx * 1.5);
-      if(Number.isFinite(glowR) && glowR > 0){
-        _runDepth(0, 0, _atmoGradZ + 0.01, 0, () => {
-          const grd = ctx2.createRadialGradient(_atmoSp.x, _atmoSp.y, 0, _atmoSp.x, _atmoSp.y, glowR);
-          if(isBH){
-            grd.addColorStop(0,    `rgba(0,0,0,1)`);
-            grd.addColorStop(0.08, `rgba(${sr},${sg},${sb},0.9)`);
-            grd.addColorStop(0.18, `rgba(${sr},${sg},${sb},0.4)`);
-            grd.addColorStop(0.35, `rgba(${sr},${sg},${sb},0.12)`);
-            grd.addColorStop(1,    `rgba(${sr},${sg},${sb},0)`);
-          } else {
-            grd.addColorStop(0,    `rgba(255,255,255,0.95)`);
-            grd.addColorStop(0.04, `rgba(255,255,255,0.9)`);
-            grd.addColorStop(0.12, `rgba(${sr},${sg},${sb},0.85)`);
-            grd.addColorStop(0.25, `rgba(${sr},${sg},${sb},0.45)`);
-            grd.addColorStop(0.45, `rgba(${sr},${sg},${sb},0.15)`);
-            grd.addColorStop(0.7,  `rgba(${sr},${sg},${sb},0.04)`);
-            grd.addColorStop(1,    `rgba(${sr},${sg},${sb},0)`);
-          }
-          ctx2.save();
-          ctx2.globalAlpha *= glowSuppressFade;
-          ctx2.globalCompositeOperation = 'lighter';
-          ctx2.beginPath(); ctx2.arc(_atmoSp.x, _atmoSp.y, glowR, 0, Math.PI*2);
-          ctx2.fillStyle = grd; ctx2.fill();
-          ctx2.restore();
-        });
-      }
-    }
-
-    // ── Rings (RINGS_DATA) — drawn behind planet disc ──
-    if(b.data.RINGS_DATA){
+    // ── Rings (RINGS_DATA) — Normal View radial texture (Map View draws in global pre-pass) ──
+    // Applies full positionZ (3D perspective + front/back depth sorting), power-of-2
+    // distance-adaptive texture resolution capped at native width, strict visible-only
+    // screen culling/arc drawing, and NO zoom-in fade-out.
+    if(!mapViewMode && b.data.RINGS_DATA){
       const RD = b.data.RINGS_DATA;
-      const ringTex = RD.ringsTexture;
-      const pxCache = ringTex && texPixelCache[ringTex + '_ring'];
-      if(pxCache){
-        const startR_m = RD.startRadius || 0;
-        const endR_m   = RD.endRadius   || 0;
-        if(endR_m > startR_m && startR_m > 0){
-          const _ringZ     = ((typeof RD.positionZ === 'number') ? RD.positionZ : 0) * radiusMult;
-          const _ringProj  = _projectZ(sp, _ringZ, false);
+      const startR_m = Number(RD.startRadius ?? 0);
+      const endR_m   = Number(RD.endRadius   ?? 0);
+      const ringTex  = RD.ringsTexture;
+      if(ringTex && ringTex !== 'None' && Number.isFinite(startR_m) && Number.isFinite(endR_m) && startR_m >= 0 && endR_m > startR_m){
+        const ringImg = textureCache[ringTex];
+        const hasNativeImg = !!(ringImg && ringImg.complete && ringImg.naturalWidth > 0);
+        const fallbackStrip = texPixelCache[ringTex + '_ring'];
+        if(hasNativeImg || fallbackStrip){
+          const _ringZ    = (Number(RD.positionZ) || 0) * radiusMult;
+          const _ringProj = _projectZ(sp, _ringZ, false);
           if(_ringProj.visible){
-            const ringScale  = (physR_px / bodyRadius_m) * _ringProj.persp;
-            const inner_px   = Math.max(ringScale * startR_m, physR_px * _ringProj.persp);
-            const outer_px   = ringScale * endR_m;
-            const ringFade   = Math.max(0, Math.min(1, 1 - (inner_px - diagPx) / (2 * diagPx)));
-            if(ringFade > 0.01){
-              const safeOuter  = Math.min(outer_px, diagPx * 4);
-              const safeInner  = Math.min(inner_px, safeOuter * 0.9999);
-              if(Number.isFinite(safeInner) && Number.isFinite(safeOuter) && safeOuter > 0.5 && safeOuter > safeInner &&
-                 _ringProj.x + safeOuter > 0 && _ringProj.x - safeOuter < W && _ringProj.y + safeOuter > 0 && _ringProj.y - safeOuter < H){
-                if(!drawViewport._ringStopCache) drawViewport._ringStopCache = {};
-                const ringStopKey = ringTex + '|' + ringFade.toFixed(3);
-                if(!drawViewport._ringStopCache[ringStopKey]){
-                  const N = 64;
-                  const stops = [];
-                  for(let i = 0; i <= N; i++){
-                    const t  = i / N;
-                    const ci = Math.round(t * 63) * 4;
-                    const cr = pxCache[ci], cg = pxCache[ci+1], cb = pxCache[ci+2], ca = pxCache[ci+3];
-                    const alpha = (ca / 255) * ringFade;
-                    stops.push([t, `rgba(${cr},${cg},${cb},${Math.min(1,alpha).toFixed(3)})`]);
-                  }
-                  drawViewport._ringStopCache[ringStopKey] = stops;
+            const ringScale = radiusMult * scale * vpZ * _ringProj.persp;
+            const inner_px  = Math.max(0, ringScale * startR_m);
+            const outer_px  = ringScale * endR_m;
+            const _rCx = _ringProj.x, _rCy = _ringProj.y;
+
+            if(Number.isFinite(inner_px) && Number.isFinite(outer_px) && outer_px > 0.5 && outer_px > inner_px){
+              // Fast viewport intersection check before doing any texture sampling or depth queueing
+              const _rnX = _rCx < 0 ? 0 : (_rCx > W ? W : _rCx);
+              const _rnY = _rCy < 0 ? 0 : (_rCy > H ? H : _rCy);
+              const _rMinD = Math.hypot(_rnX - _rCx, _rnY - _rCy);
+              const _rMaxD = Math.max(
+                Math.hypot(-_rCx, -_rCy),
+                Math.hypot(W - _rCx, -_rCy),
+                Math.hypot(W - _rCx, H - _rCy),
+                Math.hypot(-_rCx, H - _rCy)
+              );
+              const _ringOnScreen = (_rMinD <= outer_px + 2) && (inner_px <= 0 || _rMaxD >= inner_px - 2);
+              if(_ringOnScreen){
+                const bandSpanPx = outer_px - inner_px;
+                let stripData, stripLen, fullStopKey;
+                if(hasNativeImg){
+                  const nativeW = ringImg.naturalWidth;
+                  const _texResCapR = (typeof getTextureResLimitCap === 'function') ? getTextureResLimitCap() : Infinity;
+                  const _ringCap = Math.min(nativeW, _texResCapR);
+                  const ringTexSZ = _pickLodPoT(
+                    `ring|${name}|${ringTex}`,
+                    bandSpanPx,
+                    nativeW,
+                    _zoomSettled,
+                    32,
+                    _ringCap,
+                    (sz) => !!drawViewport._ringSrcCache?.[`${ringTex}|${sz}`]
+                  );
+                  stripData = _getRingStripPoT(ringTex, ringImg, ringTexSZ);
+                  stripLen = ringTexSZ;
+                  fullStopKey = `${ringTex}|${ringTexSZ}`;
+                } else {
+                  stripData = fallbackStrip;
+                  stripLen = 64;
+                  fullStopKey = `${ringTex}|64`;
                 }
-                const stops = drawViewport._ringStopCache[ringStopKey];
-                const _rCx = _ringProj.x, _rCy = _ringProj.y;
-                _runDepth(0, 0, _ringZ, 4, () => {
-                  const grad = ctx2.createRadialGradient(_rCx, _rCy, safeInner, _rCx, _rCy, safeOuter);
-                  for(const [t, col] of stops) grad.addColorStop(t, col);
-                  ctx2.save();
-                  ctx2.beginPath();
-                  ctx2.arc(_rCx, _rCy, safeOuter, 0, Math.PI*2);
-                  ctx2.arc(_rCx, _rCy, safeInner, 0, Math.PI*2, true);
-                  ctx2.fillStyle = grad;
-                  ctx2.fill();
-                  ctx2.restore();
-                });
+
+                const _drawRingNow = () => {
+                  _drawRingAnnulusTextured(
+                    ctx2, _rCx, _rCy, inner_px, outer_px,
+                    stripData, stripLen, W, H, diagPx, fullStopKey
+                  );
+                };
+
+                if(_depthQueue){
+                  // Negative positionZ sits in front of the planet (layer 1, order 200, Z-sorted with front clouds);
+                  // zero/positive positionZ sits behind the planet (layer 0, order 0, Z-sorted with atmospheres/rings).
+                  if(_ringZ < 0){
+                    _runDepth(1, 200, _ringZ, 1, _drawRingNow);
+                  } else {
+                    _runDepth(0, 0, _ringZ, 4, _drawRingNow);
+                  }
+                } else if(_ringZ < 0){
+                  const _fadeA = bodyFadeA;
+                  _ringDeferred.push({
+                    z: _ringZ,
+                    fn: () => {
+                      ctx2.save();
+                      ctx2.globalAlpha = _fadeA;
+                      try { _drawRingNow(); } finally { ctx2.restore(); }
+                    }
+                  });
+                } else {
+                  _drawRingNow();
+                }
               }
             }
           }
@@ -2666,74 +3913,20 @@ function _drawViewportNow(){
       : (_atmoPhysOuter_m > 0
           ? Math.min(32, Math.max(2, 2 * Math.log10(Math.max(1, _atmoPhysOuter_m / 1e5))))
           : 2);
-    const _atmoSizeForFade = _accurateDepthMode ? _projAtmoOuterPx : _atmoOuterPx;
+    const _atmoSizeForFade = (!mapViewMode && _accurateDepthMode) ? _projAtmoOuterPx : _atmoOuterPx;
     const atmoFade = Math.max(0, Math.min(1, (_atmoSizeForFade - _atmoLod) / Math.max(_atmoLod, 0.01)));
-
-    // ── Physical atmosphere overlay (debug) ────────────────────────────────
-    if(envFlags.physAtmo && b.data.ATMOSPHERE_PHYSICS_DATA){
-      const _aphys_H  = (b.data.ATMOSPHERE_PHYSICS_DATA.height || 0) * getAtmoDifficultyMult(b.data);
-      if(_aphys_H > 0){
-        const _aphys_innerPx = physR_px;
-        const _aphys_outerPx = physR_px * (bodyRadius_m * radiusMult + _aphys_H) / (bodyRadius_m * radiusMult);
-        if(_aphys_outerPx > 0.5){
-          _emitOverlay(() => {
-            const _NSIDES = 72;
-            ctx2.save();
-            ctx2.globalAlpha = 0.22;
-            ctx2.fillStyle = '#7fc8ff';
-            ctx2.beginPath();
-            for(let _i=0;_i<_NSIDES;_i++){
-              const _a = (_i/_NSIDES)*Math.PI*2;
-              const _x = sp.x + Math.cos(_a)*_aphys_outerPx;
-              const _y = sp.y + Math.sin(_a)*_aphys_outerPx;
-              _i===0 ? ctx2.moveTo(_x,_y) : ctx2.lineTo(_x,_y);
-            }
-            ctx2.closePath();
-            for(let _i=0;_i<_NSIDES;_i++){
-              const _a = -(_i/_NSIDES)*Math.PI*2;
-              const _ix = sp.x + Math.cos(_a)*_aphys_innerPx;
-              const _iy = sp.y + Math.sin(_a)*_aphys_innerPx;
-              _i===0 ? ctx2.moveTo(_ix,_iy) : ctx2.lineTo(_ix,_iy);
-            }
-            ctx2.closePath();
-            ctx2.fill('evenodd');
-            ctx2.globalAlpha = 0.55;
-            ctx2.strokeStyle = '#7fc8ff';
-            ctx2.lineWidth = Math.max(1, Math.min(2, _aphys_outerPx * 0.012));
-            ctx2.beginPath();
-            for(let _i=0;_i<_NSIDES;_i++){
-              const _a = (_i/_NSIDES)*Math.PI*2;
-              const _x = sp.x + Math.cos(_a)*_aphys_outerPx;
-              const _y = sp.y + Math.sin(_a)*_aphys_outerPx;
-              _i===0 ? ctx2.moveTo(_x,_y) : ctx2.lineTo(_x,_y);
-            }
-            ctx2.closePath();
-            ctx2.stroke();
-            if(_aphys_outerPx > 30){
-              ctx2.globalAlpha = 0.85;
-              ctx2.fillStyle = '#7fc8ff';
-              ctx2.font = `bold ${Math.max(9, Math.min(13, _aphys_outerPx * 0.04))}px "JetBrains Mono", monospace`;
-              ctx2.textAlign = 'left';
-              ctx2.textBaseline = 'middle';
-              const _hkm = (_aphys_H/1000).toFixed(0);
-              ctx2.fillText(`atmo ${_hkm} km`, sp.x + _aphys_outerPx + 4, sp.y - _aphys_outerPx * 0.15);
-            }
-            ctx2.restore();
-          });
-        }
-      }
-    }
 
     // ── Surface base fill — fallback only when polar atmosphere won't draw inner disc ──
     const atmoTex0 = b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT?.texture;
     const _atmoSrcReady0 = !!(
+      !mapViewMode &&
       envFlags.atmo &&
       _hasVisualGrad &&
       atmoTex0 && atmoTex0 !== 'None' &&
       textureCache[atmoTex0]?.complete &&
       textureCache[atmoTex0].naturalWidth > 0
     );
-    if(!_atmoSrcReady0 && atmoFade > 0 && _atmoProj.visible && !_effectiveHasTerrain && !(_accurateDepthMode && (_gradOnly || _isVfxZero)) &&
+    if(!mapViewMode && !_atmoSrcReady0 && atmoFade > 0 && _atmoProj.visible && !_effectiveHasTerrain && !(_accurateDepthMode && (_gradOnly || _isVfxZero)) &&
        b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT &&
        _projPhysR_px > 0 && _atmoSp.x + _projPhysR_px > 0 && _atmoSp.x - _projPhysR_px < W && _atmoSp.y + _projPhysR_px > 0 && _atmoSp.y - _projPhysR_px < H){
       if(atmoTex0 && atmoTex0 !== 'None'){
@@ -2759,7 +3952,7 @@ function _drawViewportNow(){
       }
     }
 
-    if(envFlags.atmo && _atmoProj.visible && atmoFade > 0 && b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT){
+    if(!mapViewMode && envFlags.atmo && _atmoProj.visible && atmoFade > 0 && b.data.ATMOSPHERE_VISUALS_DATA?.GRADIENT){
       const GRD = b.data.ATMOSPHERE_VISUALS_DATA.GRADIENT;
       const gradH_m  = _gradH_m;
       const atmoTex  = GRD.texture;
@@ -2795,13 +3988,41 @@ function _drawViewportNow(){
                   rSum+=srcD[ii]; gSum+=srcD[ii+1]; bSum+=srcD[ii+2]; aSum+=srcD[ii+3];
                 }
                 const cnt = Math.max(1, sc.width);
+                // Detect whether the atmosphere texture is purely 1D radial (uniform across X)
+                let isUniformX = sc.width <= 1;
+                if(!isUniformX){
+                  isUniformX = true;
+                  const rowStep = Math.max(1, Math.floor(sc.height / 24));
+                  const colStep = Math.max(1, Math.floor(sc.width / 32));
+                  outerAtmoCheck:
+                  for(let iy = 0; iy < sc.height; iy += rowStep){
+                    const base = (iy * sc.width) * 4;
+                    const r0 = srcD[base], g0 = srcD[base+1], b0 = srcD[base+2], a0 = srcD[base+3];
+                    for(let ix = colStep; ix < sc.width; ix += colStep){
+                      const ii = (iy * sc.width + ix) * 4;
+                      if(Math.abs(srcD[ii] - r0) > 2 || Math.abs(srcD[ii+1] - g0) > 2 ||
+                         Math.abs(srcD[ii+2] - b0) > 2 || Math.abs(srcD[ii+3] - a0) > 2){
+                        isUniformX = false;
+                        break outerAtmoCheck;
+                      }
+                    }
+                    const lastI = (iy * sc.width + sc.width - 1) * 4;
+                    if(Math.abs(srcD[lastI] - r0) > 2 || Math.abs(srcD[lastI+1] - g0) > 2 ||
+                       Math.abs(srcD[lastI+2] - b0) > 2 || Math.abs(srcD[lastI+3] - a0) > 2){
+                      isUniformX = false;
+                      break outerAtmoCheck;
+                    }
+                  }
+                }
                 _atmoSrc = {
-                  data: srcD, w: sc.width, h: sc.height,
+                  data: isUniformX ? null : srcD,
+                  w: sc.width, h: sc.height,
+                  isUniformX,
                   innerRGBA: [rSum/cnt+.5|0, gSum/cnt+.5|0, bSum/cnt+.5|0, aSum/cnt+.5|0]
                 };
                 _objCacheSet(drawViewport._atmoSrcCache, atmoTex, _atmoSrc, 32);
               }
-              const {data: srcD, w: SW, h: SH, innerRGBA} = _atmoSrc;
+              const {data: srcD, w: SW, h: SH, isUniformX, innerRGBA} = _atmoSrc;
               const [inner_r, inner_g, inner_b, inner_a] = innerRGBA;
 
               if(!hasTerrain && innerFrac >= 0.998){
@@ -2824,82 +4045,184 @@ function _drawViewportNow(){
                     ctx2.restore();
                   });
                 }
-              } else {
-                const innerFracClamped = Math.min(0.999, innerFrac);
-                const innerFracQ = (Math.round(innerFracClamped * 200) / 200).toFixed(3);
-                const atmoBandFrac = 1 - innerFracClamped;
-                const targetSZ = (atmoBandFrac < 0.15 || _projPhysR_px > 120 || outer_r_px > 120) ? 1024 : 512;
-                const SZ = _zoomSettled ? targetSZ : Math.min(512, targetSZ);
-
-                if(!drawViewport._atmoPolarCache) drawViewport._atmoPolarCache = {};
-                const cacheKey = atmoTex + '|' + innerFracQ + '|' + SZ;
-                let polarCanvas = _objCacheGet(drawViewport._atmoPolarCache, cacheKey);
-
-                if(!polarCanvas){
-                  polarCanvas = document.createElement('canvas');
-                  polarCanvas.width = SZ; polarCanvas.height = SZ;
-                  const pCtx = polarCanvas.getContext('2d');
-                  const outD = pCtx.createImageData(SZ, SZ);
-                  const od = outD.data;
-                  const _lut = _getPolarLUT(SZ), _lutRad = _lut.rad, _lutU = _lut.uu;
-                  const _invBand = 1 / (1 - innerFracClamped);
-                  const totalPx = SZ * SZ;
-                  for(let li = 0; li < totalPx; li++){
-                    const radFrac = _lutRad[li];
-                    if(radFrac > 1.0) continue;
-                    const oi = li * 4;
-                    const sx = Math.min(SW-1, Math.max(0, Math.round(_lutU[li] * (SW-1))));
-                    if(radFrac <= innerFracClamped){
-                      const si = ((SH - 1) * SW + sx) * 4;
-                      od[oi]=srcD[si]; od[oi+1]=srcD[si+1]; od[oi+2]=srcD[si+2]; od[oi+3]=srcD[si+3];
-                      continue;
-                    }
-                    const t = (radFrac - innerFracClamped) * _invBand;
-                    const texRowF = (1 - t) * (SH - 1);
-                    const sy0 = Math.min(SH-1, Math.max(0, Math.floor(texRowF)));
-                    const sy1 = Math.min(SH-1, sy0 + 1);
-                    const fy  = texRowF - sy0;
-                    const si0 = (sy0 * SW + sx) * 4;
-                    const si1 = (sy1 * SW + sx) * 4;
-                    od[oi]   = srcD[si0]   + (srcD[si1]   - srcD[si0])   * fy + 0.5 | 0;
-                    od[oi+1] = srcD[si0+1] + (srcD[si1+1] - srcD[si0+1]) * fy + 0.5 | 0;
-                    od[oi+2] = srcD[si0+2] + (srcD[si1+2] - srcD[si0+2]) * fy + 0.5 | 0;
-                    od[oi+3] = srcD[si0+3] + (srcD[si1+3] - srcD[si0+3]) * fy + 0.5 | 0;
-                  }
-                  pCtx.putImageData(outD, 0, 0);
-                  _objCacheSet(drawViewport._atmoPolarCache, cacheKey, polarCanvas, 36);
-                }
-
-                // ── Draw the polar disc — viewport-cropped ──
+              } else if(isUniformX){
+                // ── 1D radial atmosphere: PoT height LOD (32..nativeH, capped by user limit) ──
+                const _atmoInnerPx = _isVfxZero ? 0 : _projPhysR_px;
+                const _atmoBandPx = Math.max(1, drawR - _atmoInnerPx);
+                const _atmoUserCap = (typeof getTextureResLimitCap === 'function') ? getTextureResLimitCap() : Infinity;
+                const _atmo1DCap = Math.min(SH, _atmoUserCap);
+                const atmoStripSZ = _pickLodPoT(
+                  `atmo1d|${name}|${atmoTex}`,
+                  _atmoBandPx,
+                  SH,
+                  _zoomSettled,
+                  32,
+                  _atmo1DCap,
+                  (sz) => !!drawViewport._atmoStripCache?.[`${atmoTex}|${sz}`]
+                );
+                const atmoStripData = _getAtmoStripPoT(atmoTex, srcImg, atmoStripSZ);
+                const atmoStopKey = `a1d|${atmoTex}|${atmoStripSZ}`;
                 _runDepth(0, 0, _gradZ, 2, () => {
                   ctx2.save();
                   ctx2.globalAlpha *= atmoFade;
                   ctx2.globalCompositeOperation = 'source-over';
-                  _clipCircleFast(ctx2, _atmoSp, drawR, W, H, diagPx);
-
-                  const pSZ = polarCanvas.width;
-                  const fullD = drawR * 2;
-                  const discL = _atmoSp.x - drawR, discT = _atmoSp.y - drawR;
-                  const dstX = Math.max(0, discL);
-                  const dstY = Math.max(0, discT);
-                  const dstR = Math.min(W, discL + fullD);
-                  const dstB = Math.min(H, discT + fullD);
-                  const dstW = dstR - dstX;
-                  const dstH = dstB - dstY;
-
-                  if(dstW > 0 && dstH > 0){
-                    const scaleP = pSZ / fullD;
-                    const srcX = (dstX - discL) * scaleP;
-                    const srcY = (dstY - discT) * scaleP;
-                    const srcW = dstW * scaleP;
-                    const srcH = dstH * scaleP;
-                    ctx2.imageSmoothingEnabled = true;
-                    ctx2.imageSmoothingQuality = _zoomSettled ? 'high' : 'low';
-                    ctx2.drawImage(polarCanvas, srcX, srcY, srcW, srcH, dstX, dstY, dstW, dstH);
-                  }
-
+                  _drawAtmoRadial1D(ctx2, _atmoSp.x, _atmoSp.y, _atmoInnerPx, drawR, atmoStripData, atmoStripSZ, W, H, diagPx, atmoStopKey);
                   ctx2.restore();
                 });
+              } else {
+                // ── 2D textured atmosphere: PoT resolution LOD (128..nativeMax, capped by user limit) ──
+                const fullD = drawR * 2;
+                const discL = _atmoSp.x - drawR, discT = _atmoSp.y - drawR;
+                const dstX = Math.max(0, discL);
+                const dstY = Math.max(0, discT);
+                const dstR = Math.min(W, discL + fullD);
+                const dstB = Math.min(H, discT + fullD);
+                const dstW = dstR - dstX;
+                const dstH = dstB - dstY;
+                if(dstW > 0 && dstH > 0){
+                  const innerFracClamped = Math.min(0.999, innerFrac);
+                  const innerFracQ = (Math.round(innerFracClamped * 200) / 200).toFixed(3);
+                  const nativeAtmoMax = Math.max(SW, SH);
+                  const _atmoUserCap = (typeof getTextureResLimitCap === 'function') ? getTextureResLimitCap() : Infinity;
+                  const _atmo2DCap = Math.min(nativeAtmoMax, _atmoUserCap);
+                  if(!drawViewport._atmoPolarCache) drawViewport._atmoPolarCache = {};
+                  const targetSZ = _pickLodPoT(
+                    `atmo2d|${name}|${atmoTex}`,
+                    fullD,
+                    nativeAtmoMax,
+                    _zoomSettled,
+                    128,
+                    _atmo2DCap,
+                    (sz) => sz <= 1024 && !!drawViewport._atmoPolarCache[`${atmoTex}|${innerFracQ}|${sz}`]
+                  );
+
+                  if(targetSZ > 1024 && _camSettled){
+                    // High-res settled mode (>1024px): rasterize ONLY the visible viewport crop
+                    // at exact targetSZ density — avoids 4096x4096 offscreen canvases & huge LUTs.
+                    const tDstX = Math.max(0, Math.floor(discL));
+                    const tDstY = Math.max(0, Math.floor(discT));
+                    const tDstR = Math.min(W, Math.ceil(discL + fullD));
+                    const tDstB = Math.min(H, Math.ceil(discT + fullD));
+                    const tDstW = tDstR - tDstX;
+                    const tDstH = tDstB - tDstY;
+                    if(tDstW > 0 && tDstH > 0){
+                      const effScale = Math.min(1, targetSZ / fullD);
+                      const tileW = Math.max(1, Math.ceil(tDstW * effScale));
+                      const tileH = Math.max(1, Math.ceil(tDstH * effScale));
+                      if(!drawViewport._atmoTileCache) drawViewport._atmoTileCache = {};
+                      const tileKey = `${atmoTex}|${innerFracQ}|${targetSZ}|${_atmoSp.x.toFixed(1)}|${_atmoSp.y.toFixed(1)}|${drawR.toFixed(1)}|${tDstX},${tDstY},${tileW}x${tileH}`;
+                      let tileCanvas = _objCacheGet(drawViewport._atmoTileCache, tileKey);
+                      if(!tileCanvas){
+                        tileCanvas = document.createElement('canvas');
+                        tileCanvas.width = tileW; tileCanvas.height = tileH;
+                        const pCtx = tileCanvas.getContext('2d');
+                        const outD = pCtx.createImageData(tileW, tileH);
+                        const od = outD.data;
+                        const _invBand = 1 / (1 - innerFracClamped);
+                        const invDrawR = 1 / drawR;
+                        const invTAU = 1 / (Math.PI * 2);
+                        const stepX = tDstW / tileW;
+                        const stepY = tDstH / tileH;
+                        for(let py = 0; py < tileH; py++){
+                          const dy = (tDstY + (py + 0.5) * stepY) - _atmoSp.y;
+                          const dy2 = dy * dy;
+                          const rowOff = py * tileW;
+                          for(let px = 0; px < tileW; px++){
+                            const dx = (tDstX + (px + 0.5) * stepX) - _atmoSp.x;
+                            const radFrac = Math.sqrt(dx * dx + dy2) * invDrawR;
+                            if(radFrac > 1.0) continue;
+                            let a = Math.atan2(dy, dx) * invTAU; if(a < 0) a += 1;
+                            const u = (1 - a) % 1;
+                            const sx = Math.min(SW - 1, Math.max(0, Math.round(u * (SW - 1))));
+                            const oi = (rowOff + px) * 4;
+                            if(radFrac <= innerFracClamped){
+                              const si = ((SH - 1) * SW + sx) * 4;
+                              od[oi]=srcD[si]; od[oi+1]=srcD[si+1]; od[oi+2]=srcD[si+2]; od[oi+3]=srcD[si+3];
+                              continue;
+                            }
+                            const t = (radFrac - innerFracClamped) * _invBand;
+                            const texRowF = (1 - t) * (SH - 1);
+                            const sy0 = Math.min(SH - 1, Math.max(0, Math.floor(texRowF)));
+                            const sy1 = Math.min(SH - 1, sy0 + 1);
+                            const fy  = texRowF - sy0;
+                            const si0 = (sy0 * SW + sx) * 4;
+                            const si1 = (sy1 * SW + sx) * 4;
+                            od[oi]   = srcD[si0]   + (srcD[si1]   - srcD[si0])   * fy + 0.5 | 0;
+                            od[oi+1] = srcD[si0+1] + (srcD[si1+1] - srcD[si0+1]) * fy + 0.5 | 0;
+                            od[oi+2] = srcD[si0+2] + (srcD[si1+2] - srcD[si0+2]) * fy + 0.5 | 0;
+                            od[oi+3] = srcD[si0+3] + (srcD[si1+3] - srcD[si0+3]) * fy + 0.5 | 0;
+                          }
+                        }
+                        pCtx.putImageData(outD, 0, 0);
+                        _objCacheSet(drawViewport._atmoTileCache, tileKey, tileCanvas, 8);
+                      }
+                      _runDepth(0, 0, _gradZ, 2, () => {
+                        ctx2.save();
+                        ctx2.globalAlpha *= atmoFade;
+                        ctx2.globalCompositeOperation = 'source-over';
+                        _clipCircleFast(ctx2, _atmoSp, drawR, W, H, diagPx);
+                        ctx2.imageSmoothingEnabled = true;
+                        ctx2.imageSmoothingQuality = 'high';
+                        ctx2.drawImage(tileCanvas, tDstX, tDstY, tDstW, tDstH);
+                        ctx2.restore();
+                      });
+                    }
+                  } else {
+                    const SZ = Math.min(1024, targetSZ);
+                    const cacheKey = atmoTex + '|' + innerFracQ + '|' + SZ;
+                    let polarCanvas = _objCacheGet(drawViewport._atmoPolarCache, cacheKey);
+                    if(!polarCanvas){
+                      polarCanvas = document.createElement('canvas');
+                      polarCanvas.width = SZ; polarCanvas.height = SZ;
+                      const pCtx = polarCanvas.getContext('2d');
+                      const outD = pCtx.createImageData(SZ, SZ);
+                      const od = outD.data;
+                      const _lut = _getPolarLUT(SZ), _lutRad = _lut.rad, _lutU = _lut.uu;
+                      const _invBand = 1 / (1 - innerFracClamped);
+                      const totalPx = SZ * SZ;
+                      for(let li = 0; li < totalPx; li++){
+                        const radFrac = _lutRad[li];
+                        if(radFrac > 1.0) continue;
+                        const oi = li * 4;
+                        const sx = Math.min(SW-1, Math.max(0, Math.round(_lutU[li] * (SW-1))));
+                        if(radFrac <= innerFracClamped){
+                          const si = ((SH - 1) * SW + sx) * 4;
+                          od[oi]=srcD[si]; od[oi+1]=srcD[si+1]; od[oi+2]=srcD[si+2]; od[oi+3]=srcD[si+3];
+                          continue;
+                        }
+                        const t = (radFrac - innerFracClamped) * _invBand;
+                        const texRowF = (1 - t) * (SH - 1);
+                        const sy0 = Math.min(SH-1, Math.max(0, Math.floor(texRowF)));
+                        const sy1 = Math.min(SH-1, sy0 + 1);
+                        const fy  = texRowF - sy0;
+                        const si0 = (sy0 * SW + sx) * 4;
+                        const si1 = (sy1 * SW + sx) * 4;
+                        od[oi]   = srcD[si0]   + (srcD[si1]   - srcD[si0])   * fy + 0.5 | 0;
+                        od[oi+1] = srcD[si0+1] + (srcD[si1+1] - srcD[si0+1]) * fy + 0.5 | 0;
+                        od[oi+2] = srcD[si0+2] + (srcD[si1+2] - srcD[si0+2]) * fy + 0.5 | 0;
+                        od[oi+3] = srcD[si0+3] + (srcD[si1+3] - srcD[si0+3]) * fy + 0.5 | 0;
+                      }
+                      pCtx.putImageData(outD, 0, 0);
+                      _objCacheSet(drawViewport._atmoPolarCache, cacheKey, polarCanvas, 36);
+                    }
+                    _runDepth(0, 0, _gradZ, 2, () => {
+                      ctx2.save();
+                      ctx2.globalAlpha *= atmoFade;
+                      ctx2.globalCompositeOperation = 'source-over';
+                      _clipCircleFast(ctx2, _atmoSp, drawR, W, H, diagPx);
+                      const pSZ = polarCanvas.width;
+                      const scaleP = pSZ / fullD;
+                      const srcX = (dstX - discL) * scaleP;
+                      const srcY = (dstY - discT) * scaleP;
+                      const srcW = dstW * scaleP;
+                      const srcH = dstH * scaleP;
+                      ctx2.imageSmoothingEnabled = true;
+                      ctx2.imageSmoothingQuality = _zoomSettled ? 'high' : 'low';
+                      ctx2.drawImage(polarCanvas, srcX, srcY, srcW, srcH, dstX, dstY, dstW, dstH);
+                      ctx2.restore();
+                    });
+                  }
+                }
               }
             }
           }
@@ -2911,7 +4234,7 @@ function _drawViewportNow(){
     // Draw order: (1) terrain polygon or fallback disc  (2) texture on top  (3) water overlay
     // The terrain polygon is ALWAYS the base fill — texture clips on top of it.
     const ptex = b.data.TERRAIN_DATA?.TERRAIN_TEXTURE_DATA?.planetTexture;
-    const texImg = envFlags.surface && ptex && ptex !== 'None' && textureCache[ptex]
+    const texImg = !mapViewMode && envFlags.surface && ptex && ptex !== 'None' && textureCache[ptex]
                    && textureCache[ptex].complete && textureCache[ptex].naturalWidth > 0
                    ? textureCache[ptex] : null;
 
@@ -2928,14 +4251,15 @@ function _drawViewportNow(){
               :                  3;
     const hasWater = !!(b.data.WATER_DATA?.lowerTerrain && b.data.WATER_DATA?.oceanMaskTexture
                         && b.data.WATER_DATA.oceanMaskTexture !== 'None');
-    const terrainDrawThreshold = hasWater ? 80 : 6;
+    const _showHeightmaps = mapViewMode || envFlags.heightmaps;
+    const terrainDrawThreshold = mapViewMode ? Math.max(4, iconR) : (hasWater ? 80 : 6);
     const _terrR_m = Math.max(1, bodyRadius_m * radiusMult);
     const _dispR_px = Math.max(r, physR_px);
     const _detailMult = Math.max(0.05, _effectiveDetailFrac(name));
 
     // Prepare zoom-adaptive, visible-only CLOD terrain geometry for this frame
-    if(!envFlags.heightmaps) delete bodyTerrainPeakPx[name];
-    const _frameTerr = (envFlags.heightmaps && _effectiveHasTerrain && physR_px > terrainDrawThreshold && LOD > 0)
+    if(!_showHeightmaps) delete bodyTerrainPeakPx[name];
+    const _frameTerr = (_showHeightmaps && _effectiveHasTerrain && physR_px >= terrainDrawThreshold && (mapViewMode || LOD > 0))
       ? _prepareFrameTerrain(name, b, sp, _dispR_px, _terrR_m, _detailMult, W, H)
       : null;
     const _arcInfo = _frameTerr ? _frameTerr.arcVis : null;
@@ -2949,16 +4273,23 @@ function _drawViewportNow(){
     drawViewport._lastPhysR[name] = physR_px;
     const _settled = _zoomSettled && ((_camNow - (drawViewport._lastMoveT[name] || 0)) > 120);
 
-    if(!(_accurateDepthMode && (_gradOnly || _isVfxZero || _isPureVfxCarrier) && !_effectiveHasTerrain)){
+    let _waterDrawn = false;
+    let _waterEdgeInfo = null;
+    let _bodyWaterUnionPath = undefined;
+    if(mapViewMode || ((b.preset === 'star' || b.preset === 'blackhole') && !_isVfxZero) || !(_accurateDepthMode && (_gradOnly || _isVfxZero || _isPureVfxCarrier) && !_effectiveHasTerrain)){
     _runDepth(1, 10, 0, 0, () => {
-    // ── Step 1: Base fill — terrain polygon or icon gradient ─────────────────
+    // ── Step 1: Base fill — terrain polygon or flat/icon disc ─────────────────
     {
       const mc_disc = b.data.BASE_DATA?.mapColor;
       const _terrainDrawn = !!(_frameTerr && !_frameTerr.offscreen &&
-        drawTerrainBody(ctx2, b, name, sp, _dispR_px, _terrR_m, mc_disc, _frameTerr, texImg));
+        drawTerrainBody(ctx2, b, name, sp, _dispR_px, _terrR_m, mc_disc, _frameTerr, mapViewMode ? null : texImg));
 
-      // Surface rocks — SFS DynamicTerrain.GenerateRocks
-      if(_terrainDrawn && !_frameTerr.interiorSolid && envFlags.rocks && b.data.TERRAIN_DATA?.rocks && typeof drawSurfaceRocks === 'function'){
+      if(mapViewMode && _terrainDrawn && b.data.WATER_DATA && !_frameTerr.interiorSolid){
+        _drawMapWaterStrips(ctx2, b, sp, _dispR_px, _terrR_m, _frameTerr);
+      }
+
+      // Surface rocks — SFS DynamicTerrain.GenerateRocks (Normal View only)
+      if(!mapViewMode && _terrainDrawn && !_frameTerr.interiorSolid && envFlags.rocks && b.data.TERRAIN_DATA?.rocks && typeof drawSurfaceRocks === 'function'){
         const _rockSamples = _frameTerr.sampleData;
         if(_rockSamples && _rockSamples.heights){
           drawSurfaceRocks(ctx2, b, name, sp, _dispR_px, _terrR_m, W, H, _rockSamples, _settled);
@@ -2966,15 +4297,35 @@ function _drawViewportNow(){
       }
 
       if(!_terrainDrawn){
-        if(_effectiveHasTerrain && physR_px > terrainDrawThreshold){
+        if(mapViewMode){
+          const [mr, mg, mb, ma] = _getBodyMapColorRGBA(b);
+          const _mapMarkerA = ma * _sigMarkerAlpha;
+          if(_mapMarkerA > 0 && Number.isFinite(sp.x) && Number.isFinite(sp.y) && Number.isFinite(r) && r > 0){
+            ctx2.save();
+            ctx2.globalAlpha *= _mapMarkerA;
+            ctx2.fillStyle = `rgb(${mr},${mg},${mb})`;
+            if(_circleCoversVP(sp, r, W, H, diagPx)){
+              ctx2.fillRect(0, 0, W, H);
+            } else if(r > diagPx * 4){
+              _clipCircleFast(ctx2, sp, r, W, H, diagPx);
+              ctx2.fillRect(0, 0, W, H);
+            } else {
+              ctx2.beginPath(); ctx2.arc(sp.x, sp.y, r, 0, Math.PI * 2); ctx2.fill();
+            }
+            ctx2.restore();
+          }
+        } else if(_effectiveHasTerrain && physR_px > terrainDrawThreshold){
           if(!envFlags.heightmaps){
             bodyTerrainPeakPx[name] = _dispR_px;
-            const [mr, mg, mb] = _safeMapRGB(mc_disc, 100, 100, 120);
-            ctx2.save();
-            _clipCircleFast(ctx2, sp, _dispR_px, W, H, diagPx);
-            ctx2.fillStyle = `rgb(${mr},${mg},${mb})`;
-            ctx2.fillRect(0, 0, W, H);
-            ctx2.restore();
+            const [mr, mg, mb, ma] = _safeMapRGBA(mc_disc);
+            if(ma > 0){
+              ctx2.save();
+              ctx2.globalAlpha *= ma;
+              _clipCircleFast(ctx2, sp, _dispR_px, W, H, diagPx);
+              ctx2.fillStyle = `rgb(${mr},${mg},${mb})`;
+              ctx2.fillRect(0, 0, W, H);
+              ctx2.restore();
+            }
           }
           // otherwise intentionally empty — no fallback disc for terrain bodies while loading or offscreen
         } else {
@@ -2986,7 +4337,7 @@ function _drawViewportNow(){
         const isStationary = (b.data.ORBIT_DATA?.direction ?? 1) === 0;
         const isBarycentre = b.preset === 'barycentre' ||
           (atmoH === 0 && atmoD === 0 && gradH === 0 && !hasCollider && isStationary);
-        const [mr, mg, mb] = isBarycentre ? [102, 102, 136] : _safeMapRGB(mc, 170, 170, 204);
+        const [mr, mg, mb, ma] = isBarycentre ? [102, 102, 136, 1] : _safeMapRGBA(mc);
         if(!drawViewport._iconColCache) drawViewport._iconColCache = {};
         const icKey = `${mr},${mg},${mb}`;
         if(!drawViewport._iconColCache[icKey]){
@@ -2997,9 +4348,9 @@ function _drawViewportNow(){
           ];
         }
         const [hi, mid, lo] = drawViewport._iconColCache[icKey];
-        const iconFade = _effectiveHasTerrain
+        const iconFade = (_effectiveHasTerrain
           ? 1
-          : Math.max(0, Math.min(1, 1 - (physR_px - 8) / 22));
+          : Math.max(0, Math.min(1, 1 - (physR_px - 8) / 22))) * ma;
         if(iconFade > 0 && Number.isFinite(sp.x) && Number.isFinite(sp.y) && Number.isFinite(r) && r > 0){
           const grad = ctx2.createRadialGradient(sp.x-r*.25, sp.y-r*.25, r*.1, sp.x, sp.y, r);
           grad.addColorStop(0,    hi);
@@ -3016,7 +4367,7 @@ function _drawViewportNow(){
     }
 
     // ── Step 2: Planet texture — clipped to terrain silhouette ───────────────
-    if(texImg && physR_px > 1 && !_arcInfo?.offscreen){
+    if(!mapViewMode && texImg && physR_px > 1 && !_arcInfo?.offscreen){
       let ptCutout      = b.data.TERRAIN_DATA?.TERRAIN_TEXTURE_DATA?.planetTextureCutout      ?? 0;
       let ptRotDeg      = b.data.TERRAIN_DATA?.TERRAIN_TEXTURE_DATA?.planetTextureRotation    ?? 0;
       let ptDontDistort = b.data.TERRAIN_DATA?.TERRAIN_TEXTURE_DATA?.planetTextureDontDistort ?? false;
@@ -3046,22 +4397,40 @@ function _drawViewportNow(){
         drawHalf = _baseR * (1 + _maxFrac) / cutoutAbs;
       }
 
-      const nativeMaxTex = Math.max(texImg.naturalWidth, texImg.naturalHeight);
-      const planetTexSZ = _zoomPowerOf2Size(drawHalf * 2, nativeMaxTex);
-      const planetTexKey = 'ptx|' + ptex + '|' + planetTexSZ + '|' + ptCutout.toFixed(3) + '|' + ptRotDeg.toFixed(1) + '|' + (dontDistort ? 1 : 0);
+      const nativeW = texImg.naturalWidth, nativeH = texImg.naturalHeight;
+      const nativeMaxTex = Math.max(nativeW, nativeH);
+      const _ptUserCap = (typeof getTextureResLimitCap === 'function') ? getTextureResLimitCap() : Infinity;
+      const _ptCap = Math.min(nativeMaxTex, _ptUserCap);
+      const _ptScreenDiam = drawHalf * 2;
       if(!drawViewport._planetTexCache) drawViewport._planetTexCache = {};
-      let planetTexCanvas = _objCacheGet(drawViewport._planetTexCache, planetTexKey);
-      if(!planetTexCanvas){
-        planetTexCanvas = document.createElement('canvas');
-        planetTexCanvas.width = planetTexCanvas.height = planetTexSZ;
-        const pCtx = planetTexCanvas.getContext('2d');
-        pCtx.save();
-        pCtx.translate(planetTexSZ / 2, planetTexSZ / 2);
-        pCtx.rotate(rotRad);
-        const halfSZ = planetTexSZ / 2;
-        pCtx.drawImage(texImg, -halfSZ, -halfSZ, planetTexSZ, planetTexSZ);
-        pCtx.restore();
-        _objCacheSet(drawViewport._planetTexCache, planetTexKey, planetTexCanvas, 40);
+      const _ptLodKey = `ptx|${name}|${ptex}`;
+      const planetTexSZ = _pickLodPoT(
+        _ptLodKey, _ptScreenDiam, nativeMaxTex, _settled, 128, _ptCap,
+        (sz) => sz >= nativeMaxTex || !!drawViewport._planetTexCache[`ptxMip|${ptex}|${sz}`]
+      );
+
+      // Use native texImg directly when zoomed in to/past native resolution;
+      // use downscaled PoT mipmap when the planet occupies fewer pixels on screen.
+      let srcTex = texImg;
+      let srcW = nativeW, srcH = nativeH;
+      if(planetTexSZ < nativeMaxTex){
+        const mipKey = `ptxMip|${ptex}|${planetTexSZ}`;
+        let mipCanvas = _objCacheGet(drawViewport._planetTexCache, mipKey);
+        if(!mipCanvas){
+          const scaleMip = planetTexSZ / nativeMaxTex;
+          const mw = Math.max(1, Math.round(nativeW * scaleMip));
+          const mh = Math.max(1, Math.round(nativeH * scaleMip));
+          mipCanvas = document.createElement('canvas');
+          mipCanvas.width = mw; mipCanvas.height = mh;
+          const mCtx = mipCanvas.getContext('2d');
+          mCtx.imageSmoothingEnabled = true;
+          mCtx.imageSmoothingQuality = 'high';
+          mCtx.drawImage(texImg, 0, 0, mw, mh);
+          _objCacheSet(drawViewport._planetTexCache, mipKey, mipCanvas, 48);
+        }
+        srcTex = mipCanvas;
+        srcW = mipCanvas.width;
+        srcH = mipCanvas.height;
       }
 
       const _displayR = Math.max(r, physR_px);
@@ -3090,15 +4459,14 @@ function _drawViewportNow(){
         const dx = Math.max(-drawHalf, lxMn-1), dy = Math.max(-drawHalf, lyMn-1);
         const dw = Math.min(drawHalf, lxMx+1) - dx, dh = Math.min(drawHalf, lyMx+1) - dy;
         if (dw > 0 && dh > 0) {
-          // Map dest rect back to source UV
-          const iw = texImg.naturalWidth, ih = texImg.naturalHeight;
-          const toSrcX = iw / (drawHalf*2), toSrcY = ih / (drawHalf*2);
+          // Map dest rect back to source UV (PoT mipmap or native texture)
+          const toSrcX = srcW / (drawHalf*2), toSrcY = srcH / (drawHalf*2);
           const sx = Math.max(0, (dx + drawHalf) * toSrcX);
           const sy = Math.max(0, (dy + drawHalf) * toSrcY);
-          const sw = Math.min(iw - sx, dw * toSrcX);
-          const sh = Math.min(ih - sy, dh * toSrcY);
+          const sw = Math.min(srcW - sx, dw * toSrcX);
+          const sh = Math.min(srcH - sy, dh * toSrcY);
           if (sw > 0 && sh > 0)
-            ctx2.drawImage(texImg, sx, sy, sw, sh, dx, dy, dw, dh);
+            ctx2.drawImage(srcTex, sx, sy, sw, sh, dx, dy, dw, dh);
         }
       }
       ctx2.restore();
@@ -3120,7 +4488,7 @@ function _drawViewportNow(){
     // ── Surface Textures A & B — tiled world-space overlay on terrain surface ──────────
     // ── Surface Textures A & B — tiled strip at terrain surface ───────────────
     // Game tiles A and B in world-space arc coordinates, blended by textureFormula.
-    if(envFlags.surface && b.data.TERRAIN_DATA && LOD >= 2 && !_arcInfo?.offscreen){
+    if(!mapViewMode && envFlags.surface && b.data.TERRAIN_DATA && LOD >= 2 && !_arcInfo?.offscreen){
       const TTD  = b.data.TERRAIN_DATA.TERRAIN_TEXTURE_DATA;
       const saName = TTD?.surfaceTexture_A;
       const sbName = TTD?.surfaceTexture_B;
@@ -3177,66 +4545,48 @@ function _drawViewportNow(){
           const discR_px = Math.max(r, physR_px);
           const layerPx  = (layerM / radius_m) * discR_px;
 
-          // Pre-sample textures at TEX_SZ resolution
-          const TEX_SZ = Math.max(8, Math.round(128 * _detailFracSurf));
+          // Pre-sample surface A/B textures at PoT resolution capped by each texture's native size
           function ensurePixels(img) {
             if(!img) return;
-            // Re-sample if the cached size doesn't match the current TEX_SZ
-            if(img._spx && img._spxSz === TEX_SZ) return;
-            const tc = document.createElement('canvas'); tc.width = tc.height = TEX_SZ;
-            tc.getContext('2d').drawImage(img, 0, 0, TEX_SZ, TEX_SZ);
-            img._spx   = tc.getContext('2d').getImageData(0,0,TEX_SZ,TEX_SZ).data;
-            img._spxSz = TEX_SZ;
+            const natMax = Math.max(img.naturalWidth || 128, img.naturalHeight || 128);
+            const targetSz = _zoomPowerOf2Size(Math.round(256 * _detailFracSurf), natMax, 64);
+            if(img._spx && img._spxSz === targetSz) return;
+            const tc = document.createElement('canvas'); tc.width = tc.height = targetSz;
+            tc.getContext('2d').drawImage(img, 0, 0, targetSz, targetSz);
+            img._spx   = tc.getContext('2d').getImageData(0,0,targetSz,targetSz).data;
+            img._spxSz = targetSz;
           }
           ensurePixels(saImg); ensurePixels(sbImg);
 
           function sampleTex(img, u, v) {
-            const tx = (((u % 1) + 1) % 1 * TEX_SZ) | 0;
-            const ty = (((v % 1) + 1) % 1 * TEX_SZ) | 0;
-            const i4 = (ty * TEX_SZ + tx) * 4;
+            const sz = img._spxSz || 128;
+            const tx = (((u % 1) + 1) % 1 * sz) | 0;
+            const ty = (((v % 1) + 1) % 1 * sz) | 0;
+            const i4 = (ty * sz + tx) * 4;
             return [img._spx[i4]/255, img._spx[i4+1]/255, img._spx[i4+2]/255];
           }
 
-          // ── Polar-mapped surface layer canvas ──────────────────────────────────
-          // Render A/B surface textures into a square offscreen canvas in screen space,
-          // sampling texture coordinates in polar space around the planet centre.
-          // One drawImage call replaces the broken per-strip-rect approach.
-          // Canvas size: 2*(discR_px+layerPx) square, planet centre at (SZ/2, SZ/2).
-          // Size the offscreen canvas: diameter of planet + layer, scaled by detail,
-          // capped at 1024 to keep memory/CPU reasonable.
-          const _surfSZFull = Math.ceil((discR_px + layerPx) * 2);
-          const _surfSZ = Math.min(1024, Math.max(64, Math.round(_surfSZFull * _detailFracSurf)));
-          const _surfCx = _surfSZ / 2, _surfCy = _surfSZ / 2;
-          const _pxPerM  = discR_px / radius_m; // screen pixels per metre
+          // ── Polar-mapped surface layer canvas (zoom-independent PoT resolution) ──
+          // Compute maximum outer radius in meters so the cached offscreen canvas is
+          // completely independent of continuous zoom and only rebuilds across PoT tiers.
+          let _mnH_m = 0, _mxH_m = 0;
+          if(terrRes && terrRes.heights){
+            for(let _hi = 0; _hi < terrRes.heights.length; _hi++){
+              const _hh = terrRes.heights[_hi];
+              if(_hh < _mnH_m) _mnH_m = _hh;
+              if(_hh > _mxH_m) _mxH_m = _hh;
+            }
+          }
+          const _surfMaxM = Math.max(radius_m + layerM, radius_m + _mxH_m + layerM);
+          const _surfDrawHalf = discR_px * (_surfMaxM / radius_m);
+          const _surfScreenDiam = _surfDrawHalf * 2 * _detailFracSurf;
+          const _surfUserCap = (typeof getTextureResLimitCap === 'function') ? getTextureResLimitCap() : Infinity;
+          const _nativeSurfCap = Math.min(1024, _surfUserCap, Math.max(
+            saImg ? Math.max(saImg.naturalWidth, saImg.naturalHeight) : 0,
+            sbImg ? Math.max(sbImg.naturalWidth, sbImg.naturalHeight) : 0,
+            128
+          ));
 
-          // NOTE: cKey previously only recorded terrRes?1:0 (just "do we have
-          // terrain data") rather than which ARC that data covers. Since
-          // surfOff is a persistent offscreen canvas cached across frames,
-          // that meant once built for one visible arc (e.g. while looking at
-          // one part of the planet), it was reused UNCHANGED for every later
-          // frame at the same zoom/N/texture settings — even after panning
-          // to a completely different arc of the same planet. The canvas
-          // just kept showing its original baked-in crater/hill pattern
-          // pasted at the new screen position, which reads as "detail looks
-          // flat/static regardless of panning" even though the underlying
-          // per-pixel sampling math (see the arcCulled branch above) is
-          // correct for whichever single build actually ran.
-          //
-          // Fix: key on the actual arc range so a genuine pan/zoom that
-          // changes what's visible invalidates and rebuilds this canvas.
-          // Rounded to ~0.01 rad (~0.6°) so we don't rebuild on meaningless
-          // sub-degree jitter — still far finer than any visible seam.
-          //
-          // This canvas can be up to 1024×1024 pixels, each doing trig +
-          // texture sampling — genuinely expensive to rebuild, which is
-          // exactly the kind of per-frame cost the terrN settle-timer above
-          // was built to avoid during active pan/zoom. So reuse the same
-          // _settled flag here: keep showing the last-built (possibly
-          // slightly stale/offset) canvas while the gesture is still moving,
-          // and only let the arc key advance — triggering a real rebuild —
-          // once the view has settled. The scheduled settle-timer redraw
-          // above already guarantees a follow-up frame fires shortly after
-          // motion stops, so this reliably catches up within ~150ms.
           const _liveArcKeyPart = (terrRes && terrRes.arcCulled)
             ? `${terrRes.arcStart.toFixed(2)},${terrRes.arcEnd.toFixed(2)}`
             : (terrRes ? 'full' : 'none');
@@ -3244,9 +4594,17 @@ function _drawViewportNow(){
           const _arcKeyPart = _settled
             ? (drawViewport._lastArcKey[name] = _liveArcKeyPart)
             : (drawViewport._lastArcKey[name] || _liveArcKeyPart);
-          const cKey = `sAB3|${name}|${radius_m.toFixed(0)}|${saName}|${sbName}|${layerM}|${maxFadeV}|${minFadeV}|${N}|${TEX_SZ}|${blendArr?1:0}|${_arcKeyPart}|${saAbsX}|${saAbsY}|${sbAbsX}|${sbAbsY}|${_lodA}|${_lodB}|${_surfSZ}`;
+          const _texSzKey = `${saImg?saImg._spxSz:0}_${sbImg?sbImg._spxSz:0}`;
+          const _surfKeyBase = `sAB4|${name}|${radius_m.toFixed(0)}|${_surfMaxM.toFixed(0)}|${saName}|${sbName}|${layerM}|${maxFadeV}|${minFadeV}|${N}|${_texSzKey}|${blendArr?1:0}|${_arcKeyPart}|${saAbsX}|${saAbsY}|${sbAbsX}|${sbAbsY}|${_lodA}|${_lodB}`;
           if(!drawViewport._surfCache) drawViewport._surfCache = {};
           if(!drawViewport._surfCacheOrder) drawViewport._surfCacheOrder = [];
+
+          const _surfSZ = _pickLodPoT(
+            `surf|${name}`, _surfScreenDiam, _nativeSurfCap, _settled, 128, _nativeSurfCap,
+            (sz) => !!drawViewport._surfCache[`${_surfKeyBase}|${sz}`]
+          );
+          const _surfCx = _surfSZ / 2, _surfCy = _surfSZ / 2;
+          const cKey = `${_surfKeyBase}|${_surfSZ}`;
           let surfOff = drawViewport._surfCache[cKey];
 
           if(!surfOff){
@@ -3256,21 +4614,10 @@ function _drawViewportNow(){
             const imgData = sc.createImageData(_surfSZ, _surfSZ);
             const pix = imgData.data;
 
-            // Compute radial band bounds in surfOff pixels so ~85% of pixels outside
-            // the thin surface annulus skip Math.sqrt + Math.atan2 completely.
-            let _surfMinR = discR_px, _surfMaxR = discR_px + layerPx;
-            if(terrRes && terrRes.heights){
-              let _mnH = 0, _mxH = 0;
-              for(let _hi = 0; _hi < terrRes.heights.length; _hi++){
-                const _hh = terrRes.heights[_hi];
-                if(_hh < _mnH) _mnH = _hh;
-                if(_hh > _mxH) _mxH = _hh;
-              }
-              _surfMinR = discR_px * (1 + _mnH / radius_m);
-              _surfMaxR = discR_px * (1 + _mxH / radius_m) + layerPx;
-            }
-            const _dMin = Math.max(0, _surfMinR - 2);
-            const _dMax = _surfMaxR + 2;
+            const _mPerPx = _surfMaxM / _surfCx;
+            const _pxPerM_c = _surfCx / _surfMaxM;
+            const _dMin = Math.max(0, (radius_m + _mnH_m) * _pxPerM_c - 2);
+            const _dMax = _surfCx + 2;
             const _dMin2 = _dMin * _dMin, _dMax2 = _dMax * _dMax;
             const _pyMin = Math.max(0, Math.floor(_surfCy - _dMax));
             const _pyMax = Math.min(_surfSZ - 1, Math.ceil(_surfCy + _dMax));
@@ -3284,12 +4631,11 @@ function _drawViewportNow(){
                 const dx = px2 - _surfCx;
                 const distSq = dx * dx + dy2;
                 if(distSq < _dMin2 || distSq > _dMax2) continue;
-                const distPx = Math.sqrt(distSq);
+                const distM = Math.sqrt(distSq) * _mPerPx;
 
-                // Terrain radius at this angle (pixels)
-                const rawAngle = Math.atan2(-dy, dx); // trig angle, always 0..2π
+                const rawAngle = Math.atan2(-dy, dx);
                 const angle01  = ((rawAngle / (Math.PI*2)) + 1) % 1;
-                let surfR_px = discR_px;
+                let surfR_m = radius_m;
                 if(terrRes && terrRes.heights){
                   const hN = terrRes.heights.length;
                   let hIdx;
@@ -3299,7 +4645,6 @@ function _drawViewportNow(){
                     while (a < terrRes.arcStart) a += TWO_PI;
                     while (a > terrRes.arcEnd) a -= TWO_PI;
                     if (a < terrRes.arcStart || a > terrRes.arcEnd) {
-                      surfR_px = discR_px;
                       hIdx = null;
                     } else {
                       const arcSpanLocal = terrRes.arcEnd - terrRes.arcStart;
@@ -3314,16 +4659,14 @@ function _drawViewportNow(){
                     const hHi  = terrRes.arcCulled ? Math.min(hN - 1, hLo + 1) : (hLo + 1) % hN;
                     const hFrac = hIdx - Math.floor(hIdx);
                     const h = terrRes.heights[hLo] * (1-hFrac) + terrRes.heights[hHi] * hFrac;
-                    surfR_px = discR_px * (1 + h / radius_m);
+                    surfR_m = radius_m + h;
                   }
                 }
-                const outerR_px = surfR_px + layerPx;
+                const outerR_m = surfR_m + layerM;
 
-                // Only paint pixels in the surface layer band
-                if(distPx < surfR_px || distPx > outerR_px) continue;
+                if(distM < surfR_m || distM > outerR_m) continue;
 
-                // depthT: 0 at outer edge (surface top), 1 at inner edge (surface base)
-                const depthT = layerPx > 0 ? (outerR_px - distPx) / layerPx : 0;
+                const depthT = layerM > 0 ? (outerR_m - distM) / layerM : 0;
                 const fade   = minFadeV + (maxFadeV - minFadeV) * (1 - depthT);
                 if(fade < 0.005) continue;
 
@@ -3359,95 +4702,36 @@ function _drawViewportNow(){
             }
           }
 
-          ctx2.save();
-          ctx2.globalAlpha *= surfFade;
-          ctx2.globalCompositeOperation = 'multiply';
-          ctx2.imageSmoothingEnabled = true;
-          ctx2.imageSmoothingQuality = _zoomSettled ? 'high' : 'low';
-          ctx2.drawImage(surfOff,
-            sp.x - _surfCx, sp.y - _surfCy, _surfSZ, _surfSZ);
-          ctx2.restore();
+          // Draw only the visible screen sub-rect of surfOff
+          const _sDx = Math.max(sp.x - _surfDrawHalf, -1);
+          const _sDy = Math.max(sp.y - _surfDrawHalf, -1);
+          const _sDw = Math.min(sp.x + _surfDrawHalf, W + 1) - _sDx;
+          const _sDh = Math.min(sp.y + _surfDrawHalf, H + 1) - _sDy;
+          if(_sDw > 0 && _sDh > 0){
+            const _sToSrc = _surfSZ / (_surfDrawHalf * 2);
+            const _sSx = Math.max(0, (_sDx - (sp.x - _surfDrawHalf)) * _sToSrc);
+            const _sSy = Math.max(0, (_sDy - (sp.y - _surfDrawHalf)) * _sToSrc);
+            const _sSw = Math.min(_surfSZ - _sSx, _sDw * _sToSrc);
+            const _sSh = Math.min(_surfSZ - _sSy, _sDh * _sToSrc);
+            if(_sSw > 0 && _sSh > 0){
+              ctx2.save();
+              ctx2.globalAlpha *= surfFade;
+              ctx2.globalCompositeOperation = 'multiply';
+              ctx2.imageSmoothingEnabled = true;
+              ctx2.imageSmoothingQuality = _zoomSettled ? 'high' : 'low';
+              ctx2.drawImage(surfOff, _sSx, _sSy, _sSw, _sSh, _sDx, _sDy, _sDw, _sDh);
+              ctx2.restore();
+            }
+          }
         }
       }
     }
 
-    if(envFlags.water && atmoFade > 0 && b.data.WATER_DATA){
+    if(!mapViewMode && envFlags.water && atmoFade > 0 && b.data.WATER_DATA){
       const WD = b.data.WATER_DATA;
       const maskTex = WD.oceanMaskTexture;
       const maskImg = maskTex && maskTex !== 'None' && textureCache[maskTex];
       if(maskImg && maskImg.complete && maskImg.naturalWidth > 0){
-        const sandC   = WD.sand    || {r:.9, g:.86,b:.81,a:1};
-        const shalC   = WD.shallow || {r:.1, g:.68,b:1,  a:.4};
-        const deepC   = WD.deep    || {r:.1, g:.15,b:.55,a:1};
-        const cacheKey = maskTex + '|' + _surfaceSZ()
-          + [sandC.r,sandC.g,sandC.b,sandC.a,shalC.r,shalC.g,shalC.b,shalC.a,
-             deepC.r,deepC.g,deepC.b,deepC.a].map(v=>v.toFixed(3)).join(',');
-        if(!drawViewport._waterCache) drawViewport._waterCache = {};
-        let wCanvas = _objCacheGet(drawViewport._waterCache, cacheKey);
-        if(!wCanvas){
-          const SZ = _surfaceSZ();
-          wCanvas = document.createElement('canvas');
-          wCanvas.width = wCanvas.height = SZ;
-          const wx2 = wCanvas.getContext('2d');
-          // Draw the mask into an offscreen canvas to read pixels
-          const mc = document.createElement('canvas');
-          mc.width = mc.height = SZ;
-          const mx2 = mc.getContext('2d');
-          mx2.drawImage(maskImg, 0, 0, SZ, SZ);
-          const mData = mx2.getImageData(0, 0, SZ, SZ).data;
-          // Build output image
-          const oData = wx2.createImageData(SZ, SZ);
-          const od = oData.data;
-          // The ocean mask is an azimuthal disc projection: 0=open ocean, 128=coastline,
-          // 255=land interior.  The coastal gradient on the water side spans roughly
-          // maskVal 114-127 (~7-10px wide at 512px canvas resolution).
-          //
-          // FIX (Bug 2): the previous code used thresholds 116/124 which exposed too
-          // wide a visible fringe of cyan/shallow colour.  Inspecting the vanilla Earth
-          // mask and comparing to in-game screenshots reveals the water should appear
-          // almost entirely as flat deep colour from orbit — only the last ~3-4 value
-          // steps immediately before the 128 coast boundary should show any transition.
-          //
-          // Correct thresholds confirmed by pixel analysis of Earth_OceanMask_V2.png:
-          //   0   – 123 : flat deep colour  (open ocean + most of coastal gradient)
-          //   124 – 125 : deep → shallow blend  (~2px, nearly invisible)
-          //   126 – 127 : shallow → sand blend  (~1-2px, barely a pixel fringe)
-          //
-          // The shallow colour's own alpha (e.g. Earth's shallow.a = 0.4) is correctly
-          // preserved here.  The extra opacity_Surface global scale is applied at draw
-          // time via globalAlpha, keeping the two knobs independent.
-          const cx = SZ/2, cy = SZ/2, cr = SZ/2;
-          for(let py=0; py<SZ; py++){
-            for(let px2=0; px2<SZ; px2++){
-              const dx = px2-cx, dy = py-cy;
-              if(dx*dx+dy*dy > cr*cr) continue; // outside inscribed circle — skip
-              const idx = (py*SZ+px2)*4;
-              const maskVal = mData[idx];
-              if(maskVal >= 128) continue; // land — skip
-              let r2,g2,b2,a2;
-              if(maskVal < 124){
-                // Open ocean — flat deep colour (the vast majority of water pixels)
-                r2=deepC.r; g2=deepC.g; b2=deepC.b; a2=deepC.a;
-              } else if(maskVal < 126){
-                // Narrow deep→shallow fringe (~2 value steps right at the coast)
-                const t=(maskVal-124)/2;
-                r2=deepC.r+(shalC.r-deepC.r)*t; g2=deepC.g+(shalC.g-deepC.g)*t;
-                b2=deepC.b+(shalC.b-deepC.b)*t; a2=deepC.a+(shalC.a-deepC.a)*t;
-              } else {
-                // Shore pixel — shallow→sand (~2 value steps, right at land edge)
-                const t=(maskVal-126)/2;
-                r2=shalC.r+(sandC.r-shalC.r)*t; g2=shalC.g+(sandC.g-shalC.g)*t;
-                b2=shalC.b+(sandC.b-shalC.b)*t; a2=shalC.a+(sandC.a-shalC.a)*t;
-              }
-              od[idx]   = Math.round(r2*255);
-              od[idx+1] = Math.round(g2*255);
-              od[idx+2] = Math.round(b2*255);
-              od[idx+3] = Math.round(Math.min(1,a2)*255);
-            }
-          }
-          wx2.putImageData(oData, 0, 0);
-          _objCacheSet(drawViewport._waterCache, cacheKey, wCanvas, 24);
-        }
         let wtCutout = b.data.TERRAIN_DATA?.TERRAIN_TEXTURE_DATA?.planetTextureCutout  ?? 1;
         let wtRotDeg = b.data.TERRAIN_DATA?.TERRAIN_TEXTURE_DATA?.planetTextureRotation ?? 0;
         if(selectedBody === name && !liveSync._filling){
@@ -3462,19 +4746,106 @@ function _drawViewportNow(){
         const waterAlpha = Math.min(1, (WD.opacity_Surface ?? 0.8));
         const wtClipR = Math.max(r, physR_px);
         if(sp.x + wtClipR > 0 && sp.x - wtClipR < W && sp.y + wtClipR > 0 && sp.y - wtClipR < H){
+          const sandC   = WD.sand    || {r:.9, g:.86,b:.81,a:1};
+          const shalC   = WD.shallow || {r:.1, g:.68,b:1,  a:.4};
+          const deepC   = WD.deep    || {r:.1, g:.15,b:.55,a:1};
+          const colorSig = [sandC.r,sandC.g,sandC.b,sandC.a,shalC.r,shalC.g,shalC.b,shalC.a,
+                            deepC.r,deepC.g,deepC.b,deepC.a].map(v=>v.toFixed(3)).join(',');
+          if(!drawViewport._waterCache) drawViewport._waterCache = {};
+          const nativeWaterMax = Math.max(maskImg.naturalWidth, maskImg.naturalHeight);
+          const _waterUserCap = (typeof getTextureResLimitCap === 'function') ? getTextureResLimitCap() : Infinity;
+          const _waterCap = Math.min(nativeWaterMax, _waterUserCap);
+          // Power-of-2 waterMask LOD (128, 256, 512, 1024, ...) capped at native texture size
+          // and optional user resolution limit, with settle-gated upgrades and hysteresis.
+          const SZ = _pickLodPoT(
+            `water|${name}|${maskTex}`, wtDrawHalf * 2, nativeWaterMax, _settled, 128, _waterCap,
+            (sz) => !!drawViewport._waterCache[`${maskTex}|${sz}|${colorSig}`]
+          );
+          const cacheKey = `${maskTex}|${SZ}|${colorSig}`;
+          let wCanvas = _objCacheGet(drawViewport._waterCache, cacheKey);
+          if(!wCanvas){
+            wCanvas = document.createElement('canvas');
+            wCanvas.width = wCanvas.height = SZ;
+            const wx2 = wCanvas.getContext('2d');
+            const mc = document.createElement('canvas');
+            mc.width = mc.height = SZ;
+            const mx2 = mc.getContext('2d');
+            mx2.drawImage(maskImg, 0, 0, SZ, SZ);
+            const mData = mx2.getImageData(0, 0, SZ, SZ).data;
+            const oData = wx2.createImageData(SZ, SZ);
+            const od = oData.data;
+            const cx = SZ/2, cy = SZ/2, cr = SZ/2;
+            const cr2 = cr * cr;
+            for(let py=0; py<SZ; py++){
+              const dy = py - cy;
+              const dy2 = dy * dy;
+              for(let px2=0; px2<SZ; px2++){
+                const dx = px2 - cx;
+                if(dx*dx + dy2 > cr2) continue;
+                const idx = (py*SZ + px2)*4;
+                const maskVal = mData[idx];
+                if(maskVal >= 128) continue;
+                let r2,g2,b2,a2;
+                if(maskVal < 124){
+                  r2=deepC.r; g2=deepC.g; b2=deepC.b; a2=deepC.a;
+                } else if(maskVal < 126){
+                  const t=(maskVal-124)/2;
+                  r2=deepC.r+(shalC.r-deepC.r)*t; g2=deepC.g+(shalC.g-deepC.g)*t;
+                  b2=deepC.b+(shalC.b-deepC.b)*t; a2=deepC.a+(shalC.a-deepC.a)*t;
+                } else {
+                  const t=(maskVal-126)/2;
+                  r2=shalC.r+(sandC.r-shalC.r)*t; g2=shalC.g+(sandC.g-shalC.g)*t;
+                  b2=shalC.b+(sandC.b-shalC.b)*t; a2=shalC.a+(sandC.a-shalC.a)*t;
+                }
+                od[idx]   = Math.round(r2*255);
+                od[idx+1] = Math.round(g2*255);
+                od[idx+2] = Math.round(b2*255);
+                od[idx+3] = Math.round(Math.min(1,a2)*255);
+              }
+            }
+            wx2.putImageData(oData, 0, 0);
+            _objCacheSet(drawViewport._waterCache, cacheKey, wCanvas, 32);
+          }
+
           ctx2.save();
           _clipCircleFast(ctx2, sp, wtClipR, W, H, diagPx);
           ctx2.globalAlpha *= waterAlpha;
           ctx2.translate(sp.x, sp.y);
           ctx2.rotate(wtRotRad);
-          ctx2.drawImage(wCanvas, -wtDrawHalf, -wtDrawHalf, wtDrawHalf*2, wtDrawHalf*2);
+          // Screen-bounds UV crop in rotated local space so zoomed-in water skips off-screen pixels
+          { const cosR = Math.cos(-wtRotRad), sinR = Math.sin(-wtRotRad);
+            const corners = [[0,0],[W,0],[0,H],[W,H]];
+            let lxMn=Infinity,lxMx=-Infinity,lyMn=Infinity,lyMx=-Infinity;
+            for (const [ccx,ccy] of corners) {
+              const lx = ccx - sp.x, ly = ccy - sp.y;
+              const rx = cosR*lx - sinR*ly, ry = sinR*lx + cosR*ly;
+              if(rx<lxMn)lxMn=rx; if(rx>lxMx)lxMx=rx;
+              if(ry<lyMn)lyMn=ry; if(ry>lyMx)lyMx=ry;
+            }
+            const dx = Math.max(-wtDrawHalf, lxMn - 1), dy = Math.max(-wtDrawHalf, lyMn - 1);
+            const dw = Math.min(wtDrawHalf, lxMx + 1) - dx, dh = Math.min(wtDrawHalf, lyMx + 1) - dy;
+            if (dw > 0 && dh > 0) {
+              const toSrc = SZ / (wtDrawHalf * 2);
+              const sx = Math.max(0, (dx + wtDrawHalf) * toSrc);
+              const sy = Math.max(0, (dy + wtDrawHalf) * toSrc);
+              const sw = Math.min(SZ - sx, dw * toSrc);
+              const sh = Math.min(SZ - sy, dh * toSrc);
+              if (sw > 0 && sh > 0){
+                ctx2.drawImage(wCanvas, sx, sy, sw, sh, dx, dy, dw, dh);
+                if(waterAlpha > 0.01){
+                  _waterDrawn = true;
+                  _waterEdgeInfo = { maskTex, maskImg, wtRotRad, wtCutoutAbs, wtClipR, wtDrawHalf };
+                }
+              }
+            }
+          }
           ctx2.restore();
         }
       }
     }
 
     // ── Terrain Texture C — tiled close-up detail overlay ──────────────────
-    if(envFlags.surface && b.data.TERRAIN_DATA && !_arcInfo?.offscreen){
+    if(!mapViewMode && envFlags.surface && b.data.TERRAIN_DATA && !_arcInfo?.offscreen){
       const TTD = b.data.TERRAIN_DATA.TERRAIN_TEXTURE_DATA;
       const tcName = TTD?.terrainTexture_C;
       const tcSize = TTD?.terrainTextureSize_C;
@@ -3498,16 +4869,29 @@ function _drawViewportNow(){
           ctx2.globalCompositeOperation = 'multiply';
           const _detailFracC = Math.max(0.05, _effectiveDetailFrac(name));
           const _tcSrc = (() => {
-            if(_detailFracC >= 1) return tcImg;
-            const _tcSz = Math.max(4, Math.round(tcImg.naturalWidth * _detailFracC));
-            const _tcSzH = Math.max(4, Math.round(tcImg.naturalHeight * _detailFracC));
-            const _ckC = `tcDown|${tcName}|${_tcSz}|${_tcSzH}`;
+            const natW = tcImg.naturalWidth, natH = tcImg.naturalHeight;
+            const natMax = Math.max(natW, natH);
+            const _tcUserCap = (typeof getTextureResLimitCap === 'function') ? getTextureResLimitCap() : Infinity;
+            const _tcCap = Math.min(natMax, _tcUserCap);
+            const tileScreenMax = Math.max(tileW_px, tileH_px) * _detailFracC;
             if(!drawViewport._tcDownCache) drawViewport._tcDownCache = {};
+            const targetPoT = _pickLodPoT(
+              `tc|${name}|${tcName}`, tileScreenMax, natMax, _settled, 128, _tcCap,
+              (sz) => sz >= natMax || !!drawViewport._tcDownCache[`tcDown|${tcName}|${sz}`]
+            );
+            if(targetPoT >= natMax) return tcImg;
+            const _ckC = `tcDown|${tcName}|${targetPoT}`;
             let _dc = _objCacheGet(drawViewport._tcDownCache, _ckC);
             if(!_dc){
+              const sc = targetPoT / natMax;
+              const _tcSz = Math.max(4, Math.round(natW * sc));
+              const _tcSzH = Math.max(4, Math.round(natH * sc));
               _dc = document.createElement('canvas');
               _dc.width = _tcSz; _dc.height = _tcSzH;
-              _dc.getContext('2d').drawImage(tcImg, 0, 0, _tcSz, _tcSzH);
+              const dCtx = _dc.getContext('2d');
+              dCtx.imageSmoothingEnabled = true;
+              dCtx.imageSmoothingQuality = 'high';
+              dCtx.drawImage(tcImg, 0, 0, _tcSz, _tcSzH);
               _objCacheSet(drawViewport._tcDownCache, _ckC, _dc, 32);
             }
             return _dc;
@@ -3535,7 +4919,7 @@ function _drawViewportNow(){
       }
     }
     // ── SFS-accurate body edge / limb shading ────────────────────────────────
-    if(envFlags.edgeShading !== false && _effectiveHasTerrain && !_isVfxZero && !b.isCenter &&
+    if(!mapViewMode && envFlags.edgeShading !== false && (_effectiveHasTerrain || _waterDrawn) && !_isVfxZero && !b.isCenter &&
        b.preset !== 'star' && b.preset !== 'blackhole' && b.preset !== 'barycentre' &&
        physR_px >= 6 && !_frameTerr?.interiorSolid){
       const _dispEdgeR = Math.max(r, physR_px);
@@ -3563,7 +4947,16 @@ function _drawViewportNow(){
       if(_sunDist > 1e-6){ _sunDx /= _sunDist; _sunDy /= _sunDist; }
       else { _sunDx = -0.6; _sunDy = -0.8; }
 
-      const _edgeTcp = envFlags.heightmaps && (_frameTerr?.path || (physR_px > terrainDrawThreshold && _terrainClipPath(b, name, sp, _dispEdgeR, _edgeR_m, terrN, _arcInfo)));
+      let _edgeTcp = envFlags.heightmaps && (_frameTerr?.path || (physR_px > terrainDrawThreshold && _terrainClipPath(b, name, sp, _dispEdgeR, _edgeR_m, terrN, _arcInfo)));
+      // When water is rendered, terrain may be lowered below sea level (e.g. WATER_DATA.lowerTerrain).
+      // Expand the edge-shading clip silhouette to the union of terrain and sea-level water so
+      // ocean limbs receive the exact same darkening without clipping at the submerged seabed.
+      if(_edgeTcp && _waterDrawn && _waterEdgeInfo && _frameTerr){
+        if(_bodyWaterUnionPath === undefined){
+          _bodyWaterUnionPath = _buildWaterUnionEdgePath(sp, _dispEdgeR, _edgeR_m, _frameTerr, _waterEdgeInfo, W, H);
+        }
+        if(_bodyWaterUnionPath) _edgeTcp = _bodyWaterUnionPath;
+      }
 
       ctx2.save();
       if(_edgeTcp){
@@ -3611,7 +5004,7 @@ function _drawViewportNow(){
     }
 
     // ── Cloud texture band — SFS Atmosphere.cs renders CLOUDS + GRADIENT on SortingLayer "Back" at GRADIENT.positionZ ──
-    if(envFlags.clouds && _atmoProj.visible){
+    if(!mapViewMode && envFlags.clouds && _atmoProj.visible){
       const CLD = b.data.ATMOSPHERE_VISUALS_DATA?.CLOUDS;
       if(CLD && CLD.texture && CLD.texture !== 'None'){
         const srcImg = textureCache[CLD.texture];
@@ -3634,8 +5027,14 @@ function _drawViewportNow(){
             const cldThr = 2;
             if(Number.isFinite(atmoDisk_px) && atmoDisk_px >= cldThr &&
                _atmoSp.x + outer_px > 0 && _atmoSp.x - outer_px < W && _atmoSp.y + outer_px > 0 && _atmoSp.y - outer_px < H){
-              const cldFade = Math.max(0, Math.min(1, (atmoDisk_px - cldThr) / Math.max(cldThr, 0.01)));
-              if(cldFade > 0){
+              let cldFade = Math.max(0, Math.min(1, (atmoDisk_px - cldThr) / Math.max(cldThr, 0.01)));
+              // Negative GRADIENT.positionZ puts the cloud layer in front of z=0;
+              // fade smoothly to 0 as camera view distance zooms past |positionZ|.
+              if(_atmoGradZ < 0){
+                const _cldAbsZ = Math.abs(_atmoGradZ);
+                cldFade *= Math.max(0, Math.min(1, (_viewDist_m - _cldAbsZ) / Math.max(1, _cldAbsZ * 0.5)));
+              }
+              if(cldFade > 0.01){
                 const baseAlpha = Math.min(rawAlpha, 1) * cldFade;
                 const numTiles = Math.max(1, Math.ceil((R_eff_px + startH_m) * 6.283185307 / widthM - 1e-6));
                 const cloudSizeY = (R_eff_px + gradH_cld) / cloudH_m;
@@ -3644,130 +5043,256 @@ function _drawViewportNow(){
                 if(!drawViewport._cldDbg) drawViewport._cldDbg = {};
                 if(!drawViewport._cldDbg[name]){ drawViewport._cldDbg[name]=true; console.log(`[CLD] ${name}: R=${R_eff_px}, startH=${startH_m}, cloudH=${cloudH_m}, gradH=${gradH_cld}, numTiles=${numTiles}, cloudSizeY=${cloudSizeY.toFixed(3)}, cloudStartY=${cloudStartY_val.toFixed(3)} | PIXELS: physR_px=${physR_px.toFixed(2)}, atmoDisk_px=${atmoDisk_px.toFixed(2)}, outer/inner ratio=${(atmoDisk_px/Math.max(1e-6,inner_px)).toFixed(4)} (theoretical (R+gradH)/R=${(atmoOuter_m/R_eff_px).toFixed(4)})`); }
 
-                const targetCldSZ = _surfaceSZ();
-                const cldSZ = _zoomSettled ? targetCldSZ : Math.min(512, targetCldSZ);
-                const cacheKey = 'cld9:' + CLD.texture
-                                + '|' + R_eff_px.toFixed(1)
-                                + '|' + gradH_cld.toFixed(1)
-                                + '|' + startH_m.toFixed(1)
-                                + '|' + cloudH_m.toFixed(1)
-                                + '|' + numTiles
-                                + '|' + cloudSizeY.toFixed(3)
-                                + '|' + cldSZ
-                                + '|' + window._cldDebug.radialFlip
-                                + '|' + window._cldDebug.vInputFlip
-                                + '|' + window._cldDebug.angularFlip
-                                + '|' + window._cldDebug.scaleY
-                                + '|' + window._cldDebug.offsetY
-                                + '|' + window._cldDebug.wrapMode
-                                + '|' + window._cldDebug.formulaMode;
-                if(!drawViewport._cloudCache) drawViewport._cloudCache = {};
-                let wc = _objCacheGet(drawViewport._cloudCache, cacheKey);
-                if(!wc){
-                  const SZ = cldSZ;
-                  wc = document.createElement('canvas');
-                  wc.width = wc.height = SZ;
-                  const wctx = wc.getContext('2d');
-
-                  if(!drawViewport._cloudSrcCache) drawViewport._cloudSrcCache = {};
-                  let cldSrc = _objCacheGet(drawViewport._cloudSrcCache, CLD.texture);
-                  if(!cldSrc){
-                    const sc = document.createElement('canvas');
-                    sc.width = srcImg.naturalWidth; sc.height = srcImg.naturalHeight;
-                    sc.getContext('2d').drawImage(srcImg, 0, 0);
-                    cldSrc = {
-                      sd: sc.getContext('2d').getImageData(0, 0, sc.width, sc.height).data,
-                      tw: sc.width, th: sc.height
-                    };
-                    _objCacheSet(drawViewport._cloudSrcCache, CLD.texture, cldSrc, 24);
-                  }
-                  const { sd, tw, th } = cldSrc;
-
-                  const od = wctx.createImageData(SZ, SZ);
-                  const out = od.data;
-                  const outerN = SZ / 2;
-                  const innerN = outerN * (inner_px / atmoDisk_px);
-                  const edgeFade = 1.5;
-                  const _lut = _getPolarLUT(SZ), _lutRad = _lut.rad, _lutU = _lut.uu;
-                  const dbg = window._cldDebug;
-                  const _isEarthCloudsExempt = (CLD.texture === 'Earth_Clouds');
-                  const cloudH_mEff = cloudH_m;
-                  const cloudSizeYEff = cloudSizeY;
-                  const _angFlip = dbg.angularFlip;
-                  const _radFlip = dbg.radialFlip;
-                  const _fMode = dbg.formulaMode;
-                  const _wMode = dbg.wrapMode;
-                  const _vInFlip = dbg.vInputFlip;
-                  const _dbgScaleY = dbg.scaleY;
-                  const _dbgOffsetY = dbg.offsetY;
-                  const _denomN = Math.max(1e-6, outerN - innerN);
-                  const _minDist = innerN - edgeFade;
-                  const _maxDist = outerN + edgeFade;
-                  const totalPx = SZ * SZ;
-
-                  for(let li = 0; li < totalPx; li++){
-                    const dist = _lutRad[li] * outerN;
-                    if(dist < _minDist || dist > _maxDist) continue;
-                    const innerAlpha = Math.min(1, (dist - _minDist) / edgeFade);
-                    const outerAlpha = Math.min(1, (_maxDist - dist) / edgeFade);
-                    const edgeA = Math.min(innerAlpha, outerAlpha);
-                    const v_disc = Math.max(0, Math.min(1, (outerN - dist) / _denomN));
-                    let v_raw;
-                    if(_fMode === 'exact'){
-                      const num = (R_eff_px + gradH_cld) - v_disc * (R_eff_px + startH_m + gradH_cld);
-                      v_raw = _dbgOffsetY + (1 - _dbgScaleY * (num / cloudH_mEff));
-                    } else if(_fMode === 'real'){
-                      const v_disc_input = _vInFlip ? (1 - v_disc) : v_disc;
-                      const csY = cloudSizeYEff * _dbgScaleY;
-                      const cStart = cloudStartY_val + _dbgOffsetY;
-                      v_raw = csY * (v_disc_input * (cStart + 1) - cStart);
-                    } else {
-                      const v_disc_input = _vInFlip ? (1 - v_disc) : v_disc;
-                      v_raw = _dbgOffsetY + v_disc_input * cloudSizeYEff * _dbgScaleY;
-                    }
-                    let v_frac = (_isEarthCloudsExempt || _wMode === 'clamp')
-                      ? Math.max(0, Math.min(1, v_raw))
-                      : v_raw - Math.floor(v_raw);
-                    if(_radFlip) v_frac = 1 - v_frac;
-                    const ang = _angFlip ? _lutU[li] : ((1 - _lutU[li]) % 1);
-                    const u = (ang * numTiles) % 1;
-                    const sx = Math.min(tw - 1, Math.floor(u * tw));
-                    const texRowF = v_frac * (th - 1);
-                    const sy0 = Math.min(th - 1, Math.max(0, Math.floor(texRowF)));
-                    const sy1 = Math.min(th - 1, sy0 + 1);
-                    const fy  = texRowF - sy0;
-                    const si0 = (sy0 * tw + sx) * 4;
-                    const si1 = (sy1 * tw + sx) * 4;
-                    const oi = li * 4;
-                    out[oi]     = sd[si0]     + (sd[si1]     - sd[si0])     * fy + 0.5 | 0;
-                    out[oi + 1] = sd[si0 + 1] + (sd[si1 + 1] - sd[si0 + 1]) * fy + 0.5 | 0;
-                    out[oi + 2] = sd[si0 + 2] + (sd[si1 + 2] - sd[si0 + 2]) * fy + 0.5 | 0;
-                    const a0 = sd[si0 + 3], a1 = sd[si1 + 3];
-                    out[oi + 3] = Math.round((a0 + (a1 - a0) * fy) * edgeA);
-                  }
-                  wctx.putImageData(od, 0, 0);
-                  _objCacheSet(drawViewport._cloudCache, cacheKey, wc, 32);
-                }
-
-                // Viewport-crop the cloud disc blit so close-up views only rasterize visible pixels
                 const fullD = outer_px * 2;
                 const discL = _atmoSp.x - outer_px, discT = _atmoSp.y - outer_px;
                 const dstX = Math.max(0, discL), dstY = Math.max(0, discT);
                 const dstW = Math.min(W, discL + fullD) - dstX;
                 const dstH = Math.min(H, discT + fullD) - dstY;
                 if(dstW > 0 && dstH > 0){
-                  _runDepth(0, 0, _atmoGradZ, 3, () => {
-                    const scaleC = wc.width / fullD;
-                    ctx2.save();
-                    ctx2.globalAlpha *= baseAlpha;
-                    ctx2.imageSmoothingEnabled = true;
-                    ctx2.imageSmoothingQuality = _zoomSettled ? 'high' : 'low';
-                    ctx2.globalCompositeOperation = 'source-over';
-                    ctx2.drawImage(wc,
-                      (dstX - discL) * scaleC, (dstY - discT) * scaleC, dstW * scaleC, dstH * scaleC,
-                      dstX, dstY, dstW, dstH);
-                    ctx2.restore();
-                  });
+                  // Power-of-2 cloud LOD (128, 256, 512, 1024, 2048, ...) capped at native
+                  // cloud texture resolution (accounting for angular tiling) and optional user limit.
+                  const twNative = srcImg.naturalWidth, thNative = srcImg.naturalHeight;
+                  const nativeCloudMax = numTiles > 1
+                    ? Math.min(8192, Math.max(twNative, thNative, Math.round((twNative * numTiles) / Math.PI)))
+                    : Math.max(twNative, thNative);
+                  const _cldUserCap = (typeof getTextureResLimitCap === 'function') ? getTextureResLimitCap() : Infinity;
+                  const _cldCap = Math.min(nativeCloudMax, _cldUserCap);
+
+                  const cacheKeyBase = 'cld9:' + CLD.texture
+                                  + '|' + R_eff_px.toFixed(1)
+                                  + '|' + gradH_cld.toFixed(1)
+                                  + '|' + startH_m.toFixed(1)
+                                  + '|' + cloudH_m.toFixed(1)
+                                  + '|' + numTiles
+                                  + '|' + cloudSizeY.toFixed(3)
+                                  + '|' + window._cldDebug.radialFlip
+                                  + '|' + window._cldDebug.vInputFlip
+                                  + '|' + window._cldDebug.angularFlip
+                                  + '|' + window._cldDebug.scaleY
+                                  + '|' + window._cldDebug.offsetY
+                                  + '|' + window._cldDebug.wrapMode
+                                  + '|' + window._cldDebug.formulaMode;
+                  if(!drawViewport._cloudCache) drawViewport._cloudCache = {};
+                  const targetCldSZ = _pickLodPoT(
+                    `cld|${name}|${CLD.texture}`,
+                    fullD,
+                    nativeCloudMax,
+                    _settled,
+                    128,
+                    _cldCap,
+                    (sz) => sz <= 1024 && !!drawViewport._cloudCache[`${cacheKeyBase}|${sz}`]
+                  );
+
+                  const _getCldSrc = () => {
+                    if(!drawViewport._cloudSrcCache) drawViewport._cloudSrcCache = {};
+                    let cldSrc = _objCacheGet(drawViewport._cloudSrcCache, CLD.texture);
+                    if(!cldSrc){
+                      const sc = document.createElement('canvas');
+                      sc.width = srcImg.naturalWidth; sc.height = srcImg.naturalHeight;
+                      sc.getContext('2d').drawImage(srcImg, 0, 0);
+                      cldSrc = {
+                        sd: sc.getContext('2d').getImageData(0, 0, sc.width, sc.height).data,
+                        tw: sc.width, th: sc.height
+                      };
+                      _objCacheSet(drawViewport._cloudSrcCache, CLD.texture, cldSrc, 24);
+                    }
+                    return cldSrc;
+                  };
+
+                  if(targetCldSZ > 1024 && _camSettled && _settled){
+                    // High-res settled mode (>1024px): rasterize ONLY the visible viewport crop
+                    // at exact targetCldSZ density — crisp up to native/user cap without 4096x4096 RAM spikes.
+                    const tDstX = Math.max(0, Math.floor(discL));
+                    const tDstY = Math.max(0, Math.floor(discT));
+                    const tDstR = Math.min(W, Math.ceil(discL + fullD));
+                    const tDstB = Math.min(H, Math.ceil(discT + fullD));
+                    const tDstW = tDstR - tDstX;
+                    const tDstH = tDstB - tDstY;
+                    if(tDstW > 0 && tDstH > 0){
+                      const effScale = Math.min(1, targetCldSZ / fullD);
+                      const tileW = Math.max(1, Math.ceil(tDstW * effScale));
+                      const tileH = Math.max(1, Math.ceil(tDstH * effScale));
+                      if(!drawViewport._cloudTileCache) drawViewport._cloudTileCache = {};
+                      const tileKey = `${cacheKeyBase}|${targetCldSZ}|${_atmoSp.x.toFixed(1)}|${_atmoSp.y.toFixed(1)}|${outer_px.toFixed(1)}|${tDstX},${tDstY},${tileW}x${tileH}`;
+                      let tileCanvas = _objCacheGet(drawViewport._cloudTileCache, tileKey);
+                      if(!tileCanvas){
+                        const { sd, tw, th } = _getCldSrc();
+                        tileCanvas = document.createElement('canvas');
+                        tileCanvas.width = tileW; tileCanvas.height = tileH;
+                        const wctx = tileCanvas.getContext('2d');
+                        const od = wctx.createImageData(tileW, tileH);
+                        const out = od.data;
+                        const outerN = targetCldSZ / 2;
+                        const innerN = outerN * (inner_px / atmoDisk_px);
+                        const edgeFade = 1.5;
+                        const dbg = window._cldDebug;
+                        const _isEarthCloudsExempt = (CLD.texture === 'Earth_Clouds');
+                        const cloudH_mEff = cloudH_m;
+                        const cloudSizeYEff = cloudSizeY;
+                        const _angFlip = dbg.angularFlip;
+                        const _radFlip = dbg.radialFlip;
+                        const _fMode = dbg.formulaMode;
+                        const _wMode = dbg.wrapMode;
+                        const _vInFlip = dbg.vInputFlip;
+                        const _dbgScaleY = dbg.scaleY;
+                        const _dbgOffsetY = dbg.offsetY;
+                        const _denomN = Math.max(1e-6, outerN - innerN);
+                        const _minDist = innerN - edgeFade;
+                        const _maxDist = outerN + edgeFade;
+                        const invOuterPx = 1 / outer_px;
+                        const invTAU = 1 / (Math.PI * 2);
+                        const stepX = tDstW / tileW;
+                        const stepY = tDstH / tileH;
+
+                        for(let py = 0; py < tileH; py++){
+                          const dy = (tDstY + (py + 0.5) * stepY) - _atmoSp.y;
+                          const dy2 = dy * dy;
+                          const rowOff = py * tileW;
+                          for(let px = 0; px < tileW; px++){
+                            const dx = (tDstX + (px + 0.5) * stepX) - _atmoSp.x;
+                            const dist = Math.sqrt(dx * dx + dy2) * invOuterPx * outerN;
+                            if(dist < _minDist || dist > _maxDist) continue;
+                            const innerAlpha = Math.min(1, (dist - _minDist) / edgeFade);
+                            const outerAlpha = Math.min(1, (_maxDist - dist) / edgeFade);
+                            const edgeA = Math.min(innerAlpha, outerAlpha);
+                            const v_disc = Math.max(0, Math.min(1, (outerN - dist) / _denomN));
+                            let v_raw;
+                            if(_fMode === 'exact'){
+                              const num = (R_eff_px + gradH_cld) - v_disc * (R_eff_px + startH_m + gradH_cld);
+                              v_raw = _dbgOffsetY + (1 - _dbgScaleY * (num / cloudH_mEff));
+                            } else if(_fMode === 'real'){
+                              const v_disc_input = _vInFlip ? (1 - v_disc) : v_disc;
+                              const csY = cloudSizeYEff * _dbgScaleY;
+                              const cStart = cloudStartY_val + _dbgOffsetY;
+                              v_raw = csY * (v_disc_input * (cStart + 1) - cStart);
+                            } else {
+                              const v_disc_input = _vInFlip ? (1 - v_disc) : v_disc;
+                              v_raw = _dbgOffsetY + v_disc_input * cloudSizeYEff * _dbgScaleY;
+                            }
+                            let v_frac = (_isEarthCloudsExempt || _wMode === 'clamp')
+                              ? Math.max(0, Math.min(1, v_raw))
+                              : v_raw - Math.floor(v_raw);
+                            if(_radFlip) v_frac = 1 - v_frac;
+                            let a = Math.atan2(dy, dx) * invTAU; if(a < 0) a += 1;
+                            const uu = (1 - a) % 1;
+                            const ang = _angFlip ? uu : ((1 - uu) % 1);
+                            const u = (ang * numTiles) % 1;
+                            const sx = Math.min(tw - 1, Math.floor(u * tw));
+                            const texRowF = v_frac * (th - 1);
+                            const sy0 = Math.min(th - 1, Math.max(0, Math.floor(texRowF)));
+                            const sy1 = Math.min(th - 1, sy0 + 1);
+                            const fy  = texRowF - sy0;
+                            const si0 = (sy0 * tw + sx) * 4;
+                            const si1 = (sy1 * tw + sx) * 4;
+                            const oi = (rowOff + px) * 4;
+                            out[oi]     = sd[si0]     + (sd[si1]     - sd[si0])     * fy + 0.5 | 0;
+                            out[oi + 1] = sd[si0 + 1] + (sd[si1 + 1] - sd[si0 + 1]) * fy + 0.5 | 0;
+                            out[oi + 2] = sd[si0 + 2] + (sd[si1 + 2] - sd[si0 + 2]) * fy + 0.5 | 0;
+                            const a0 = sd[si0 + 3], a1 = sd[si1 + 3];
+                            out[oi + 3] = Math.round((a0 + (a1 - a0) * fy) * edgeA);
+                          }
+                        }
+                        wctx.putImageData(od, 0, 0);
+                        _objCacheSet(drawViewport._cloudTileCache, tileKey, tileCanvas, 8);
+                      }
+                      _runDepth(0, 0, _atmoGradZ, 3, () => {
+                        ctx2.save();
+                        ctx2.globalAlpha *= baseAlpha;
+                        ctx2.imageSmoothingEnabled = true;
+                        ctx2.imageSmoothingQuality = 'high';
+                        ctx2.globalCompositeOperation = 'source-over';
+                        ctx2.drawImage(tileCanvas, tDstX, tDstY, tDstW, tDstH);
+                        ctx2.restore();
+                      });
+                    }
+                  } else {
+                    const cldSZ = Math.min(1024, targetCldSZ);
+                    const cacheKey = `${cacheKeyBase}|${cldSZ}`;
+                    let wc = _objCacheGet(drawViewport._cloudCache, cacheKey);
+                    if(!wc){
+                      const SZ = cldSZ;
+                      wc = document.createElement('canvas');
+                      wc.width = wc.height = SZ;
+                      const wctx = wc.getContext('2d');
+                      const { sd, tw, th } = _getCldSrc();
+                      const od = wctx.createImageData(SZ, SZ);
+                      const out = od.data;
+                      const outerN = SZ / 2;
+                      const innerN = outerN * (inner_px / atmoDisk_px);
+                      const edgeFade = 1.5;
+                      const _lut = _getPolarLUT(SZ), _lutRad = _lut.rad, _lutU = _lut.uu;
+                      const dbg = window._cldDebug;
+                      const _isEarthCloudsExempt = (CLD.texture === 'Earth_Clouds');
+                      const cloudH_mEff = cloudH_m;
+                      const cloudSizeYEff = cloudSizeY;
+                      const _angFlip = dbg.angularFlip;
+                      const _radFlip = dbg.radialFlip;
+                      const _fMode = dbg.formulaMode;
+                      const _wMode = dbg.wrapMode;
+                      const _vInFlip = dbg.vInputFlip;
+                      const _dbgScaleY = dbg.scaleY;
+                      const _dbgOffsetY = dbg.offsetY;
+                      const _denomN = Math.max(1e-6, outerN - innerN);
+                      const _minDist = innerN - edgeFade;
+                      const _maxDist = outerN + edgeFade;
+                      const totalPx = SZ * SZ;
+
+                      for(let li = 0; li < totalPx; li++){
+                        const dist = _lutRad[li] * outerN;
+                        if(dist < _minDist || dist > _maxDist) continue;
+                        const innerAlpha = Math.min(1, (dist - _minDist) / edgeFade);
+                        const outerAlpha = Math.min(1, (_maxDist - dist) / edgeFade);
+                        const edgeA = Math.min(innerAlpha, outerAlpha);
+                        const v_disc = Math.max(0, Math.min(1, (outerN - dist) / _denomN));
+                        let v_raw;
+                        if(_fMode === 'exact'){
+                          const num = (R_eff_px + gradH_cld) - v_disc * (R_eff_px + startH_m + gradH_cld);
+                          v_raw = _dbgOffsetY + (1 - _dbgScaleY * (num / cloudH_mEff));
+                        } else if(_fMode === 'real'){
+                          const v_disc_input = _vInFlip ? (1 - v_disc) : v_disc;
+                          const csY = cloudSizeYEff * _dbgScaleY;
+                          const cStart = cloudStartY_val + _dbgOffsetY;
+                          v_raw = csY * (v_disc_input * (cStart + 1) - cStart);
+                        } else {
+                          const v_disc_input = _vInFlip ? (1 - v_disc) : v_disc;
+                          v_raw = _dbgOffsetY + v_disc_input * cloudSizeYEff * _dbgScaleY;
+                        }
+                        let v_frac = (_isEarthCloudsExempt || _wMode === 'clamp')
+                          ? Math.max(0, Math.min(1, v_raw))
+                          : v_raw - Math.floor(v_raw);
+                        if(_radFlip) v_frac = 1 - v_frac;
+                        const ang = _angFlip ? _lutU[li] : ((1 - _lutU[li]) % 1);
+                        const u = (ang * numTiles) % 1;
+                        const sx = Math.min(tw - 1, Math.floor(u * tw));
+                        const texRowF = v_frac * (th - 1);
+                        const sy0 = Math.min(th - 1, Math.max(0, Math.floor(texRowF)));
+                        const sy1 = Math.min(th - 1, sy0 + 1);
+                        const fy  = texRowF - sy0;
+                        const si0 = (sy0 * tw + sx) * 4;
+                        const si1 = (sy1 * tw + sx) * 4;
+                        const oi = li * 4;
+                        out[oi]     = sd[si0]     + (sd[si1]     - sd[si0])     * fy + 0.5 | 0;
+                        out[oi + 1] = sd[si0 + 1] + (sd[si1 + 1] - sd[si0 + 1]) * fy + 0.5 | 0;
+                        out[oi + 2] = sd[si0 + 2] + (sd[si1 + 2] - sd[si0 + 2]) * fy + 0.5 | 0;
+                        const a0 = sd[si0 + 3], a1 = sd[si1 + 3];
+                        out[oi + 3] = Math.round((a0 + (a1 - a0) * fy) * edgeA);
+                      }
+                      wctx.putImageData(od, 0, 0);
+                      _objCacheSet(drawViewport._cloudCache, cacheKey, wc, 32);
+                    }
+                    _runDepth(0, 0, _atmoGradZ, 3, () => {
+                      const scaleC = wc.width / fullD;
+                      ctx2.save();
+                      ctx2.globalAlpha *= baseAlpha;
+                      ctx2.imageSmoothingEnabled = true;
+                      ctx2.imageSmoothingQuality = _zoomSettled ? 'high' : 'low';
+                      ctx2.globalCompositeOperation = 'source-over';
+                      ctx2.drawImage(wc,
+                        (dstX - discL) * scaleC, (dstY - discT) * scaleC, dstW * scaleC, dstH * scaleC,
+                        dstX, dstY, dstW, dstH);
+                      ctx2.restore();
+                    });
+                  }
                 }
               }
             }
@@ -3777,7 +5302,8 @@ function _drawViewportNow(){
     }
 
     // ── FOG overlay (terrain/water material property on "Default" order 10) ──
-    if(envFlags.fog && !_arcInfo?.offscreen && atmoFade > 0 && b.data.TERRAIN_DATA && b.data.ATMOSPHERE_VISUALS_DATA?.FOG?.keys){
+    const _fogLodFade = Math.max(0, Math.min(1, (_atmoOuterPx - _atmoLod) / Math.max(_atmoLod, 0.01)));
+    if(!mapViewMode && envFlags.fog && !_arcInfo?.offscreen && _fogLodFade > 0 && (b.data.TERRAIN_DATA || b.data.WATER_DATA) && b.data.ATMOSPHERE_VISUALS_DATA?.FOG?.keys){
       const fogKeys = b.data.ATMOSPHERE_VISUALS_DATA.FOG.keys;
       if(fogKeys.length >= 1){
         const evalFog = (keys, dist) => {
@@ -3797,36 +5323,23 @@ function _drawViewportNow(){
           }
           return last.color || { r: 0, g: 0, b: 0, a: 0 };
         };
-        const fogColor = evalFog(fogKeys, bodyRadius_m) || {};
+        // Evaluate FOG dynamically using camera altitude + view distance relative to this body
+        // (mirrors SFS WorldView.cs altM + viewDistM, normalized by atmosphere difficulty multiplier).
+        const _bodyCamDist_m = Math.hypot(_camWorldCenter.x - wp.x, _camWorldCenter.y - wp.y) / Math.max(1e-30, scale);
+        const _bodyAlt_m = Math.max(0, _bodyCamDist_m - bodyRadius_m * radiusMult);
+        const _fogDist_m = (_bodyAlt_m + _viewDist_m) / Math.max(1e-6, _atmoMultDepth);
+        const fogColor = evalFog(fogKeys, _fogDist_m) || {};
         const fr = Number.isFinite(fogColor.r) ? fogColor.r : 0;
         const fg = Number.isFinite(fogColor.g) ? fogColor.g : 0;
         const fb = Number.isFinite(fogColor.b) ? fogColor.b : 0;
         const fa = Number.isFinite(fogColor.a) ? fogColor.a : 0;
-        const fogAlpha = Math.max(0, Math.min(1, fa * dbgFogOpacity));
+        const fogAlpha = Math.max(0, Math.min(1, fa * dbgFogOpacity * _fogLodFade));
         const fogR_px = _frameTerr?.maxRpx ? Math.max(physR_px, _frameTerr.maxRpx) : physR_px;
         if(fogAlpha > 0.005 && Number.isFinite(fogR_px) && fogR_px > 0.5 &&
            sp.x + fogR_px > 0 && sp.x - fogR_px < W && sp.y + fogR_px > 0 && sp.y - fogR_px < H){
           const frI = Math.max(0, Math.min(255, Math.round(fr*255)));
           const fgI = Math.max(0, Math.min(255, Math.round(fg*255)));
           const fbI = Math.max(0, Math.min(255, Math.round(fb*255)));
-          const fogCacheKey = 'fog:' + frI + ',' + fgI + ',' + fbI + ',' + fogAlpha.toFixed(4);
-          if(!drawViewport._fogCache) drawViewport._fogCache = {};
-          let fogCanvas = _objCacheGet(drawViewport._fogCache, fogCacheKey);
-          if(!fogCanvas){
-            const SZ = 256;
-            fogCanvas = document.createElement('canvas');
-            fogCanvas.width = fogCanvas.height = SZ;
-            const fCtx = fogCanvas.getContext('2d');
-            const half = SZ / 2;
-            const fogGrad = fCtx.createRadialGradient(half, half, 0, half, half, half);
-            fogGrad.addColorStop(0,    `rgba(${frI},${fgI},${fbI},0)`);
-            fogGrad.addColorStop(0.5,  `rgba(${frI},${fgI},${fbI},${(fogAlpha*0.25).toFixed(4)})`);
-            fogGrad.addColorStop(0.94, `rgba(${frI},${fgI},${fbI},${fogAlpha.toFixed(4)})`);
-            fogGrad.addColorStop(1.0,  `rgba(${frI},${fgI},${fbI},${fogAlpha.toFixed(4)})`);
-            fCtx.fillStyle = fogGrad;
-            fCtx.fillRect(0, 0, SZ, SZ);
-            _objCacheSet(drawViewport._fogCache, fogCacheKey, fogCanvas, 24);
-          }
           const fullD = fogR_px * 2;
           const discL = sp.x - fogR_px, discT = sp.y - fogR_px;
           const dstX = Math.max(0, discL), dstY = Math.max(0, discT);
@@ -3835,17 +5348,54 @@ function _drawViewportNow(){
           if(dstW > 0 && dstH > 0){
             _runDepth(1, 10, 0, 1, () => {
               ctx2.save();
-              ctx2.globalAlpha = 1;
               ctx2.globalCompositeOperation = 'source-over';
               if (_frameTerr?.path) {
-                _applyTerrainClip(ctx2, _frameTerr.path, sp, fogR_px);
+                let _fogClipPath = _frameTerr.path;
+                if (_waterDrawn && _waterEdgeInfo) {
+                  if (_bodyWaterUnionPath === undefined) {
+                    _bodyWaterUnionPath = _buildWaterUnionEdgePath(sp, Math.max(r, physR_px), _terrR_m, _frameTerr, _waterEdgeInfo, W, H);
+                  }
+                  if (_bodyWaterUnionPath) _fogClipPath = _bodyWaterUnionPath;
+                }
+                _applyTerrainClip(ctx2, _fogClipPath, sp, fogR_px);
               } else if (!_frameTerr?.interiorSolid) {
                 _clipCircleFast(ctx2, sp, fogR_px, W, H, diagPx);
               }
-              const scaleF = fogCanvas.width / fullD;
-              ctx2.drawImage(fogCanvas,
-                (dstX - discL) * scaleF, (dstY - discT) * scaleF, dstW * scaleF, dstH * scaleF,
-                dstX, dstY, dstW, dstH);
+              if(fogR_px <= 250000){
+                const fogGrad = ctx2.createRadialGradient(sp.x, sp.y, 0, sp.x, sp.y, fogR_px);
+                fogGrad.addColorStop(0,    `rgba(${frI},${fgI},${fbI},0)`);
+                fogGrad.addColorStop(0.5,  `rgba(${frI},${fgI},${fbI},${(fogAlpha*0.25).toFixed(4)})`);
+                fogGrad.addColorStop(0.94, `rgba(${frI},${fgI},${fbI},${fogAlpha.toFixed(4)})`);
+                fogGrad.addColorStop(1.0,  `rgba(${frI},${fgI},${fbI},${fogAlpha.toFixed(4)})`);
+                ctx2.fillStyle = fogGrad;
+                ctx2.fillRect(dstX, dstY, dstW, dstH);
+              } else {
+                const rgbKey = `${frI},${fgI},${fbI}`;
+                let fogCanvas = drawViewport._fogReuseCanvas;
+                if(!fogCanvas || fogCanvas.width !== 256 || fogCanvas.height !== 256){
+                  fogCanvas = document.createElement('canvas');
+                  fogCanvas.width = fogCanvas.height = 256;
+                  drawViewport._fogReuseCanvas = fogCanvas;
+                  drawViewport._fogReuseRGB = '';
+                }
+                if(drawViewport._fogReuseRGB !== rgbKey){
+                  const fCtx = fogCanvas.getContext('2d');
+                  fCtx.clearRect(0, 0, 256, 256);
+                  const fogGrad = fCtx.createRadialGradient(128, 128, 0, 128, 128, 128);
+                  fogGrad.addColorStop(0,    `rgba(${frI},${fgI},${fbI},0)`);
+                  fogGrad.addColorStop(0.5,  `rgba(${frI},${fgI},${fbI},0.25)`);
+                  fogGrad.addColorStop(0.94, `rgba(${frI},${fgI},${fbI},1)`);
+                  fogGrad.addColorStop(1.0,  `rgba(${frI},${fgI},${fbI},1)`);
+                  fCtx.fillStyle = fogGrad;
+                  fCtx.fillRect(0, 0, 256, 256);
+                  drawViewport._fogReuseRGB = rgbKey;
+                }
+                ctx2.globalAlpha *= fogAlpha;
+                const scaleF = fogCanvas.width / fullD;
+                ctx2.drawImage(fogCanvas,
+                  (dstX - discL) * scaleF, (dstY - discT) * scaleF, dstW * scaleF, dstH * scaleF,
+                  dstX, dstY, dstW, dstH);
+              }
               ctx2.restore();
             });
           }
@@ -3854,12 +5404,12 @@ function _drawViewportNow(){
     }
 
     // ── Front Clouds overlay (FRONT_CLOUDS_DATA) ──
-    if(envFlags.fclouds && b.data.FRONT_CLOUDS_DATA){
+    if(!mapViewMode && envFlags.fclouds && b.data.FRONT_CLOUDS_DATA){
       const FCD = b.data.FRONT_CLOUDS_DATA;
       const fcTex = FCD.cloudsTexture;
       const fcImg = fcTex && fcTex !== 'None' && textureCache[fcTex];
       if(fcImg && fcImg.complete && fcImg.naturalWidth > 0){
-        let fcCutout = FCD.cloudTextureCutout ?? 0.5;
+        let fcCutout = FCD.cloudTextureCutout ?? 1;
         if(selectedBody === name && !liveSync._filling){
           const fcCutEl = document.getElementById('fc-cut');
           if(fcCutEl && fcCutEl.value !== '') fcCutout = parseFloat(fcCutEl.value) ?? fcCutout;
@@ -3878,10 +5428,13 @@ function _drawViewportNow(){
           ? Math.min(32, Math.max(2, 2 * Math.log10(Math.max(1, fcPhysOuter_m / 1e5))))
           : 2;
         let fcAlpha = Math.max(0, Math.min(1, (fcR_px - fcLod) / Math.max(fcLod, 0.01)));
-        // WorldEnvironment.cs UpdateFog: smooth fade as camera approaches |positionZ|
-        if(_accurateDepthMode && _fcZDepth < 0){
-          const _fcAbsZ = Math.abs(_fcZDepth) + 1;
-          fcAlpha *= Math.max(0, Math.min(1, (_camDist_m - _fcAbsZ) / Math.max(1, _fcAbsZ * 0.5)));
+        // PositionZ disappearance: smoothly fade front clouds out as camera view distance
+        // zooms past |positionZ| (applies to all negative positionZ layers, and to planetary
+        // positive positionZ cloud layers while preserving distant background parallax glares).
+        const _fcIsFarBgVfx = (_fcZDepth > 0) && !_effectiveHasTerrain && (_fcZDepth > Math.max(R_eff_px_fc * 2, 1e6));
+        if(Math.abs(_fcZDepth) > 1e-6 && !_fcIsFarBgVfx){
+          const _fcAbsZ = Math.abs(_fcZDepth);
+          fcAlpha *= Math.max(0, Math.min(1, (_viewDist_m - _fcAbsZ) / Math.max(1, _fcAbsZ * 0.5)));
         }
         if(_fcProj.visible && fcAlpha > 0.01 && Number.isFinite(fcR_px) && fcR_px > 0 &&
            _fcSp.x + fcR_px > 0 && _fcSp.x - fcR_px < W && _fcSp.y + fcR_px > 0 && _fcSp.y - fcR_px < H){
@@ -4027,7 +5580,7 @@ function _drawViewportNow(){
     // ── Terrain surface helper (mirrors _lmSurfaceXY from landmarks) ──
     let _terrRes360 = undefined;
     _terrRadius_m = bodyRadius_m * radiusMult;
-    const _terrArcData = _frameTerr?.arcCache || null;
+    _terrArcData = _frameTerr?.arcCache || null;
     _terrProfData = _frameTerr?.profile || null;
     _surfaceRpx = function(rad) {
       if(_terrArcData && _terrArcData.heights && _terrArcData.heights.length > 1){
@@ -4171,177 +5724,247 @@ function _drawViewportNow(){
       });
     }
 
-    // ── Landmarks ──
+    // ── Landmarks (Map View & Render View — clean HTML-style dots, radial labels & highlight arcs) ──
     const lms = b.data.LANDMARKS;
     if(lms && lms.length && physR_px > 40){
-      const lmAlpha = Math.min(1, (physR_px - 40) / 60);
-      const NEON_COLORS = [
-        '#00ffff',
-        '#ff00ff',
-        '#00ff44',
-        '#ffee00',
-        '#ff6600',
-        '#aa00ff',
-      ];
-      const showLmArcs = document.getElementById('lm-show')?.checked && selectedBody === name;
+      const showLmArcs = !!(document.getElementById('lm-show')?.checked && selectedBody === name);
 
       _emitOverlay(() => {
-        const _lmTerrRes = (envFlags.heightmaps && _effectiveHasTerrain)
-          ? (_terrProfData ? { heights: _terrProfData.heights, N: _terrProfData.muestras } : _getTerrainSamples(name, b, _terrRadius_m, 360, null))
-          : null;
+        const TWO_PI = Math.PI * 2;
         const _lmRadius_m = _terrRadius_m;
+        const _lmProf = _effectiveHasTerrain ? _terrProfData : null;
+        const _lmArc  = _effectiveHasTerrain ? _terrArcData  : null;
+        const _lmRes360 = (_effectiveHasTerrain && !_lmProf && !_lmArc)
+          ? _getTerrainSamples(name, b, _lmRadius_m, 360, null)
+          : null;
 
-        function _lmSurfaceXY(deg) {
-          const rad = deg * Math.PI / 180;
-          let rPx = physR_px;
-          if(_lmTerrRes) {
-            const normAng = ((rad % (Math.PI*2)) + Math.PI*2) % (Math.PI*2);
-            const idx = Math.round(normAng / (Math.PI*2) * _lmTerrRes.N) % _lmTerrRes.N;
-            const h = _lmTerrRes.heights[idx] || 0;
-            rPx = physR_px * (1 + h / _lmRadius_m);
+        function _lmSurfR(rad) {
+          if(_lmArc && _lmArc.heights && _lmArc.heights.length > 1){
+            const midArc = _lmArc.thetaStart + _lmArc.thetaSpan * 0.5;
+            const shift = Math.round((midArc - rad) / TWO_PI) * TWO_PI;
+            const a = rad + shift;
+            if(a >= _lmArc.thetaStart && a <= _lmArc.thetaEnd){
+              const t = (a - _lmArc.thetaStart) / _lmArc.thetaSpan;
+              const hN = _lmArc.heights.length;
+              const hIdx = t * (hN - 1);
+              const hLo = Math.max(0, Math.min(hN - 1, Math.floor(hIdx)));
+              const hHi = Math.min(hN - 1, hLo + 1);
+              const hFrac = hIdx - hLo;
+              const h = _lmArc.heights[hLo] * (1 - hFrac) + _lmArc.heights[hHi] * hFrac;
+              return Math.max(0, physR_px * (1 + h / _lmRadius_m));
+            }
           }
-          return { x: sp.x + rPx * Math.cos(rad), y: sp.y - rPx * Math.sin(rad), rPx };
+          if(_lmProf && _lmProf.heights && _lmProf.heights.length > 1){
+            const normAng = ((rad % TWO_PI) + TWO_PI) % TWO_PI;
+            const hN = _lmProf.heights.length;
+            const hIdx = (normAng / TWO_PI) * hN;
+            const hLo = Math.floor(hIdx) % hN;
+            const hHi = (hLo + 1) % hN;
+            const hFrac = hIdx - Math.floor(hIdx);
+            const h = _lmProf.heights[hLo] * (1 - hFrac) + _lmProf.heights[hHi] * hFrac;
+            return Math.max(0, physR_px * (1 + h / _lmRadius_m));
+          }
+          if(_lmRes360 && _lmRes360.heights){
+            const normAng = ((rad % TWO_PI) + TWO_PI) % TWO_PI;
+            const hN = _lmRes360.N;
+            const hIdx = (normAng / TWO_PI) * hN;
+            const hLo = Math.floor(hIdx) % hN;
+            const hHi = (hLo + 1) % hN;
+            const hFrac = hIdx - Math.floor(hIdx);
+            const h = _lmRes360.heights[hLo] * (1 - hFrac) + _lmRes360.heights[hHi] * hFrac;
+            return Math.max(0, physR_px * (1 + h / _lmRadius_m));
+          }
+          return physR_px;
         }
 
-        function _lmNormAngleDeg(a){ while(a>180) a-=360; while(a<=-180) a+=360; return a; }
-        function _lmNormPosAngleDeg(a){ while(a>360) a-=360; while(a<0) a+=360; return a; }
+        function _lmVisibleSegments(lmStartRad, lmExtRad, arcVis){
+          const lmEndRad = lmStartRad + lmExtRad;
+          if(arcVis.fullCircle) return [[lmStartRad, lmEndRad]];
+          const vStart = arcVis.thetaStart, vEnd = arcVis.thetaEnd;
+          const vMid = (vStart + vEnd) * 0.5;
+          const baseShift = Math.round((vMid - (lmStartRad + lmExtRad * 0.5)) / TWO_PI) * TWO_PI;
+          const segs = [];
+          for(const offset of [baseShift - TWO_PI, baseShift, baseShift + TWO_PI]){
+            const s0 = Math.max(vStart, lmStartRad + offset);
+            const s1 = Math.min(vEnd, lmEndRad + offset);
+            if(s1 > s0) segs.push([s0, s1]);
+          }
+          return segs;
+        }
+
+        function _lmTraceTerrainOffset(segStart, segEnd, offsetPx){
+          if(!(segEnd > segStart)) return false;
+          if(_lmArc && _lmArc.heights && _lmArc.heights.length > 1 && _lmArc.clodIndices?.length){
+            const midArc = _lmArc.thetaStart + _lmArc.thetaSpan * 0.5;
+            const midSeg = (segStart + segEnd) * 0.5;
+            const shift = Math.round((midArc - midSeg) / TWO_PI) * TWO_PI;
+            const s0 = segStart + shift, s1 = segEnd + shift;
+            if(s0 >= _lmArc.thetaStart && s1 <= _lmArc.thetaEnd){
+              const heights = _lmArc.heights;
+              const indices = _lmArc.clodIndices;
+              const stepAng = _lmArc.thetaSpan / Math.max(1, heights.length - 1);
+              const rStart = _lmSurfR(s0) + offsetPx;
+              ctx2.moveTo(sp.x + Math.cos(s0) * rStart, sp.y - Math.sin(s0) * rStart);
+              let lo = 0, hi = indices.length;
+              while(lo < hi){
+                const mid = (lo + hi) >> 1;
+                if(_lmArc.thetaStart + indices[mid] * stepAng <= s0) lo = mid + 1;
+                else hi = mid;
+              }
+              for(let k = lo; k < indices.length; k++){
+                const idx = indices[k];
+                const ang = _lmArc.thetaStart + idx * stepAng;
+                if(ang >= s1) break;
+                const rad = Math.max(0, physR_px * (1 + heights[idx] / _lmRadius_m)) + offsetPx;
+                ctx2.lineTo(sp.x + Math.cos(ang) * rad, sp.y - Math.sin(ang) * rad);
+              }
+              const rEnd = _lmSurfR(s1) + offsetPx;
+              ctx2.lineTo(sp.x + Math.cos(s1) * rEnd, sp.y - Math.sin(s1) * rEnd);
+              return true;
+            }
+          }
+          if(_lmProf && _lmProf.heights && _lmProf.heights.length > 1 && _lmProf.clodCache?.indices?.length){
+            const heights = _lmProf.heights;
+            const indices = _lmProf.clodCache.indices;
+            const paso = TWO_PI / heights.length;
+            const rStart = _lmSurfR(segStart) + offsetPx;
+            ctx2.moveTo(sp.x + Math.cos(segStart) * rStart, sp.y - Math.sin(segStart) * rStart);
+            const tStart = Math.floor(segStart / TWO_PI);
+            const tEnd = Math.floor(segEnd / TWO_PI);
+            for(let t = tStart; t <= tEnd; t++){
+              const turn = t * TWO_PI;
+              let lo = 0, hi = indices.length;
+              while(lo < hi){
+                const mid = (lo + hi) >> 1;
+                if(indices[mid] * paso + turn <= segStart) lo = mid + 1;
+                else hi = mid;
+              }
+              for(let k = lo; k < indices.length; k++){
+                const idx = indices[k];
+                const ang = idx * paso + turn;
+                if(ang >= segEnd) break;
+                const rad = Math.max(0, physR_px * (1 + heights[idx] / _lmRadius_m)) + offsetPx;
+                ctx2.lineTo(sp.x + Math.cos(ang) * rad, sp.y - Math.sin(ang) * rad);
+              }
+            }
+            const rEnd = _lmSurfR(segEnd) + offsetPx;
+            ctx2.lineTo(sp.x + Math.cos(segEnd) * rEnd, sp.y - Math.sin(segEnd) * rEnd);
+            return true;
+          }
+          if(_lmRes360 && _lmRes360.heights){
+            const arcLenPx = (segEnd - segStart) * physR_px;
+            const steps = Math.max(8, Math.min(240, Math.ceil(arcLenPx / 6)));
+            for(let si = 0; si <= steps; si++){
+              const ang = segStart + (si / steps) * (segEnd - segStart);
+              const rad = _lmSurfR(ang) + offsetPx;
+              const px = sp.x + Math.cos(ang) * rad;
+              const py = sp.y - Math.sin(ang) * rad;
+              si === 0 ? ctx2.moveTo(px, py) : ctx2.lineTo(px, py);
+            }
+            return true;
+          }
+          return false;
+        }
+
+        const _tieneTerreno = !!(_lmArc?.heights?.length > 1 || _lmProf?.heights?.length > 1 || _lmRes360?.heights?.length > 1);
+        const _rMinPx = (_lmProf && _lmRadius_m > 0)
+          ? Math.max(0, physR_px * (1 + _lmProf.minH_raw / _lmRadius_m))
+          : physR_px;
+        const _rMaxPx = (_lmProf && _lmRadius_m > 0)
+          ? Math.max(0, physR_px * (1 + _lmProf.maxH_raw / _lmRadius_m)) + 4
+          : physR_px + 4;
+        const _lmArcVis = _calcVisiblePlanetArc(sp.x, sp.y, _rMinPx, _rMaxPx, W, H);
 
         lms.forEach((lm, lmIdx) => {
-          if(!lm.name) return;
-          const neon = NEON_COLORS[lmIdx % NEON_COLORS.length];
-          const lmWidth  = _lmNormAngleDeg(lm.endAngle - lm.startAngle) || 0;
-          const midDeg   = _lmNormPosAngleDeg(lm.startAngle + lmWidth / 2);
-          const { x: lx, y: ly } = _lmSurfaceXY(midDeg);
-          const isHovered = !!(window._hoveredLandmark &&
-            window._hoveredLandmark.body === name &&
-            window._hoveredLandmark.idx === lmIdx);
+          if(!lm || !lm.name) return;
+          if(!Number.isFinite(lm.startAngle) || !Number.isFinite(lm.endAngle)) return;
+          const rawSpan = _lmNormAngleDegGlobal(lm.endAngle - lm.startAngle);
+          const angStartDeg = rawSpan >= 0 ? lm.startAngle : lm.endAngle;
+          const extensionDeg = Math.abs(rawSpan);
+          if(!(extensionDeg > 0) || extensionDeg > 180) return;
 
-          ctx2.font = 'bold 12px "JetBrains Mono",monospace';
-          const _lblW = ctx2.measureText(lm.name).width;
-          _lmHitTargets.push({
-            body: name,
-            idx: lmIdx,
-            lx,
-            ly,
-            labelHalfW: Math.max(20, _lblW * 0.5 + 8),
-            spX: sp.x,
-            spY: sp.y,
-            physR_px,
-            terrRes: _lmTerrRes,
-            radius_m: _lmRadius_m,
-            angSpan: lmWidth,
-            midDeg
-          });
+          const midDeg = angStartDeg + extensionDeg * 0.5;
+          const anguloMedio = midDeg * Math.PI / 180;
+          const radioSuperficie = _lmSurfR(anguloMedio);
+          if(radioSuperficie * 2 < 100) return; // matches HTML diametroMinimoLandmark = 100
 
-          if(showLmArcs || isHovered){
-            const angStart = lm.startAngle;
-            const angSpan  = lmWidth;
-            const arcLenPx = Math.abs(angSpan) * Math.PI / 180 * physR_px;
-            const arcSteps = Math.max(8, Math.min(360, Math.ceil(Math.max(Math.abs(angSpan), arcLenPx / 6))));
+          const radioLinea = radioSuperficie + 2.5;
+          const lx = sp.x + radioLinea * Math.cos(anguloMedio);
+          const ly = sp.y - radioLinea * Math.sin(anguloMedio);
 
-            function _lmSurfR(rad) {
-              if(!_lmTerrRes) return physR_px;
-              const normAng = ((rad % (Math.PI*2)) + Math.PI*2) % (Math.PI*2);
-              const idx = Math.round(normAng / (Math.PI*2) * _lmTerrRes.N) % _lmTerrRes.N;
-              const h = _lmTerrRes.heights[idx] || 0;
-              return physR_px * (1 + h / _lmRadius_m);
-            }
+          _lmHitTargets.push({ body: name, idx: lmIdx, lx, ly });
 
-            function _buildLmArcPath(offset_px) {
-              const p = new Path2D();
-              for(let si = 0; si <= arcSteps; si++){
-                const deg = angStart + (si / arcSteps) * angSpan;
-                const rad = deg * Math.PI / 180;
-                const rPx = _lmSurfR(rad) + offset_px;
-                const px = sp.x + rPx * Math.cos(rad);
-                const py = sp.y - rPx * Math.sin(rad);
-                si === 0 ? p.moveTo(px, py) : p.lineTo(px, py);
-              }
-              return p;
-            }
+          const resaltado = !!(
+            showLmArcs ||
+            (window._hoveredLandmark && window._hoveredLandmark.body === name && window._hoveredLandmark.idx === lmIdx) ||
+            (mobileSelectedLandmark && mobileSelectedLandmark.body === name && mobileSelectedLandmark.idx === lmIdx)
+          );
 
-            if(isHovered){
-              // Highlight occupied surface band along the terrain contour (0px -> +14px)
-              const bandPath = new Path2D();
-              for(let si = 0; si <= arcSteps; si++){
-                const deg = angStart + (si / arcSteps) * angSpan;
-                const rad = deg * Math.PI / 180;
-                const rPx = _lmSurfR(rad) + 14;
-                const px = sp.x + rPx * Math.cos(rad);
-                const py = sp.y - rPx * Math.sin(rad);
-                si === 0 ? bandPath.moveTo(px, py) : bandPath.lineTo(px, py);
-              }
-              for(let si = arcSteps; si >= 0; si--){
-                const deg = angStart + (si / arcSteps) * angSpan;
-                const rad = deg * Math.PI / 180;
-                const rPx = _lmSurfR(rad);
-                bandPath.lineTo(sp.x + rPx * Math.cos(rad), sp.y - rPx * Math.sin(rad));
-              }
-              bandPath.closePath();
-
-              ctx2.save();
-              ctx2.globalAlpha = lmAlpha * 0.24;
-              ctx2.fillStyle = neon;
-              ctx2.fill(bandPath);
-
-              // Crisp radial boundary ticks at startAngle and endAngle
-              ctx2.globalAlpha = lmAlpha * 0.95;
-              ctx2.strokeStyle = neon;
-              ctx2.lineWidth = 2;
-              ctx2.shadowColor = neon;
-              ctx2.shadowBlur = 8;
-              [angStart, angStart + angSpan].forEach(deg => {
-                const rad = deg * Math.PI / 180;
-                const baseR = _lmSurfR(rad);
-                ctx2.beginPath();
-                ctx2.moveTo(sp.x + (baseR - 2) * Math.cos(rad), sp.y - (baseR - 2) * Math.sin(rad));
-                ctx2.lineTo(sp.x + (baseR + 15) * Math.cos(rad), sp.y - (baseR + 15) * Math.sin(rad));
-                ctx2.stroke();
-              });
-              ctx2.restore();
-            }
-
-            ctx2.save();
-            ctx2.globalAlpha = lmAlpha * (isHovered ? 0.55 : 0.45);
-            ctx2.strokeStyle = neon;
-            ctx2.lineWidth = isHovered ? 11 : 10;
-            ctx2.lineCap = 'round';
-            ctx2.shadowColor = neon;
-            ctx2.shadowBlur = isHovered ? 16 : 14;
-            ctx2.stroke(_buildLmArcPath(isHovered ? 7 : 5));
-            ctx2.restore();
-
-            ctx2.save();
-            ctx2.globalAlpha = lmAlpha * (isHovered ? 0.98 : 0.9);
-            ctx2.strokeStyle = neon;
-            ctx2.lineWidth = isHovered ? 3.5 : 3;
-            ctx2.lineCap = 'round';
-            ctx2.shadowColor = neon;
-            ctx2.shadowBlur = 8;
-            ctx2.stroke(_buildLmArcPath(isHovered ? 7 : 5));
-            ctx2.restore();
-          }
-
-          const _hlNeon = showLmArcs || isHovered;
           ctx2.save();
-          ctx2.globalAlpha = lmAlpha;
-          ctx2.beginPath(); ctx2.arc(lx, ly, isHovered ? 4.8 : 3.5, 0, Math.PI*2);
-          ctx2.fillStyle = _hlNeon ? neon : 'rgba(255,255,255,0.95)';
-          if(_hlNeon){
-            ctx2.shadowColor = neon;
-            ctx2.shadowBlur = isHovered ? 10 : 8;
-          }
-          ctx2.fill();
+          ctx2.globalAlpha = 1;
 
-          ctx2.font = 'bold 12px "JetBrains Mono",monospace';
-          ctx2.fillStyle = _hlNeon ? neon : 'rgba(255,255,255,0.95)';
-          ctx2.textAlign = 'center';
-          ctx2.shadowColor = _hlNeon ? neon : 'rgba(0,0,0,0.85)';
-          ctx2.shadowBlur = _hlNeon ? (isHovered ? 10 : 8) : 4;
-          ctx2.fillText(lm.name, lx, ly - 10);
+          if(resaltado && _lmArcVis.visible && !_lmArcVis.interiorSolid){
+            const segs = _lmVisibleSegments(angStartDeg * Math.PI / 180, extensionDeg * Math.PI / 180, _lmArcVis);
+            if(segs.length){
+              ctx2.beginPath();
+              let trazoAlgo = false;
+              for(let sIdx = 0; sIdx < segs.length; sIdx++){
+                const [segStart, segEnd] = segs[sIdx];
+                if(_tieneTerreno && _lmTraceTerrainOffset(segStart, segEnd, 1.5)){
+                  trazoAlgo = true;
+                } else if(!_tieneTerreno){
+                  if(_lmArcVis.fullCircle || radioLinea <= 100000){
+                    if(sIdx > 0){
+                      ctx2.moveTo(sp.x + Math.cos(segStart) * radioLinea, sp.y - Math.sin(segStart) * radioLinea);
+                    }
+                    ctx2.arc(sp.x, sp.y, radioLinea, -segStart, -segEnd, true);
+                  } else {
+                    const pasos = 64;
+                    for(let i = 0; i <= pasos; i++){
+                      const ang = segStart + (i / pasos) * (segEnd - segStart);
+                      const px = sp.x + Math.cos(ang) * radioLinea;
+                      const py = sp.y - Math.sin(ang) * radioLinea;
+                      i === 0 ? ctx2.moveTo(px, py) : ctx2.lineTo(px, py);
+                    }
+                  }
+                  trazoAlgo = true;
+                }
+              }
+              if(trazoAlgo){
+                ctx2.strokeStyle = 'rgba(255, 255, 255, 0.88)';
+                ctx2.lineWidth = 1.5;
+                ctx2.stroke();
+              }
+            }
+          }
+
+          if(lx >= -16 && lx <= W + 16 && ly >= -16 && ly <= H + 16){
+            ctx2.beginPath();
+            ctx2.arc(lx, ly, 3.2, 0, TWO_PI);
+            ctx2.fillStyle = 'white';
+            ctx2.fill();
+          }
+
+          if(resaltado){
+            ctx2.font = '12px sans-serif';
+            const textProj = Math.abs(Math.cos(anguloMedio)) * ctx2.measureText(lm.name).width * 0.5 +
+                             Math.abs(Math.sin(anguloMedio)) * 7;
+            const textDist = radioLinea + textProj + 7;
+            const textoX = sp.x + textDist * Math.cos(anguloMedio);
+            const textoY = sp.y - textDist * Math.sin(anguloMedio);
+            if(textoX >= -200 && textoX <= W + 200 && textoY >= -80 && textoY <= H + 80){
+              ctx2.textAlign = 'center';
+              ctx2.textBaseline = 'middle';
+              ctx2.lineWidth = 3;
+              ctx2.strokeStyle = 'black';
+              ctx2.strokeText(lm.name, textoX, textoY);
+              ctx2.fillStyle = 'white';
+              ctx2.fillText(lm.name, textoX, textoY);
+            }
+          }
+
           ctx2.restore();
         });
-        ctx2.globalAlpha = 1;
       });
     }
 
@@ -4410,38 +6033,44 @@ function _drawViewportNow(){
       }
     }
   } else {
-    // ── Deferred front-cloud pass — globally Z-sorted across ALL bodies ──
-    _fcDeferred
-      .sort((a, b) => b.z - a.z)
-      .forEach(entry => {
-        try {
-          if(!entry.scratch || !Number.isFinite(entry.x) || !Number.isFinite(entry.y) || !Number.isFinite(entry.size) || entry.size <= 0) return;
-          const dstX = Math.max(0, entry.x);
-          const dstY = Math.max(0, entry.y);
-          const dstW = Math.min(W, entry.x + entry.size) - dstX;
-          const dstH = Math.min(H, entry.y + entry.size) - dstY;
-          if(dstW <= 0 || dstH <= 0) return;
-          const texW = entry.scratch.width;
-          if(!texW) return;
-          const s = texW / entry.size;
-          const srcX = (dstX - entry.x) * s;
-          const srcY = (dstY - entry.y) * s;
-          const srcW = dstW * s;
-          const srcH = dstH * s;
-          if(srcW <= 0 || srcH <= 0) return;
-          ctx2.save();
-          ctx2.globalAlpha = entry.alpha;
-          ctx2.imageSmoothingEnabled = true;
-          ctx2.imageSmoothingQuality = _zoomSettled ? 'high' : 'low';
-          ctx2.drawImage(entry.scratch, srcX, srcY, srcW, srcH, dstX, dstY, dstW, dstH);
-          ctx2.restore();
-        } catch(e) {
-          if(!_sfsDbgLogged['fc_err_'+(entry._dbgName||'')]){
-            _sfsDbgLogged['fc_err_'+(entry._dbgName||'')] = true;
-            console.error('[SFS|DRAW] Error compositing deferred front-clouds: '+e.message, e);
-          }
+    // ── Deferred front-cloud & negative-Z ring pass — globally Z-sorted across ALL bodies ──
+    const _postDeferred = _fcDeferred.map(e => ({ type: 'fc', z: e.z, entry: e }))
+      .concat(_ringDeferred.map(e => ({ type: 'ring', z: e.z, entry: e })))
+      .sort((a, b) => b.z - a.z);
+    _postDeferred.forEach(item => {
+      if(item.type === 'ring'){
+        try { item.entry.fn(); } catch(e) { console.error('[SFS|DRAW] Error compositing deferred ring:', e); }
+        return;
+      }
+      const entry = item.entry;
+      try {
+        if(!entry.scratch || !Number.isFinite(entry.x) || !Number.isFinite(entry.y) || !Number.isFinite(entry.size) || entry.size <= 0) return;
+        const dstX = Math.max(0, entry.x);
+        const dstY = Math.max(0, entry.y);
+        const dstW = Math.min(W, entry.x + entry.size) - dstX;
+        const dstH = Math.min(H, entry.y + entry.size) - dstY;
+        if(dstW <= 0 || dstH <= 0) return;
+        const texW = entry.scratch.width;
+        if(!texW) return;
+        const s = texW / entry.size;
+        const srcX = (dstX - entry.x) * s;
+        const srcY = (dstY - entry.y) * s;
+        const srcW = dstW * s;
+        const srcH = dstH * s;
+        if(srcW <= 0 || srcH <= 0) return;
+        ctx2.save();
+        ctx2.globalAlpha = entry.alpha;
+        ctx2.imageSmoothingEnabled = true;
+        ctx2.imageSmoothingQuality = _zoomSettled ? 'high' : 'low';
+        ctx2.drawImage(entry.scratch, srcX, srcY, srcW, srcH, dstX, dstY, dstW, dstH);
+        ctx2.restore();
+      } catch(e) {
+        if(!_sfsDbgLogged['fc_err_'+(entry._dbgName||'')]){
+          _sfsDbgLogged['fc_err_'+(entry._dbgName||'')] = true;
+          console.error('[SFS|DRAW] Error compositing deferred front-clouds: '+e.message, e);
         }
-      });
+      }
+    });
   }
 
   // ── Front-cloud debug overlay ──
@@ -4503,141 +6132,74 @@ function _drawViewportNow(){
   // POST_PROCESSING curve at (cameraAltitude + viewDistance), applies the exact
   // SFS/Post Processing pixel shader in-place BEFORE editor overlays (SOI, HUD),
   // and drives gamelike starfield fade via starIntensity & hideStarsInAtmosphere.
-  const _ppResolved = _resolveSfsPostProcessing(names, _centerBodyName, _newSMAScale);
-  const _ppKey = _ppResolved.key;
+  if(!mapViewMode){
+    const _ppResolved = _resolveSfsPostProcessing(names, _centerBodyName, _newSMAScale);
+    const _ppKey = _ppResolved.key;
 
-  const _prevStarInt = typeof window._sfsBgStarIntensity === 'number' ? window._sfsBgStarIntensity : 1;
-  window._sfsBgStarIntensity = _ppResolved.starIntensity;
-  if(Math.abs(_prevStarInt - _ppResolved.starIntensity) > 0.015 && typeof window._bgMarkDirty === 'function'){
-    window._bgMarkDirty();
+    const _prevStarInt = typeof window._sfsBgStarIntensity === 'number' ? window._sfsBgStarIntensity : 1;
+    window._sfsBgStarIntensity = _ppResolved.starIntensity;
+    if(Math.abs(_prevStarInt - _ppResolved.starIntensity) > 0.015 && typeof window._bgMarkDirty === 'function'){
+      window._bgMarkDirty();
+    }
+
+    // Apply exact GPU post-processing pass in-place BEFORE editor overlays
+    // (SOI circles, distance rings, image overlays stay 100% crisp and ungraded)
+    if(envFlags.postProc && _ppKey){
+      _applyPostProcessingOverlay(ctx2, vp.width, vp.height, _ppKey);
+    }
   }
 
-  // Apply exact GPU post-processing pass in-place BEFORE editor overlays
-  // (SOI circles, distance rings, image overlays stay 100% crisp and ungraded)
-  if(envFlags.postProc && _ppKey){
-    _applyPostProcessingOverlay(ctx2, vp.width, vp.height, _ppKey);
-  }
-
-  // ── SOI pass — drawn on top of everything else ──
+  // ── SOI pass (Normal View Circle_Fade circles + SOI labels for both modes) ──
   if(envFlags.soi){
     ctx2.save();
+    const _soiLabels = mapViewMode ? _soiLabelsMap : [];
 
-    // Batch unselected SOI circles (usually the vast majority — e.g. hundreds
-    // of asteroids) into alpha-quantized Path2D buckets, stroked once per
-    // bucket instead of once per body. They all share the same dash pattern
-    // and line width, so only strokeStyle differs between buckets. The
-    // selected body (at most one) keeps its own draw — a different dash
-    // pattern/line width anyway, and there's no batching benefit for one shape.
-    // Alpha quantized to steps of 1/48 (~0.021) — imperceptibly fine for a
-    // translucent dashed circle.
-    const _soiFast = _fastMode; // same per-frame decision as the icon fast path
-    const _soiBuckets = new Map(); // quantizedAlpha -> Path2D
-    const _soiLabels  = [];        // deferred — only selected/large-on-screen SOIs get one
-
-    function _buildSoiPath(path, sp, soiR_px, W2, H2){
-      if(soiR_px > diagPx * 0.5) {
-        const toVX = W2 * 0.5 - sp.x;
-        const toVY = H2 * 0.5 - sp.y;
-        const baseAngle = Math.atan2(toVY, toVX);
-        const halfAngle = Math.min(Math.PI, (diagPx * 2.4) / soiR_px);
-        const segs = 48;
-        const startA = baseAngle - halfAngle;
-        const arcStep = (halfAngle * 2) / segs;
-        for(let i = 0; i <= segs; i++){
-          const a = startA + i * arcStep;
-          const px = sp.x + soiR_px * Math.cos(a);
-          const py = sp.y + soiR_px * Math.sin(a);
-          i === 0 ? path.moveTo(px, py) : path.lineTo(px, py);
-        }
-        // open arc — no closePath
-      } else {
-        const sides = (_soiFast && soiR_px < 40) ? 16 : Math.max(32, Math.min(96, Math.ceil(soiR_px * 0.5)));
-        const step  = (Math.PI * 2) / sides;
-        for(let i = 0; i <= sides; i++){
-          const a = i * step;
-          const px = sp.x + soiR_px * Math.cos(a);
-          const py = sp.y + soiR_px * Math.sin(a);
-          i === 0 ? path.moveTo(px, py) : path.lineTo(px, py);
-        }
-        path.closePath();
-      }
-    }
-
-    names.forEach(name => {
-      const b = bodies[name];
-      if(b.isCenter || !b.data.ORBIT_DATA) return;
-      if(!bodyVisible[name] && selectedBody !== name) return;
-
-      const soiR_m = computeSOI_m(name);
-      if(!soiR_m || soiR_m <= 0) return;
-
-      const wp  = bodyWorldPos[name] || {x:0, y:0};
-      const sp  = worldToScreen(wp.x, wp.y);
-      const sc  = getSMAScale();
-      const soiR_px = soiR_m * sc * vpZ;  // SOI radius in screen pixels
-      if(!Number.isFinite(soiR_px) || soiR_px <= 0 || !Number.isFinite(sp.x) || !Number.isFinite(sp.y)) return;
-
-      // Cull: SOI circle entirely off-screen
+    if(!mapViewMode){
+      const _soiFast = _fastMode;
       const W2 = vp.width, H2 = vp.height;
-      if(sp.x + soiR_px < 0 || sp.x - soiR_px > W2 ||
-         sp.y + soiR_px < 0 || sp.y - soiR_px > H2) return;
+      const _soiScl = getSMAScale() * vpZ;
 
-      // Large scenes: a circle under 8px is already fading to invisible -- skip building it.
-      if(_soiFast && soiR_px < 8 && selectedBody !== name) return;
+      names.forEach(name => {
+        const b = bodies[name];
+        if(b.isCenter || !b.data.ORBIT_DATA) return;
+        const isSelected = selectedBody === name || mobileSelectedBody === name;
+        if(!bodyVisible[name] && !isSelected) return;
 
-      // Fade-out when the SOI circle is very small on screen (< 10px = almost invisible)
-      // Fade-out also when very far away — use body's own LOD fade value.
-      const bodyF   = bodyFadeVal[name] ?? 1;
-      const sizeFade = Math.max(0, Math.min(1, (soiR_px - 6) / 10));
-      let   alpha    = bodyF * sizeFade;
+        const soiR_m = computeSOI_m(name);
+        if(!soiR_m || soiR_m <= 0) return;
 
-      // Selected body always gets full SOI alpha
-      if(selectedBody === name) alpha = Math.max(alpha, 0.85);
+        const wp = bodyWorldPos[name] || {x:0, y:0};
+        const sp = worldToScreen(wp.x, wp.y);
+        const soiR_px = soiR_m * _soiScl;
+        if(!Number.isFinite(soiR_px) || soiR_px <= 0 || !Number.isFinite(sp.x) || !Number.isFinite(sp.y)) return;
 
-      if(alpha < 0.01) return;
+        if(sp.x + soiR_px < 0 || sp.x - soiR_px > W2 ||
+           sp.y + soiR_px < 0 || sp.y - soiR_px > H2) return;
 
-      const isSelected = selectedBody === name;
+        if(_soiFast && soiR_px < 8 && !isSelected) return;
 
-      if(isSelected){
-        // Drawn immediately — different dash/width, and batching a single
-        // shape has no benefit.
-        const path = new Path2D();
-        _buildSoiPath(path, sp, soiR_px, W2, H2);
-        ctx2.setLineDash([8, 5]);
-        ctx2.strokeStyle = `rgba(192,128,255,${(alpha * 0.9).toFixed(3)})`;
-        ctx2.lineWidth = 1.5;
-        ctx2.stroke(path);
-        ctx2.setLineDash([]);
-      } else {
-        const qa = Math.round((alpha * 0.55) * 48) / 48;
-        let path = _soiBuckets.get(qa);
-        if(!path){ path = new Path2D(); _soiBuckets.set(qa, path); }
-        _buildSoiPath(path, sp, soiR_px, W2, H2);
-      }
+        const bodyF = bodyFadeVal[name] ?? 1;
+        const sizeFade = Math.max(0, Math.min(1, (soiR_px - 6) / 10));
+        let alpha = bodyF * sizeFade;
+        if(isSelected) alpha = Math.max(alpha, 0.85);
+        if(alpha < 0.01) return;
 
-      // Small label showing SOI radius when body is selected or SOI > 40px
-      if((isSelected || soiR_px > 40) && alpha > 0.2){
-        _soiLabels.push({sp, soiR_px, soiR_m, isSelected, alpha});
-      }
-    });
+        const edgeAlpha = alpha * (isSelected ? 0.13 : 0.08);
+        _drawSoiCircleFade(ctx2, sp.x, sp.y, soiR_px, edgeAlpha, W2, H2, diagPx);
 
-    // Stroke each unselected alpha bucket once — dash pattern and line width
-    // are identical across the whole group, so only strokeStyle changes.
-    if(_soiBuckets.size){
-      ctx2.setLineDash([4, 6]);
-      ctx2.lineWidth = 1;
-      for(const [qa, path] of _soiBuckets){
-        ctx2.strokeStyle = `rgba(160,100,255,${qa})`;
-        ctx2.stroke(path);
-      }
-      ctx2.setLineDash([]);
+        if((isSelected || soiR_px > 40) && alpha > 0.2){
+          _soiLabels.push({sp, soiR_px, soiR_m, isSelected, alpha});
+        }
+      });
     }
 
-    // Labels — rare (only selected or large-on-screen SOIs), drawn individually.
+    // Labels — drawn on top for readability
     if(_soiLabels.length){
       ctx2.font = '8px "JetBrains Mono",monospace';
       ctx2.textAlign = 'center';
       _soiLabels.forEach(({sp, soiR_px, soiR_m, isSelected, alpha}) => {
+        const ly = sp.y - soiR_px - 4;
+        if(sp.x < -80 || sp.x > vp.width + 80 || ly < -20 || ly > vp.height + 20) return;
         const soiKm = soiR_m / 1000;
         const soiLabel = soiKm >= 1e6
           ? (soiKm / 1e6).toFixed(2) + ' Gm'
@@ -4645,8 +6207,8 @@ function _drawViewportNow(){
           ? (soiKm / 1e3).toFixed(1) + ' Mm'
           : soiKm.toFixed(0) + ' km';
         ctx2.globalAlpha = alpha * 0.75;
-        ctx2.fillStyle = isSelected ? 'rgba(210,170,255,0.9)' : 'rgba(180,140,255,0.75)';
-        ctx2.fillText('SOI ' + soiLabel, sp.x, sp.y - soiR_px - 4);
+        ctx2.fillStyle = isSelected ? 'rgba(255,255,255,0.9)' : 'rgba(255,255,255,0.65)';
+        ctx2.fillText('SOI ' + soiLabel, sp.x, ly);
       });
       ctx2.globalAlpha = 1;
     }
@@ -4673,6 +6235,10 @@ function _drawViewportNow(){
   if(typeof CollabSync !== 'undefined' && typeof CollabSync.drawViewportPresence === 'function'){
     CollabSync.drawViewportPresence(ctx2, vp.width, vp.height);
   }
+
+  // ── Mobile 4-corner selection indicator + floating EDIT / ZOOM actions ──
+  _drawMobileSelectionIndicator();
+  _updateMobileSelectionUI();
 }
 
 function shadeHex(hex, amt){
@@ -6081,7 +7647,8 @@ function _applyWaterDepressionIfNeeded(b, TD, heights, angles, depressionOut) {
   if (!drawViewport._waterMaskPx[cacheKey]) {
     const img = typeof textureCache !== 'undefined' && textureCache[maskTex];
     if (img && img.complete && img.naturalWidth > 0) {
-      const SZ = 1024;
+      const natMax = Math.max(img.naturalWidth, img.naturalHeight);
+      const SZ = _zoomPowerOf2Size(Math.min(1024, natMax), natMax, 128);
       const src = document.createElement('canvas'); src.width = src.height = SZ;
       src.getContext('2d').drawImage(img, 0, 0, SZ, SZ);
       const mc = document.createElement('canvas'); mc.width = mc.height = SZ;
@@ -6205,11 +7772,14 @@ function drawTerrainBody(ctx, b, bodyName, sp, dispR_px, radius_m, mapColor, fra
     if (hasTex && texImg._edgeDisk) {
       const { meanR, meanG, meanB } = texImg._edgeDisk;
       ctx.fillStyle = `rgb(${Math.round(meanR)},${Math.round(meanG)},${Math.round(meanB)})`;
+      ctx.fillRect(0, 0, _vw2, _vh2);
     } else {
-      const [mr, mg, mb] = _safeMapRGB(mapColor, 100, 100, 120);
-      ctx.fillStyle = `rgb(${mr},${mg},${mb})`;
+      const [mr, mg, mb, ma] = _safeMapRGBA(mapColor);
+      if (ma > 0) {
+        ctx.fillStyle = `rgba(${mr},${mg},${mb},${ma})`;
+        ctx.fillRect(0, 0, _vw2, _vh2);
+      }
     }
-    ctx.fillRect(0, 0, _vw2, _vh2);
     return true;
   }
 
@@ -6236,11 +7806,13 @@ function drawTerrainBody(ctx, b, bodyName, sp, dispR_px, radius_m, mapColor, fra
       }
     }
   } else {
-    const [mr, mg, mb] = _safeMapRGB(mapColor, 100, 100, 120);
-    ctx.save();
-    ctx.fillStyle = `rgb(${mr},${mg},${mb})`;
-    ctx.fill(_terrPath);
-    ctx.restore();
+    const [mr, mg, mb, ma] = _safeMapRGBA(mapColor);
+    if (ma > 0) {
+      ctx.save();
+      ctx.fillStyle = `rgba(${mr},${mg},${mb},${ma})`;
+      ctx.fill(_terrPath);
+      ctx.restore();
+    }
   }
 
   return true;
@@ -6262,6 +7834,153 @@ function _terrainClipPath(b, bodyName, sp, physR_px, radius_m, N, arcInfo) {
   }
   if (!result) return null;
   return _getUnitTerrainPath(bodyName, result, result.N, radius_m);
+}
+
+function _getWaterEdgeMaskPx(maskTex, maskImg) {
+  if (!maskTex || !maskImg || !maskImg.complete || !(maskImg.naturalWidth > 0)) return null;
+  if (!drawViewport._waterEdgeMaskPx) drawViewport._waterEdgeMaskPx = {};
+  let entry = drawViewport._waterEdgeMaskPx[maskTex];
+  if (entry) return entry;
+  const natMax = Math.max(maskImg.naturalWidth, maskImg.naturalHeight);
+  const sz = Math.max(16, Math.min(512, natMax));
+  const c = document.createElement('canvas');
+  c.width = c.height = sz;
+  const cx = c.getContext('2d');
+  cx.drawImage(maskImg, 0, 0, sz, sz);
+  const rgba = cx.getImageData(0, 0, sz, sz).data;
+  const px = new Uint8Array(sz * sz);
+  for (let i = 0, j = 0; i < px.length; i++, j += 4) px[i] = rgba[j];
+  entry = { px, sz };
+  drawViewport._waterEdgeMaskPx[maskTex] = entry;
+  return entry;
+}
+
+function _hasWaterAtLimbAngle(waterEdgeInfo, ang) {
+  const em = _getWaterEdgeMaskPx(waterEdgeInfo.maskTex, waterEdgeInfo.maskImg);
+  if (!em) return null;
+  if (!(waterEdgeInfo.wtDrawHalf > 0)) return false;
+  const uvScale = (waterEdgeInfo.wtClipR / (2 * waterEdgeInfo.wtDrawHalf)) * 0.996;
+  const a = ang + waterEdgeInfo.wtRotRad;
+  const du = Math.cos(a) * uvScale;
+  const dv = -Math.sin(a) * uvScale;
+  if (du * du + dv * dv > 0.25) return false;
+  const px = Math.max(0, Math.min(em.sz - 1, Math.floor((0.5 + du) * em.sz)));
+  const py = Math.max(0, Math.min(em.sz - 1, Math.floor((0.5 + dv) * em.sz)));
+  return em.px[py * em.sz + px] < 128;
+}
+
+function _buildWaterUnionEdgePath(sp, dispEdgeR, radius_m, frameTerr, waterEdgeInfo, vpW, vpH) {
+  if (!frameTerr || frameTerr.offscreen || frameTerr.interiorSolid) return null;
+  const pxPerM = dispEdgeR / Math.max(1, radius_m);
+  const TWO_PI = Math.PI * 2;
+  const arcCache = frameTerr.arcCache;
+  const profile = frameTerr.profile;
+  const arcVis = frameTerr.arcVis;
+
+  let items = null;
+  let closed = false;
+  let heights = null;
+  let deps = null;
+
+  if (arcCache && arcCache.heights && arcCache.clodIndices?.length) {
+    const rango = _extractVerticesFromArcCache(arcCache, arcVis.thetaStart, arcVis.thetaEnd);
+    if (rango && rango.iEnd > rango.iStart) {
+      heights = arcCache.heights;
+      deps = arcCache.depressions;
+      items = [];
+      for (let k = rango.iStart; k <= rango.iEnd; k++) {
+        const idx = rango.indices[k];
+        items.push({ idx, ang: arcCache.thetaStart + idx * rango.stepAng });
+      }
+      closed = false;
+    }
+  } else if (profile && profile.heights && profile.clodCache?.indices?.length) {
+    heights = profile.heights;
+    deps = profile.depressions;
+    const indices = profile.clodCache.indices;
+    if (!arcVis.fullCircle && indices.length > 2) {
+      const slice = _extractVisibleArcFromProfile(profile, indices, arcVis.thetaStart, arcVis.thetaSpan);
+      if (slice.length >= 2) {
+        items = slice.map(s => ({ idx: s.idx, ang: s.angulo }));
+        closed = false;
+      }
+    }
+    if (!items) {
+      const paso = TWO_PI / heights.length;
+      items = new Array(indices.length);
+      for (let i = 0; i < indices.length; i++) {
+        const idx = indices[i];
+        items[i] = { idx, ang: idx * paso };
+      }
+      closed = true;
+    }
+  }
+
+  if (!items || items.length < 2 || !heights) return null;
+
+  const traceSeaArc = (path, a0, a1) => {
+    const span = a1 - a0;
+    if (span <= 1e-6) return;
+    if (dispEdgeR <= 100000) {
+      path.arc(sp.x, sp.y, dispEdgeR, -a0, -a1, true);
+    } else {
+      const steps = Math.max(2, Math.min(64, Math.ceil(Math.sqrt(dispEdgeR * span * span / 2))));
+      for (let s = 1; s <= steps; s++) {
+        const ang = a0 + (s / steps) * span;
+        path.lineTo(sp.x + Math.cos(ang) * dispEdgeR, sp.y - Math.sin(ang) * dispEdgeR);
+      }
+    }
+  };
+
+  const path = new Path2D();
+  path._isScreenSpace = true;
+  let anyRaised = false;
+  let firstAng = 0, firstRad = 0, firstOnWater = false;
+  let prevAng = 0, prevRad = 0, prevOnWater = false;
+
+  for (let k = 0; k < items.length; k++) {
+    const v = items[k];
+    const terrRad = Math.max(0, radius_m + heights[v.idx]) * pxPerM;
+    let onWater = false;
+    let rad = terrRad;
+    if (terrRad < dispEdgeR) {
+      const mWater = _hasWaterAtLimbAngle(waterEdgeInfo, v.ang);
+      const isW = (mWater !== null) ? mWater : !!(deps && deps[v.idx] > 0);
+      if (isW) {
+        rad = dispEdgeR;
+        onWater = true;
+        anyRaised = true;
+      }
+    }
+    const x = sp.x + Math.cos(v.ang) * rad;
+    const y = sp.y - Math.sin(v.ang) * rad;
+    if (k === 0) {
+      firstAng = v.ang;
+      firstRad = rad;
+      firstOnWater = onWater;
+      path.moveTo(x, y);
+    } else if (prevOnWater && onWater && v.ang > prevAng && dispEdgeR * (1 - Math.cos((v.ang - prevAng) * 0.5)) > 0.25) {
+      traceSeaArc(path, prevAng, v.ang);
+    } else {
+      path.lineTo(x, y);
+    }
+    prevAng = v.ang;
+    prevRad = rad;
+    prevOnWater = onWater;
+  }
+
+  if (!anyRaised) return null;
+
+  if (closed) {
+    const closeEnd = firstAng + TWO_PI;
+    if (prevOnWater && firstOnWater && closeEnd > prevAng && dispEdgeR * (1 - Math.cos((closeEnd - prevAng) * 0.5)) > 0.25) {
+      traceSeaArc(path, prevAng, closeEnd);
+    }
+    path.closePath();
+  } else {
+    _closeTerrainArcPolygon(path, sp, dispEdgeR, firstAng, firstRad, prevAng, prevRad, vpW, vpH);
+  }
+  return path;
 }
 
 function _applyTerrainClip(ctx, path, sp, physR_px) {

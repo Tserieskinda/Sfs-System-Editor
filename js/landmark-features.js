@@ -315,13 +315,20 @@ function runProceduralScan() {
 
 function _getExistingAngles() {
   const angles = [];
-  let i = 0;
-  while (document.getElementById('lm-' + i)) {
-    const c = parseFloat(document.getElementById(`lm-${i}-c-num`)?.value
-           ?? document.getElementById(`lm-${i}-c`)?.value) || 0;
-    angles.push(c);
-    i++;
-  }
+  const items = document.querySelectorAll('#lm-list .lm-item');
+  items.forEach(item => {
+    const sa = parseFloat(item.querySelector('[data-lm-role="sa-num"]')?.value
+            ?? item.querySelector('[data-lm-role="sa"]')?.value) || 0;
+    const ea = parseFloat(item.querySelector('[data-lm-role="ea-num"]')?.value
+            ?? item.querySelector('[data-lm-role="ea"]')?.value) || 0;
+    let span = ea - sa;
+    while (span > 180) span -= 360;
+    while (span <= -180) span += 360;
+    let mid = sa + span / 2;
+    while (mid >= 360) mid -= 360;
+    while (mid < 0) mid += 360;
+    angles.push(mid);
+  });
   return angles;
 }
 

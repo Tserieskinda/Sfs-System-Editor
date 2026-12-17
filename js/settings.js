@@ -18,6 +18,7 @@ function openSysSettings(){
   setVal('sc-angle',   sc.angle);
   setVal('sc-hpos',    sc.position_LaunchPad.horizontalPosition);
   setVal('sc-height',  sc.position_LaunchPad.height);
+  if(typeof syncUiScaleUI === 'function') syncUiScaleUI();
   document.getElementById('modal-syssettings').classList.add('open');
 }
 function switchSettingsTab(tab){
@@ -58,6 +59,7 @@ function switchAppTab(tab){
     if(typeof _updateCustomBgUI === 'function') _updateCustomBgUI();
     if(typeof UIThemes !== 'undefined' && typeof UIThemes.sync === 'function') UIThemes.sync();
     if(typeof SidebarDock !== 'undefined' && typeof SidebarDock.apply === 'function') SidebarDock.apply();
+    if(typeof syncUiScaleUI === 'function') syncUiScaleUI();
     const bgCol = document.getElementById('bg-color-picker');
     if(bgCol && typeof customBgColor === 'string') bgCol.value = customBgColor;
   }
@@ -253,4 +255,7 @@ document.addEventListener('DOMContentLoaded', () => {
   if(!_fsNativeSupported() && !('standalone' in navigator)) return; // desktop w/o API: leave button, still works via pseudo mode
   _fsSyncBtn();
 });
+
+
+
 

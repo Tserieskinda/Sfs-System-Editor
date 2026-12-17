@@ -1,6 +1,6 @@
 {
   "name": "sfs-system-editor",
-  "version": "5.6.0",
+  "version": "6.2.0",
   "private": true,
   "type": "module",
   "description": "SFS System Editor static web application server",

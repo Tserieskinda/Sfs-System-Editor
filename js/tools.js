@@ -6,37 +6,82 @@
 // and the control has been removed.
 window.terrainDetail = 100;
 
-// ════════════════════════════════ TOOLS: HIGH RES SURFACE ════════════════════════════════
+// ════════════════════════════════ TOOLS: LIMIT TEXTURE RESOLUTION ════════════════════════════════
 
-// Global flag: when true, water/surface offscreen canvases use 1024px instead of 512px.
-// Off by default for performance; toggled by the Tools menu item.
-let _hiResSurface = false;
+// Legacy helper kept at 512px for front-clouds (managed separately).
+function _surfaceSZ(){ return 512; }
 
-// Returns the offscreen canvas resolution to use for water, cloud, and fc canvases.
-// All callers should use this instead of a hardcoded 512.
-function _surfaceSZ(){ return _hiResSurface ? 1024 : 512; }
-
-function toggleHighResSurface(){
-  _hiResSurface = !_hiResSurface;
-  // Update badge
-  const badge = document.getElementById('hires-badge');
-  if(badge){
-    badge.textContent = _hiResSurface ? 'ON' : 'OFF';
-    badge.style.background    = _hiResSurface ? 'rgba(48,224,144,.18)' : 'rgba(255,180,80,.12)';
-    badge.style.color         = _hiResSurface ? 'rgba(48,224,144,.9)'  : 'rgba(255,180,80,.4)';
-    badge.style.borderColor   = _hiResSurface ? 'rgba(48,224,144,.35)' : 'rgba(255,180,80,.2)';
+// Slider steps left-to-right: 0 = 1024px, 1 = 2048px, 2 = 4096px, 3 = No changes (native cap only).
+const _TEX_RES_LIMIT_STEPS  = [1024, 2048, 4096, 0];
+const _TEX_RES_LIMIT_LABELS = ['1024px', '2048px', '4096px', 'No changes'];
+let _texResLimitStep = 3; // default: No changes
+try {
+  const _savedTexLimit = parseInt(localStorage.getItem('sfs_tex_res_limit_step'), 10);
+  if(Number.isFinite(_savedTexLimit) && _savedTexLimit >= 0 && _savedTexLimit < _TEX_RES_LIMIT_STEPS.length){
+    _texResLimitStep = _savedTexLimit;
   }
-  // Flush all cached offscreen canvases so they are rebuilt at the new resolution
-  if(drawViewport._waterCache)    drawViewport._waterCache    = {};
-  if(drawViewport._cloudCache)    drawViewport._cloudCache    = {};
-  if(drawViewport._fcCache)       drawViewport._fcCache       = {};
-  if(drawViewport._fcTexCache)    drawViewport._fcTexCache    = {};
-  if(drawViewport._fcCompCache)   drawViewport._fcCompCache   = {};
-  if(drawViewport._atmoPolarCache)drawViewport._atmoPolarCache= {};
-  // Close the dropdown and redraw
-  _toolsDropOpen = false;
-  document.getElementById('tools-dropdown').style.display = 'none';
-  drawViewport();
+} catch(_) {}
+
+// Returns custom max texture resolution cap in pixels for Terrain, Watermask, Rings,
+// Atmosphere & Clouds, or Infinity when set to "No changes" (each caps at its native size).
+function getTextureResLimitCap(){
+  const v = _TEX_RES_LIMIT_STEPS[_texResLimitStep];
+  return (v && v > 0) ? v : Infinity;
+}
+window.getTextureResLimitCap = getTextureResLimitCap;
+
+function _syncTextureResLimitUI(){
+  const slider = document.getElementById('tex-res-limit-slider');
+  const label  = document.getElementById('tex-res-limit-val');
+  if(slider) slider.value = String(_texResLimitStep);
+  if(label)  label.textContent = _TEX_RES_LIMIT_LABELS[_texResLimitStep] || 'No changes';
+}
+
+function setTextureResLimitStep(step){
+  const next = Math.max(0, Math.min(_TEX_RES_LIMIT_STEPS.length - 1, Math.round(Number(step))));
+  if(!Number.isFinite(next)) return;
+  _texResLimitStep = next;
+  try { localStorage.setItem('sfs_tex_res_limit_step', String(_texResLimitStep)); } catch(_) {}
+  _syncTextureResLimitUI();
+
+  // Flush Terrain, Watermask, Rings, Atmosphere & Clouds caches + LOD state so the new cap takes effect immediately
+  if(typeof drawViewport === 'function'){
+    const dispose = (typeof _disposeCanvasCache === 'function') ? _disposeCanvasCache : null;
+    if(dispose){
+      dispose(drawViewport._planetTexCache);
+      dispose(drawViewport._surfCache);
+      dispose(drawViewport._tcDownCache);
+      dispose(drawViewport._waterCache);
+      dispose(drawViewport._atmoPolarCache);
+      dispose(drawViewport._atmoTileCache);
+      dispose(drawViewport._cloudCache);
+      dispose(drawViewport._cloudTileCache);
+    }
+    drawViewport._planetTexCache = {};
+    drawViewport._surfCache      = {};
+    drawViewport._surfCacheOrder = [];
+    drawViewport._tcDownCache    = {};
+    drawViewport._waterCache     = {};
+    drawViewport._ringSrcCache   = {};
+    drawViewport._ringStopCache  = {};
+    drawViewport._atmoPolarCache = {};
+    drawViewport._atmoTileCache  = {};
+    drawViewport._atmoStripCache = {};
+    drawViewport._atmoStopCache  = {};
+    drawViewport._cloudCache     = {};
+    drawViewport._cloudTileCache = {};
+    drawViewport._lodPoTState    = {};
+    drawViewport();
+  }
+}
+window.setTextureResLimitStep = setTextureResLimitStep;
+
+if(typeof document !== 'undefined'){
+  if(document.readyState === 'loading'){
+    document.addEventListener('DOMContentLoaded', _syncTextureResLimitUI);
+  } else {
+    _syncTextureResLimitUI();
+  }
 }
 
 // ════════════════════════════════ TOOLS: DISABLE PLANET SELECTION ════════════════════════════════
@@ -66,7 +111,8 @@ function toggleToolsDropdown(){
     dd.style.display = 'block';
     const btn = document.getElementById('btn-tools');
     positionToolbarDropdown(dd, btn);
-    // Sync badge to current state on open
+    // Sync controls to current state on open
+    _syncTextureResLimitUI();
     const badge = document.getElementById('disable-planet-selection-badge');
     if(badge){
       const on = !!window._disablePlanetSelection;
@@ -182,6 +228,19 @@ function _dob_freeze(bodyName){
   _dob_frozenParentSP = worldToScreen(parentWP.x, parentWP.y);
 }
 
+function _vpCoords(clientX, clientY){
+  const rect = vp.getBoundingClientRect();
+  const sx = (rect.width > 0) ? (vp.width / rect.width) : 1;
+  const sy = (rect.height > 0) ? (vp.height / rect.height) : 1;
+  return {
+    mx: (clientX - rect.left) * sx,
+    my: (clientY - rect.top) * sy,
+    scaleX: sx,
+    scaleY: sy,
+    rect
+  };
+}
+
 function _dragOrbitCalcOrbit(bodyName, screenX, screenY){
   const b = bodies[bodyName];
   if(!b || b.isCenter) return null;
@@ -189,10 +248,10 @@ function _dragOrbitCalcOrbit(bodyName, screenX, screenY){
   if(!od) return null;
   if(!_dob_frozenScale || !_dob_frozenParentSP) return null;
 
-  // Canvas rect — screenX/Y are client coords
-  const rect = vp.getBoundingClientRect();
-  const canvasX = screenX - rect.left;
-  const canvasY = screenY - rect.top;
+  // Canvas rect — screenX/Y are client coords, scaled to canvas pixels
+  const coords = _vpCoords(screenX, screenY);
+  const canvasX = coords.mx;
+  const canvasY = coords.my;
 
   // Vector from frozen parent screen pos to drag point
   const dx_px = canvasX - _dob_frozenParentSP.x;
@@ -225,9 +284,9 @@ function _drawDragOrbitPreview(bodyName, screenX, screenY){
   const od = b.data.ORBIT_DATA;
   if(!od || !_dob_frozenScale || !_dob_frozenParentSP) return;
 
-  const rect = vp.getBoundingClientRect();
-  const canvasX = screenX - rect.left;
-  const canvasY = screenY - rect.top;
+  const coords = _vpCoords(screenX, screenY);
+  const canvasX = coords.mx;
+  const canvasY = coords.my;
 
   const ecc = od.eccentricity || 0;
   // Use frozen scale so preview ellipse matches where the body actually is
@@ -280,28 +339,162 @@ function _drawDragOrbitPreview(bodyName, screenX, screenY){
   ctx.restore();
 }
 
+// ── Viewport interaction helpers (Desktop right-drag + left-select; Mobile tap HUD) ──
+let _leftDownX = 0, _leftDownY = 0;
+let _touchStartX = 0, _touchStartY = 0, _touchMoved = false;
+let _ignoreClickUntil = 0;
+
+function isMobileSelectMode(){
+  if(window.innerWidth < 900) return true;
+  if(typeof window.matchMedia !== 'function') return false;
+  return (
+    window.matchMedia('(pointer: coarse)').matches ||
+    window.matchMedia('(hover: none)').matches ||
+    (window.matchMedia('(any-pointer: coarse)').matches && !window.matchMedia('(any-pointer: fine)').matches) ||
+    (window.innerWidth <= 1024 && window.innerHeight <= 540)
+  );
+}
+
+function _getHitBodyDepth(name){
+  let depth = 0, cur = name, guard = 0;
+  while(guard < 24){
+    const b = bodies[cur];
+    if(!b || b.isCenter) break;
+    const par = b.data?.ORBIT_DATA?.parent;
+    if(!par || !bodies[par]) break;
+    depth++;
+    cur = par;
+    guard++;
+  }
+  return depth;
+}
+
+function _hitBodyForTap(mx, my, minRadiusPx){
+  const sc2 = getSMAScale();
+  const hitCandidates = [];
+  Object.entries(bodyScreenPos).forEach(([name, sp]) => {
+    if(!bodyVisibleMap[name]) return;
+    if(isDayNightCarrier(name)) return;
+    const b = bodies[name];
+    if(!b) return;
+    const bodyRadius_m = (b.data.BASE_DATA||{}).radius || 1;
+    const rMult = typeof getRadiusDifficultyMult === 'function' ? getRadiusDifficultyMult(b.data.BASE_DATA) : 1;
+    const iconR = typeof getBodyIconRadius === 'function' ? getBodyIconRadius(b) : 4 * iconScale;
+    const r = Math.max(iconR, bodyRadius_m * rMult * sc2 * vpZ, bodyTerrainPeakPx[name] || 0, minRadiusPx || 0);
+    const d = Math.hypot(mx - sp.x, my - sp.y);
+    if(d < r + (minRadiusPx > 0 ? 12 : 10)){
+      hitCandidates.push({ name, depth: _getHitBodyDepth(name), iconR, d });
+    }
+  });
+  hitCandidates.sort((a, b) => (a.depth - b.depth) || (b.iconR - a.iconR) || (a.d - b.d));
+  return hitCandidates.length ? hitCandidates[0].name : null;
+}
+
+function _focusLandmarkTabIfHit(lmHit){
+  if(!lmHit || !bodies[lmHit.body]) return;
+  window._hoveredLandmark = { body: lmHit.body, idx: lmHit.idx, fromSidebar: true };
+  const miscBtn = document.querySelector('#sb-tabs .sbt[onclick*="\'misc\'"]');
+  if(miscBtn && typeof switchTab === 'function') switchTab('misc', miscBtn);
+  const lmRows = document.querySelectorAll('#lm-list .lm-card, #lm-list > div');
+  if(lmRows && lmRows[lmHit.idx] && typeof lmRows[lmHit.idx].scrollIntoView === 'function'){
+    lmRows[lmHit.idx].scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+  drawViewport();
+}
+
+function _handleMobileTapSelect(mx, my){
+  if(window._disablePlanetSelection) return;
+  const lmHit = (typeof window._hitTestLandmark === 'function')
+    ? window._hitTestLandmark(mx, my)
+    : null;
+  const hitBody = lmHit ? lmHit.body : _hitBodyForTap(mx, my, 22);
+  if(hitBody && bodies[hitBody]){
+    mobileSelectedBody = hitBody;
+    mobileSelectedLandmark = lmHit ? { body: lmHit.body, idx: lmHit.idx } : null;
+    drawViewport();
+  } else {
+    if(typeof clearMobileSelection === 'function') clearMobileSelection({ redraw: false });
+    if(selectedBody){
+      if(typeof closeSidebar === 'function') closeSidebar();
+      else {
+        selectedBody = null;
+        document.getElementById('sb-sel').textContent = '—';
+        document.getElementById('sidebar').classList.remove('open');
+        document.getElementById('statusbar').style.right = '0';
+        setTimeout(resizeViewport, 360);
+        drawViewport();
+      }
+    } else {
+      drawViewport();
+    }
+  }
+}
+
+// Wire mobile floating selection HUD buttons (EDIT / ZOOM IN / ZOOM OUT)
+(function(){
+  const editBtn = document.getElementById('sel-body-edit');
+  const zoomBtn = document.getElementById('sel-body-zoom');
+  if(editBtn){
+    editBtn.addEventListener('click', () => {
+      const target = (typeof mobileSelectedBody === 'string') ? mobileSelectedBody : null;
+      if(!target || !bodies[target]) return;
+      const lmSnap = (typeof mobileSelectedLandmark !== 'undefined' && mobileSelectedLandmark && mobileSelectedLandmark.body === target)
+        ? { body: mobileSelectedLandmark.body, idx: mobileSelectedLandmark.idx }
+        : null;
+      selectBody(target);
+      if(lmSnap) _focusLandmarkTabIfHit(lmSnap);
+    });
+  }
+  if(zoomBtn){
+    zoomBtn.addEventListener('click', () => {
+      const target = (typeof mobileSelectedBody === 'string') ? mobileSelectedBody : null;
+      if(!target || !bodies[target]) return;
+      if(typeof isBodyFocused === 'function' && isBodyFocused(target)){
+        if(typeof unfocusBodyCamera === 'function') unfocusBodyCamera(target);
+      } else {
+        if(typeof focusBodyCamera === 'function') focusBodyCamera(target);
+      }
+    });
+  }
+})();
+
 // ── Viewport events ──
+vp.addEventListener('contextmenu', e => e.preventDefault());
+
 vp.addEventListener('mousedown', e => {
+  if(e.button === 2){
+    if(typeof cancelCameraTransition === 'function') cancelCameraTransition();
+    dragging = true;
+    dragSX = e.clientX;
+    dragSY = e.clientY;
+    vp.classList.add('panning');
+    return;
+  }
+  if(e.button !== 0) return;
+
+  _leftDownX = e.clientX;
+  _leftDownY = e.clientY;
+
   if(dragOrbitMode){
-    // Hit-test for a body to drag
-    const rect = vp.getBoundingClientRect();
-    const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+    const coords = _vpCoords(e.clientX, e.clientY);
+    const mx = coords.mx, my = coords.my;
     const sc2 = getSMAScale();
     const hits = [];
     Object.entries(bodyScreenPos).forEach(([name, sp]) => {
       if(!bodyVisibleMap[name]) return;
+      if(isDayNightCarrier(name)) return;
       const b = bodies[name];
       if(b.isCenter) return; // center can't be orbit-dragged
       const br = (b.data.BASE_DATA||{}).radius || 1;
-      const iconR = (b.preset==='star'?14 : (b.preset==='gasgiant'||b.preset==='ringedgiant')?10:(b.preset==='planet'||b.preset==='marslike'||b.preset==='mercurylike')?7:b.preset==='moon'?5:4) * iconScale;
-      const r = Math.max(iconR, br * sc2 * vpZ, bodyTerrainPeakPx[name] || 0);
+      const rMult = typeof getRadiusDifficultyMult === 'function' ? getRadiusDifficultyMult(b.data.BASE_DATA) : 1;
+      const iconR = typeof getBodyIconRadius === 'function' ? getBodyIconRadius(b) : 4 * iconScale;
+      const r = Math.max(iconR, br * rMult * sc2 * vpZ, bodyTerrainPeakPx[name] || 0);
       const d = Math.hypot(mx - sp.x, my - sp.y);
-      if(d < r + 12) hits.push({name, iconR, d});
+      if(d < r + 12) hits.push({name, depth: _getHitBodyDepth(name), iconR, d});
     });
-    hits.sort((a,b) => b.iconR - a.iconR || a.d - b.d);
+    hits.sort((a,b) => (a.depth - b.depth) || (b.iconR - a.iconR) || (a.d - b.d));
     if(hits.length){
       const hitName = hits[0].name;
-      // Group drag orbit with group-select is disabled; fall through to single-body drag
       if(false && groupSelectMode && groupSelected.has(hitName)){
         _gdob_start(hitName, e.clientX, e.clientY);
       } else {
@@ -312,52 +505,51 @@ vp.addEventListener('mousedown', e => {
         vp.style.cursor = 'grabbing';
       }
     }
-    return; // never pan in drag orbit mode
+    return; // never pan on left-click
   }
-  dragging=true; dragSX=e.clientX; dragSY=e.clientY;
-  // Image overlay: consume mousedown if it hits an image or its handles
-  const _rect0 = vp.getBoundingClientRect();
-  const _mx0 = e.clientX - _rect0.left, _my0 = e.clientY - _rect0.top;
+
+  // Left-click: image overlay interaction only (panning uses right-click drag)
+  const _coords0 = _vpCoords(e.clientX, e.clientY);
+  const _mx0 = _coords0.mx, _my0 = _coords0.my;
   _imgConsumedDown = false;
   if(typeof imgMouseDown === 'function' && imgMouseDown(_mx0, _my0, e.clientX, e.clientY)){
-    dragging = false; // don't pan while dragging an image
     _imgConsumedDown = true;
   }
 });
+
 addEventListener('mousemove', e => {
-  if(dragOrbitMode){
-    // Group drag takes precedence
+  if(dragOrbitMode && (_gdob_active || (_dob_active && _dob_body))){
     if(_gdob_active){
       _gdob_move(e.clientX, e.clientY);
       return;
     }
     if(_dob_active && _dob_body && bodies[_dob_body]){
-      // Update orbit data live so drawViewport renders in new position
       const result = _dragOrbitCalcOrbit(_dob_body, e.clientX, e.clientY);
       if(result){
         const od = bodies[_dob_body].data.ORBIT_DATA;
         od.semiMajorAxis       = result.semiMajorAxis;
         od.argumentOfPeriapsis = result.argumentOfPeriapsis;
-        // Do NOT invalidate _cachedSMAScale here — we use the frozen scale to prevent drift
       }
       drawViewport();
-      // Draw preview overlay on top
       _drawDragOrbitPreview(_dob_body, e.clientX, e.clientY);
     }
     return;
   }
   // Image overlay drag takes priority over viewport pan
-  if(typeof imgMouseMove === 'function' && imgMouseMove(e.clientX, e.clientY)) return;
+  if(!dragging && typeof imgMouseMove === 'function' && imgMouseMove(e.clientX, e.clientY)) return;
   if(!dragging) return;
-  vpOffX += (e.clientX-dragSX)/vpZ;
-  vpOffY += (e.clientY-dragSY)/vpZ;
-  dragSX=e.clientX; dragSY=e.clientY;
+  const _coordsP = _vpCoords(e.clientX, e.clientY);
+  vpOffX += (e.clientX - dragSX) * _coordsP.scaleX / vpZ;
+  vpOffY += (e.clientY - dragSY) * _coordsP.scaleY / vpZ;
+  dragSX = e.clientX;
+  dragSY = e.clientY;
   drawViewport();
 });
+
 vp.addEventListener('mousemove', e => {
   if(dragging || dragOrbitMode || typeof window._hitTestLandmark !== 'function') return;
-  const rect = vp.getBoundingClientRect();
-  const hit = window._hitTestLandmark(e.clientX - rect.left, e.clientY - rect.top);
+  const coords = _vpCoords(e.clientX, e.clientY);
+  const hit = window._hitTestLandmark(coords.mx, coords.my);
   const prev = window._hoveredLandmark;
   const changed = (hit?.body || null) !== (prev?.body || null) || (hit?.idx ?? -1) !== (prev?.idx ?? -1);
   if(changed){
@@ -366,6 +558,7 @@ vp.addEventListener('mousemove', e => {
     drawViewport();
   }
 });
+
 vp.addEventListener('mouseleave', () => {
   if(window._hoveredLandmark && !window._hoveredLandmark.fromSidebar){
     window._hoveredLandmark = null;
@@ -373,6 +566,7 @@ vp.addEventListener('mouseleave', () => {
     drawViewport();
   }
 });
+
 addEventListener('mouseup', e => {
   if(typeof imgMouseUp === 'function') imgMouseUp();
   _imgConsumedDown = false;
@@ -388,21 +582,24 @@ addEventListener('mouseup', e => {
     drawViewport();
     return;
   }
-  dragging=false;
+  if(dragging){
+    dragging = false;
+    vp.classList.remove('panning');
+  }
 });
+
 vp.addEventListener('wheel', e => {
   e.preventDefault();
+  if(typeof cancelCameraTransition === 'function') cancelCameraTransition();
   const factor = e.deltaY < 0 ? 1.25 : 0.80;
   const newZ = Math.max(0.0001, vpZ * factor);  // no upper cap — zoom in as far as needed
 
   // Zoom toward mouse cursor: keep the world point under the mouse fixed on screen
-  const rect = vp.getBoundingClientRect();
-  const mx = e.clientX - rect.left;
-  const my = e.clientY - rect.top;
-  // World coords under mouse before zoom
+  const coords = _vpCoords(e.clientX, e.clientY);
+  const mx = coords.mx;
+  const my = coords.my;
   const wx = (mx - vp.width/2)  / vpZ - vpOffX;
   const wy = (my - vp.height/2) / vpZ - vpOffY;
-  // Adjust offset so that same world point maps to same screen point at new zoom
   vpOffX = (mx - vp.width/2)  / newZ - wx;
   vpOffY = (my - vp.height/2) / newZ - wy;
 
@@ -410,111 +607,94 @@ vp.addEventListener('wheel', e => {
   document.getElementById('sb-zoom').textContent = Math.round(vpZ * 100) + '%';
   drawViewport();
 }, {passive:false});
+
 vp.addEventListener('click', e => {
+  if(Date.now() < _ignoreClickUntil) return;
+  if(e.button !== 0) return;
   if(dragOrbitMode) return; // click does nothing in drag orbit mode
   if(window._disablePlanetSelection) return; // selection disabled
-  // Ignore drag moves
-  if(Math.abs(e.clientX - dragSX) > 4 || Math.abs(e.clientY - dragSY) > 4) return;
-  // If a hold just opened the context menu, swallow the trailing click so the sidebar
-  // doesn't open on top of it
+  // Ignore slight drags on left button
+  if(Math.hypot(e.clientX - _leftDownX, e.clientY - _leftDownY) > 6) return;
   if(_ctxEl().style.display !== 'none') return;
-  // If the image overlay handled the mousedown (select/deselect/drag), don't body-select
   if(_imgConsumedDown) { _imgConsumedDown = false; return; }
-  // In group-select mode, taps toggle selection instead of opening sidebar
   if(_groupSelHandleTap(e.clientX, e.clientY)) return;
-  const rect = vp.getBoundingClientRect();
-  const mx = e.clientX - rect.left, my = e.clientY - rect.top;
 
-  // Hit-test only VISIBLE bodies (respects LOD — hidden bodies can't be clicked)
-  // Pick the one whose centre is nearest the tap point, within its hit radius.
-  // Collect all bodies the click lands inside, then prefer largest (center/star wins)
-  const sc2 = getSMAScale();
-  const hitCandidates = [];
-  Object.entries(bodyScreenPos).forEach(([name, sp]) => {
-    if(!bodyVisibleMap[name]) return;
-    if(isDayNightCarrier(name)) return; // never let the invisible DN carrier steal a click meant for its planet
-    const b = bodies[name];
-    const bodyRadius_m = (b.data.BASE_DATA||{}).radius || 1;
-    const iconR = (b.isCenter?18 : b.preset==='star'?14 : (b.preset==='gasgiant'||b.preset==='ringedgiant')?10:(b.preset==='planet'||b.preset==='marslike'||b.preset==='mercurylike')?7:b.preset==='moon'?5:4) * iconScale;
-    const r = Math.max(iconR, bodyRadius_m * sc2 * vpZ, bodyTerrainPeakPx[name] || 0);
-    const d = Math.hypot(mx - sp.x, my - sp.y);
-    if(d < r + 10) hitCandidates.push({name, iconR, d});
-  });
-  // Pick largest iconR; tie-break by proximity
-  hitCandidates.sort((a,b) => b.iconR - a.iconR || a.d - b.d);
-  const hit = hitCandidates.length ? hitCandidates[0].name : null;
+  const coords = _vpCoords(e.clientX, e.clientY);
+  const mx = coords.mx, my = coords.my;
+
+  if(isMobileSelectMode()){
+    _handleMobileTapSelect(mx, my);
+    return;
+  }
+
+  const lmHit = (typeof window._hitTestLandmark === 'function')
+    ? window._hitTestLandmark(mx, my)
+    : null;
+  const hit = lmHit ? lmHit.body : _hitBodyForTap(mx, my, 0);
 
   if(hit){
     selectBody(hit);
+    if(lmHit) _focusLandmarkTabIfHit(lmHit);
   } else {
-    // Only deselect — never re-show empty-state on canvas click
+    if(typeof clearMobileSelection === 'function') clearMobileSelection({ redraw: false });
     if(selectedBody){
-      selectedBody = null;
-      document.getElementById('sb-sel').textContent = '—';
-      document.getElementById('sidebar').classList.remove('open');
-      document.getElementById('statusbar').style.right = '0';
-      setTimeout(resizeViewport, 360);
-      drawViewport();
+      if(typeof closeSidebar === 'function') closeSidebar();
+      else {
+        selectedBody = null;
+        document.getElementById('sb-sel').textContent = '—';
+        document.getElementById('sidebar').classList.remove('open');
+        document.getElementById('statusbar').style.right = '0';
+        setTimeout(resizeViewport, 360);
+        drawViewport();
+      }
     }
   }
 });
 addEventListener('resize', resizeViewport);
 
-// Double-click on a body zooms smoothly into it
+// Double-click on a body zooms smoothly into it (desktop only)
 vp.addEventListener('dblclick', e => {
-  if(dragOrbitMode) return;
-  if(Math.abs(e.clientX - dragSX) > 8 || Math.abs(e.clientY - dragSY) > 8) return;
-  const rect = vp.getBoundingClientRect();
-  const mx = e.clientX - rect.left, my = e.clientY - rect.top;
-  const sc2 = getSMAScale();
-  const hits = [];
-  Object.entries(bodyScreenPos).forEach(([name, sp]) => {
-    if(!bodyVisibleMap[name]) return;
-    if(isDayNightCarrier(name)) return; // double-click should zoom to the planet, never its invisible DN carrier
-    const b = bodies[name];
-    const br = (b.data.BASE_DATA||{}).radius || 1;
-    const iconR = (b.isCenter?18 : b.preset==='star'?14 : (b.preset==='gasgiant'||b.preset==='ringedgiant')?10:(b.preset==='planet'||b.preset==='marslike'||b.preset==='mercurylike')?7:b.preset==='moon'?5:4) * iconScale;
-    const r = Math.max(iconR, br * sc2 * vpZ, bodyTerrainPeakPx[name] || 0);
-    const d = Math.hypot(mx-sp.x, my-sp.y);
-    if(d < r + 10) hits.push({name, iconR, d});
-  });
-  hits.sort((a,b) => b.iconR - a.iconR || a.d - b.d);
-  if(hits.length) zoomToBody(hits[0].name);
+  if(isMobileSelectMode() || dragOrbitMode) return;
+  if(Math.hypot(e.clientX - _leftDownX, e.clientY - _leftDownY) > 8) return;
+  const coords = _vpCoords(e.clientX, e.clientY);
+  const mx = coords.mx, my = coords.my;
+  const hit = _hitBodyForTap(mx, my, 0);
+  if(hit) zoomToBody(hit);
 });
 
-// ── Touch support: pan (1 finger) + pinch zoom (2 fingers) ──
+// ── Touch support: pan (1 finger) + pinch zoom (2 fingers) + tap 4-corner select ──
 let _touches = {};
 let _pinchStartDist = null;
 let _pinchStartZ    = null;
 let _pinchMidX = 0, _pinchMidY = 0;
 let _lastPinchDist = null; // track delta-based zoom to prevent teleport
 let _wasPinching = false;  // suppress tap-after-pinch
-let _pinchMoved  = false;  // set on first pinch movement — suppresses sidebar open
+let _pinchMoved  = false;  // set on first pinch movement — suppresses tap select
 let _hadMultiTouch = false; // set whenever 2+ fingers were down this gesture — suppresses tap on last-finger-up
-// Double-tap detection
-let _lastTapTime = 0;
-let _lastTapX = 0, _lastTapY = 0;
 
 vp.addEventListener('touchstart', e => {
   e.preventDefault();
+  if(typeof cancelCameraTransition === 'function') cancelCameraTransition();
   Array.from(e.changedTouches).forEach(t => { _touches[t.identifier] = {x: t.clientX, y: t.clientY}; });
   if(dragOrbitMode && e.touches.length === 1){
     const t = e.touches[0];
-    const rect = vp.getBoundingClientRect();
-    const mx = t.clientX - rect.left, my = t.clientY - rect.top;
+    const coords = _vpCoords(t.clientX, t.clientY);
+    const mx = coords.mx, my = coords.my;
     const sc2 = getSMAScale();
     const hits = [];
     Object.entries(bodyScreenPos).forEach(([name, sp]) => {
       if(!bodyVisibleMap[name]) return;
+      if(isDayNightCarrier(name)) return;
       const b = bodies[name];
       if(b.isCenter) return;
       const br = (b.data.BASE_DATA||{}).radius || 1;
-      const iconR = (b.preset==='star'?14:(b.preset==='gasgiant'||b.preset==='ringedgiant')?10:(b.preset==='planet'||b.preset==='marslike'||b.preset==='mercurylike')?7:b.preset==='moon'?5:4) * iconScale;
-      const r = Math.max(iconR, br * sc2 * vpZ, bodyTerrainPeakPx[name] || 0);
+      const rMult = typeof getRadiusDifficultyMult === 'function' ? getRadiusDifficultyMult(b.data.BASE_DATA) : 1;
+      const iconR = typeof getBodyIconRadius === 'function' ? getBodyIconRadius(b) : 4 * iconScale;
+      const r = Math.max(iconR, br * rMult * sc2 * vpZ, bodyTerrainPeakPx[name] || 0);
       const d = Math.hypot(mx - sp.x, my - sp.y);
-      if(d < r + 16) hits.push({name, iconR, d});
+      if(d < r + 16) hits.push({name, depth: _getHitBodyDepth(name), iconR, d});
     });
-    hits.sort((a,b) => b.iconR - a.iconR || a.d - b.d);
+    hits.sort((a,b) => (a.depth - b.depth) || (b.iconR - a.iconR) || (a.d - b.d));
     if(hits.length){
       const hitName = hits[0].name;
       if(false && groupSelectMode && groupSelected.has(hitName)){
@@ -527,15 +707,14 @@ vp.addEventListener('touchstart', e => {
   }
   const ids = Object.keys(_touches);
   if(ids.length === 2){
-    _hadMultiTouch = true;  // remember this gesture involved 2 fingers
+    _hadMultiTouch = true;
+    _touchMoved = true;
     const t0 = _touches[ids[0]], t1 = _touches[ids[1]];
     const dist = Math.hypot(t1.x - t0.x, t1.y - t0.y);
-    // Check if both fingers land on the same image — if so, hand off to image pinch
     const rect2 = vp.getBoundingClientRect();
     const _imgPinchConsumed = typeof imgPinchStart === 'function'
       && imgPinchStart(t0.x - rect2.left, t0.y - rect2.top, t1.x - rect2.left, t1.y - rect2.top);
     if(!_imgPinchConsumed) {
-      // Normal viewport pinch-zoom
       _pinchStartDist = dist;
       _lastPinchDist  = dist;
       _pinchStartZ    = vpZ;
@@ -545,7 +724,6 @@ vp.addEventListener('touchstart', e => {
       _pinchMoved  = false;
       _gsPinchStart(dist);
     } else {
-      // Image pinch active — suppress viewport pinch
       _pinchStartDist = null;
       _lastPinchDist  = null;
       _wasPinching = true;
@@ -553,9 +731,10 @@ vp.addEventListener('touchstart', e => {
     }
   }
   if(ids.length === 1){
-    dragSX = e.touches[0].clientX; dragSY = e.touches[0].clientY;
-    // Image overlay touch — consume if it hits an image; suppress viewport pan if so
     const _t0 = e.touches[0];
+    dragSX = _t0.clientX; dragSY = _t0.clientY;
+    _touchStartX = _t0.clientX; _touchStartY = _t0.clientY;
+    _touchMoved = false;
     const _rect1 = vp.getBoundingClientRect();
     if(typeof imgMouseDown === 'function'){
       const _imgConsumed = imgMouseDown(_t0.clientX - _rect1.left, _t0.clientY - _rect1.top, _t0.clientX, _t0.clientY);
@@ -573,7 +752,6 @@ vp.addEventListener('touchmove', e => {
     const t0 = _touches[ids[0]], t1 = _touches[ids[1]];
     const dist = Math.hypot(t1.x - t0.x, t1.y - t0.y);
 
-    // If an image pinch is active, route to it instead of viewport zoom
     if(typeof imgPinchMove === 'function') {
       const rect2 = vp.getBoundingClientRect();
       if(imgPinchMove(t0.x - rect2.left, t0.y - rect2.top, t1.x - rect2.left, t1.y - rect2.top)){
@@ -582,26 +760,19 @@ vp.addEventListener('touchmove', e => {
       }
     }
 
-    // Guard: skip frame if dist is degenerate (fingers overlapping during lag)
     if(dist > 1){
-      // Group-select: scale SMAs proportional to total pinch ratio (from start)
       _gsPinchUpdate(dist);
-      // Delta-based zoom: multiply by ratio of current-to-last distance each frame.
-      // This prevents teleport when a third finger briefly touches or fingers rejoin.
-      // Increased sensitivity: 1.8× multiplier on the delta
       const delta = dist / _lastPinchDist;
-      // Clamp delta to sane range — avoids NaN/Inf during dropped frames on weak devices
       const clampedDelta = Math.max(0.5, Math.min(2.0, delta));
       const sensitivity = 1.8;
       const scaledDelta = 1 + (clampedDelta - 1) * sensitivity;
       const newZ = Math.max(0.0001, vpZ * scaledDelta);
       _lastPinchDist = dist;
-      _pinchMoved = true; // mark that an actual pinch gesture occurred
+      _pinchMoved = true;
 
-      // Zoom toward midpoint between the two fingers
-      const rect = vp.getBoundingClientRect();
-      const midX = (t0.x + t1.x) / 2 - rect.left;
-      const midY = (t0.y + t1.y) / 2 - rect.top;
+      const coordsMid = _vpCoords((t0.x + t1.x) / 2, (t0.y + t1.y) / 2);
+      const midX = coordsMid.mx;
+      const midY = coordsMid.my;
       const wx = (midX - vp.width/2)  / vpZ - vpOffX;
       const wy = (midY - vp.height/2) / vpZ - vpOffY;
       vpOffX = (midX - vp.width/2)  / newZ - wx;
@@ -612,11 +783,13 @@ vp.addEventListener('touchmove', e => {
     }
 
   } else if(ids.length === 1 && e.touches.length === 1){
+    const t = e.touches[0];
+    if(Math.hypot(t.clientX - _touchStartX, t.clientY - _touchStartY) > 8){
+      _touchMoved = true;
+    }
     if(dragOrbitMode && _gdob_active){
-      const t = e.touches[0];
       _gdob_move(t.clientX, t.clientY);
     } else if(dragOrbitMode && _dob_active && _dob_body && bodies[_dob_body]){
-      const t = e.touches[0];
       const result = _dragOrbitCalcOrbit(_dob_body, t.clientX, t.clientY);
       if(result){
         const od = bodies[_dob_body].data.ORBIT_DATA;
@@ -624,15 +797,14 @@ vp.addEventListener('touchmove', e => {
         od.argumentOfPeriapsis = result.argumentOfPeriapsis;
       }
       drawViewport();
-      if(result) _drawDragOrbitPreview(_dob_body, e.touches[0].clientX, e.touches[0].clientY);
+      if(result) _drawDragOrbitPreview(_dob_body, t.clientX, t.clientY);
     } else if(!dragOrbitMode){
-      const t = e.touches[0];
-      // Image drag takes priority over viewport pan
       if(typeof imgMouseMove === 'function' && imgMouseMove(t.clientX, t.clientY)){
         dragSX = t.clientX; dragSY = t.clientY;
       } else {
-        vpOffX += (t.clientX - dragSX) / vpZ;
-        vpOffY += (t.clientY - dragSY) / vpZ;
+        const _coordsP = _vpCoords(t.clientX, t.clientY);
+        vpOffX += (t.clientX - dragSX) * _coordsP.scaleX / vpZ;
+        vpOffY += (t.clientY - dragSY) * _coordsP.scaleY / vpZ;
         dragSX = t.clientX; dragSY = t.clientY;
         drawViewport();
       }
@@ -643,6 +815,9 @@ vp.addEventListener('touchmove', e => {
 vp.addEventListener('touchend', e => {
   Array.from(e.changedTouches).forEach(t => { delete _touches[t.identifier]; });
   if(typeof imgMouseUp === 'function') imgMouseUp();
+  const _wasImgConsumed = _imgConsumedDown;
+  _imgConsumedDown = false;
+  _ignoreClickUntil = Date.now() + 600;
   if(dragOrbitMode && _gdob_active){ _gdob_end(); return; }
   if(dragOrbitMode && _dob_active){
     _dob_active = false; _dob_body = null;
@@ -656,69 +831,20 @@ vp.addEventListener('touchend', e => {
     if(remaining === 1){
       const id = Object.keys(_touches)[0];
       dragSX = _touches[id].x; dragSY = _touches[id].y;
+      _touchStartX = _touches[id].x; _touchStartY = _touches[id].y;
+      _touchMoved = true;
     }
   }
-  // Clear wasPinching only when all fingers are fully gone.
-  // Snapshot _pinchMoved BEFORE clearing — the tap-suppression check below needs it.
   const _wasPinchGesture = _pinchMoved || _hadMultiTouch;
   if(remaining === 0){ _wasPinching = false; _pinchMoved = false; _hadMultiTouch = false; }
 
-  // Tap detection: only when all fingers lifted, not after a pinch/multi-touch gesture.
-  if(e.changedTouches.length === 1 && remaining === 0 && !_wasPinchGesture){
+  // Tap detection: only when all fingers lifted cleanly without pan/pinch
+  if(e.changedTouches.length === 1 && remaining === 0 && !_wasPinchGesture && !_touchMoved && !_wasImgConsumed){
     const t = e.changedTouches[0];
-    if(Math.abs(t.clientX - dragSX) < 8 && Math.abs(t.clientY - dragSY) < 8){
-      const rect = vp.getBoundingClientRect();
-      const mx = t.clientX - rect.left, my = t.clientY - rect.top;
-
-      // Double-tap: zoom to body under finger
-      const now = Date.now();
-      const isDoubleTap = !dragOrbitMode &&
-                          (now - _lastTapTime < 350) &&
-                          Math.hypot(t.clientX - _lastTapX, t.clientY - _lastTapY) < 30;
-      _lastTapTime = now; _lastTapX = t.clientX; _lastTapY = t.clientY;
-
-      if(isDoubleTap){
-        const sc2 = getSMAScale();
-        const hits = [];
-        Object.entries(bodyScreenPos).forEach(([name, sp]) => {
-          if(!bodyVisibleMap[name]) return;
-          if(isDayNightCarrier(name)) return; // double-tap should zoom to the planet, never its invisible DN carrier
-          const b = bodies[name];
-          const br = (b.data.BASE_DATA||{}).radius || 1;
-          const iconR = (b.isCenter?18:b.preset==='star'?14:(b.preset==='gasgiant'||b.preset==='ringedgiant')?10:(b.preset==='planet'||b.preset==='marslike'||b.preset==='mercurylike')?7:b.preset==='moon'?5:4) * iconScale;
-          const r = Math.max(iconR, br * sc2 * vpZ, bodyTerrainPeakPx[name] || 0);
-          const d = Math.hypot(mx-sp.x, my-sp.y);
-          if(d < r + 10) hits.push({name, iconR, d});
-        });
-        hits.sort((a,b) => b.iconR - a.iconR || a.d - b.d);
-        if(hits.length){ zoomToBody(hits[0].name); _lastTapTime = 0; }
-        return;
-      }
-
-      // Suppress tap if a hold-context-menu just fired on this same touch
-      if(_holdFired){ _holdFired = false; return; }
-
-      // Group-select mode: tap toggles body selection
-      if(_groupSelHandleTap(t.clientX, t.clientY)) return;
-
-      // Single tap: select body
-      const sc2t = getSMAScale();
-      const hitCandidatesT = [];
-      Object.entries(bodyScreenPos).forEach(([name, sp]) => {
-        if(!bodyVisibleMap[name]) return;
-        if(isDayNightCarrier(name)) return; // tap-to-select should never land on the invisible DN carrier
-        const b = bodies[name];
-        const br = (b.data.BASE_DATA||{}).radius || 1;
-        const iconR = b.isCenter?18 : b.preset==='star'?14 : (b.preset==='gasgiant'||b.preset==='ringedgiant')?10:(b.preset==='planet'||b.preset==='marslike'||b.preset==='mercurylike')?7:b.preset==='moon'?5:4;
-        const r = Math.max(iconR, br * sc2t * vpZ, bodyTerrainPeakPx[name] || 0);
-        const d = Math.hypot(mx-sp.x, my-sp.y);
-        if(d < r + 14) hitCandidatesT.push({name, iconR, d});
-      });
-      hitCandidatesT.sort((a,b) => b.iconR - a.iconR || a.d - b.d);
-      const hit = hitCandidatesT.length ? hitCandidatesT[0].name : null;
-      if(hit && !window._disablePlanetSelection) selectBody(hit);
-      else if(selectedBody){ selectedBody=null; document.getElementById('sb-sel').textContent='—'; document.getElementById('sidebar').classList.remove('open'); document.getElementById('statusbar').style.right='0'; setTimeout(resizeViewport,360); drawViewport(); }
-    }
+    if(_groupSelHandleTap(t.clientX, t.clientY)) return;
+    const coords = _vpCoords(t.clientX, t.clientY);
+    const mx = coords.mx, my = coords.my;
+    _handleMobileTapSelect(mx, my);
   }
 }, {passive: false});
 
@@ -756,6 +882,7 @@ function updateStatusBar(){
   const center = names.find(n=>bodies[n].isCenter)||'NONE';
   document.getElementById('sb-center').textContent = center;
   syncAddBodyBtn();
+  if(typeof _btreeSyncOnBodiesChange === 'function') _btreeSyncOnBodiesChange();
 }
 
 
@@ -937,8 +1064,12 @@ function _pscDrawDist(){
     const midY  = y + ROW_H / 2;
     const b     = bodies[it.name];
     const bd    = b?.data?.BASE_DATA || {};
-    const mc    = bd.mapColor || { r:.5, g:.55, b:.7 };
-    const col   = `rgb(${Math.round(mc.r*255)},${Math.round(mc.g*255)},${Math.round(mc.b*255)})`;
+    const mc    = bd.mapColor || {};
+    const mr    = Number.isFinite(mc.r) ? Math.max(0, Math.min(255, Math.round(mc.r*255))) : 0;
+    const mg    = Number.isFinite(mc.g) ? Math.max(0, Math.min(255, Math.round(mc.g*255))) : 0;
+    const mb    = Number.isFinite(mc.b) ? Math.max(0, Math.min(255, Math.round(mc.b*255))) : 0;
+    const ma    = Number.isFinite(mc.a) ? Math.max(0, Math.min(1, mc.a)) : 0;
+    const col   = `rgba(${mr},${mg},${mb},${ma})`;
 
     // Dashed line from center to body
     const xBody = PAD_L + barW * (it.sma_m / maxSMA);
@@ -1375,10 +1506,11 @@ function _pscDrawBody(ctx, b, name, cx, cy, displayR, r_m){
   const BD = d.BASE_DATA || {};
   // mapColor is 0–1 range in SFS data
   const mc = BD.mapColor || {};
-  const mr = Number.isFinite(mc.r) ? Math.max(0, Math.min(255, Math.round(mc.r*255))) : 128;
-  const mg = Number.isFinite(mc.g) ? Math.max(0, Math.min(255, Math.round(mc.g*255))) : 140;
-  const mb = Number.isFinite(mc.b) ? Math.max(0, Math.min(255, Math.round(mc.b*255))) : 179;
-  const baseColor = `rgb(${mr},${mg},${mb})`;
+  const mr = Number.isFinite(mc.r) ? Math.max(0, Math.min(255, Math.round(mc.r*255))) : 0;
+  const mg = Number.isFinite(mc.g) ? Math.max(0, Math.min(255, Math.round(mc.g*255))) : 0;
+  const mb = Number.isFinite(mc.b) ? Math.max(0, Math.min(255, Math.round(mc.b*255))) : 0;
+  const ma = Number.isFinite(mc.a) ? Math.max(0, Math.min(1, mc.a)) : 0;
+  const baseColor = `rgba(${mr},${mg},${mb},${ma})`;
 
   ctx.save();
 
@@ -1544,17 +1676,18 @@ function _hitBodyAt(clientX, clientY){
   const sc2 = getSMAScale();
   const hits = [];
   Object.entries(bodyScreenPos).forEach(([name, sp]) => {
+    if(typeof bodyVisibleMap !== 'undefined' && bodyVisibleMap && bodyVisibleMap[name] === false) return;
     const b = bodies[name];
     if(!b) return;
     if(isDayNightCarrier(name)) return; // long-press context menu should target the planet, never its invisible DN carrier
     const br = (b.data.BASE_DATA||{}).radius || 1;
-    const iconR = (b.isCenter?18 : b.preset==='star'?14 : (b.preset==='gasgiant'||b.preset==='ringedgiant')?10 :
-                  (b.preset==='planet'||b.preset==='marslike'||b.preset==='mercurylike')?7 : b.preset==='moon'?5:4) * iconScale;
-    const r = Math.max(iconR, br * sc2 * vpZ, bodyTerrainPeakPx[name] || 0);
+    const rMult = typeof getRadiusDifficultyMult === 'function' ? getRadiusDifficultyMult(b.data.BASE_DATA) : 1;
+    const iconR = typeof getBodyIconRadius === 'function' ? getBodyIconRadius(b) : 4 * iconScale;
+    const r = Math.max(iconR, br * rMult * sc2 * vpZ, bodyTerrainPeakPx[name] || 0);
     const d = Math.hypot(mx - sp.x, my - sp.y);
-    if(d < r + 14) hits.push({name, iconR, d});
+    if(d < r + 14) hits.push({name, depth: _getHitBodyDepth(name), iconR, d});
   });
-  hits.sort((a,b) => b.iconR - a.iconR || a.d - b.d);
+  hits.sort((a,b) => (a.depth - b.depth) || (b.iconR - a.iconR) || (a.d - b.d));
   return hits.length ? hits[0].name : null;
 }
 
@@ -1623,37 +1756,7 @@ function _cancelHold() {
   clearTimeout(_holdTimer);
 }
 
-// Mouse
-vp.addEventListener('mousedown', e => {
-  if(e.button !== 0) return;
-  _startHold(e.clientX, e.clientY, false);
-});
-vp.addEventListener('mousemove', e => {
-  if(Math.hypot(e.clientX - _holdStartX, e.clientY - _holdStartY) > HOLD_MAX_MOVE_TOUCH) {
-    _holdMoved = true; _cancelHold();
-  }
-});
-vp.addEventListener('mouseup', _cancelHold);
-
-// Touch — piggyback on the existing touchstart/touchend (non-capture, after e.preventDefault)
-// We attach with capture:false so the existing handler's e.preventDefault() doesn't affect us,
-// and passive:true so we don't block scrolling.
-vp.addEventListener('touchstart', e => {
-  if(e.touches.length !== 1) { _cancelHold(); return; }
-  const t = e.touches[0];
-  _startHold(t.clientX, t.clientY, true);
-}, { passive: true });
-
-vp.addEventListener('touchmove', e => {
-  if(e.touches.length !== 1) { _holdMoved = true; _cancelHold(); return; }
-  const t = e.touches[0];
-  if(Math.hypot(t.clientX - _holdStartX, t.clientY - _holdStartY) > HOLD_MAX_MOVE_TOUCH) {
-    _holdMoved = true; _cancelHold();
-  }
-}, { passive: true });
-
-vp.addEventListener('touchend',    _cancelHold, { passive: true });
-vp.addEventListener('touchcancel', _cancelHold, { passive: true });
+// Hold-to-open context menu on viewport replaced by left-click select (desktop) and 4-corner tap HUD (mobile)
 
 // ── Menu action functions ─────────────────────────────────────────────────
 // ── Clipboard state ───────────────────────────────────────────────────────
